@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a crash, visual artifact, or unexpected behavior in RAWr
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open a folder containing ...
+        2. Switch to Develop / Compose ...
+        3. Adjust ...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows (x86_64)
+        - macOS (Apple Silicon)
+        - Linux (x86_64)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: RAWr Version
+      placeholder: "e.g. v0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU & Camera / File Format (if relevant)
+      placeholder: "e.g. Apple M4 Pro / RTX 4070 / Canon R6 Mark II (.CR3)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots
+      description: Paste any terminal output or drag and drop screenshots here.
+    validations:
+      required: false

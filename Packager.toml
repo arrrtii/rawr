@@ -1,0 +1,88 @@
+# Cross-platform desktop release packaging configuration for `cargo-packager`.
+# Build installers/bundles with:
+#   cargo packager --release --formats nsis,wix        # Windows
+#   cargo packager --release --formats app,dmg         # macOS
+#   cargo packager --release --formats deb,appimage    # Linux
+
+name = "rawr"
+product_name = "RAWr"
+version = "0.1.0"
+identifier = "org.rawr.rawr"
+publisher = "Artur (@arrrtii)"
+category = "Photography"
+description = "Fast, free, open-source GPU-accelerated RAW photo editor"
+long_description = """
+RAWr is a fast, free, open-source cross-platform GPU-accelerated RAW photo
+editor built in Rust with wgpu, egui, rawler, and local ONNX Runtime. It
+provides a folder-first workflow, a 32-bit float Linear Rec.2020 develop
+pipeline, true HDR editing, local offline AI masking and RAW denoising,
+studio modules, and color-managed export.
+"""
+homepage = "https://github.com/arrrtii/rawr"
+out_dir = "target/packager"
+before_packaging_command = "cargo build --release --package rawr-app"
+
+icons = ["assets/icon.png", "assets/icon.ico", "assets/rawr.icns"]
+
+formats = ["nsis", "wix", "app", "dmg", "deb", "appimage"]
+
+[[binaries]]
+path = "target/release/rawr"
+main = true
+
+# Note: Windows and Linux GPU ONNX / WebGPU provider libraries emitted into
+# `target/release/` (such as `DirectML.dll`, `onnxruntime_providers_cuda.dll`,
+# `onnxruntime_providers_nv_tensorrt_rtx.dll`, `onnxruntime_providers_shared.dll`,
+# `onnxruntime_providers_tensorrt.dll`, `libonnxruntime*.so*`, and
+# `libwebgpu_dawn.so`) must be shipped alongside the `rawr` executable (with
+# `-Wl,-rpath,$ORIGIN` on Linux) for out-of-the-box GPU acceleration. They are
+# staged by platform-specific release packaging scripts (`.github/workflows/release.yml`,
+# `packaging/org.rawr.rawr.yml`) rather than a single cross-platform `resources`
+# glob so Windows, macOS, and Linux `cargo packager` runs all remain valid.
+
+[[file_associations]]
+ext = [
+    "arw",
+    "cr2",
+    "cr3",
+    "nef",
+    "nrw",
+    "raf",
+    "orf",
+    "rw2",
+    "dng",
+    "pef",
+    "srw",
+    "3fr",
+    "iiq",
+    "x3f",
+]
+name = "Camera RAW Image"
+description = "Digital camera RAW photograph"
+role = "Editor"
+
+[nsis]
+install_mode = "both"
+display_language_selector = false
+
+[wix]
+language = "en-US"
+
+[macos]
+minimum_system_version = "13.0"
+
+[dmg]
+window_size = { width = 660, height = 400 }
+
+[deb]
+section = "graphics"
+priority = "optional"
+depends = [
+    "libvulkan1",
+    "libwayland-client0",
+    "libxkbcommon0",
+    "libgtk-3-0",
+]
+
+[appimage]
+bundle_media_framework = false

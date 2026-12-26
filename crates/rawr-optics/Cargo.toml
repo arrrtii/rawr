@@ -1,0 +1,16 @@
+[package]
+name = "rawr-optics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2.workspace = true
+lensfun.workspace = true
+quick-xml.workspace = true
+rawr-core.workspace = true
+tracing.workspace = true
+ureq.workspace = true

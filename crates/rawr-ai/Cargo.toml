@@ -1,0 +1,101 @@
+[package]
+name = "rawr-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["onnx"]
+# Hardware-accelerated local ONNX Runtime inference (CUDA / TensorRT-RTX / DirectML / CoreML / WebGPU / CPU)
+onnx = ["dep:ort"]
+# Optional NVIDIA CUDA + TensorRT-RTX execution providers (enabled by default on Windows x86_64; opt-in on Linux x86_64)
+cuda = ["onnx", "ort?/cuda", "ort?/nvrtx"]
+
+[dependencies]
+half.workspace = true
+rawr-color.workspace = true
+rawr-core.workspace = true
+rawr-decode.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+
+[target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "copy-dylibs",
+    "api-31",
+    "half",
+    "cuda",
+    "nvrtx",
+    "directml",
+], optional = true }
+
+[target.'cfg(all(target_os = "windows", not(target_arch = "x86_64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "copy-dylibs",
+    "api-31",
+    "half",
+    "directml",
+], optional = true }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "copy-dylibs",
+    "api-31",
+    "half",
+    "coreml",
+    "webgpu",
+], optional = true }
+
+[target.'cfg(all(target_os = "macos", not(target_arch = "aarch64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "copy-dylibs",
+    "api-31",
+    "half",
+    "coreml",
+], optional = true }
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "copy-dylibs",
+    "api-31",
+    "half",
+    "webgpu",
+], optional = true }
+
+[target.'cfg(not(any(target_os = "windows", target_os = "macos", all(target_os = "linux", target_arch = "x86_64"))))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "tracing",
+    "download-binaries",
+    "tls-native",
+    "copy-dylibs",
+    "api-31",
+    "half",
+], optional = true }

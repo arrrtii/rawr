@@ -1,0 +1,48 @@
+[package]
+name = "rawr-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rawr"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Enable NVIDIA CUDA + TensorRT-RTX ONNX execution providers on Linux x86_64
+cuda = ["rawr-ai/cuda"]
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+image.workspace = true
+notify.workspace = true
+rawr-ai.workspace = true
+rawr-catalog.workspace = true
+rawr-color.workspace = true
+rawr-core.workspace = true
+rawr-decode.workspace = true
+rawr-export.workspace = true
+rawr-gpu.workspace = true
+rawr-merge.workspace = true
+rawr-optics.workspace = true
+rawr-platform.workspace = true
+rayon.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString", "NSURL"] }
+
+[dev-dependencies]
+pollster.workspace = true

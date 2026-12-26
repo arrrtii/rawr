@@ -1,0 +1,18 @@
+[package]
+name = "rawr-merge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+half.workspace = true
+rawr-color.workspace = true
+rawr-core.workspace = true
+rawr-decode.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

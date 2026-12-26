@@ -1,0 +1,24 @@
+RAWr — Free, Open-Source RAW Photo Editor & Layer Studio
+Copyright (C) 2026 Artur (@arrrtii)
+https://github.com/arrrtii/rawr
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Under the GNU General Public License v3.0 (see LICENSE), any copy,
+fork, or redistribution of RAWr or its source code MUST retain this
+copyright and attribution notice ("Artur (@arrrtii)") and distribute
+derivative works under the same license.
+
+------------------------------------------------------------------------
+Third-Party Attributions
+------------------------------------------------------------------------
+
+- rawler (RAW image decoder): LGPL-2.1
+- lensfun (Rust lens correction library): LGPL-3.0-or-later
+- Lensfun camera & lens calibration database: CC-BY-SA-3.0
+  (© Lensfun contributors)
+- Optional local AI weights (downloaded on demand by the user):
+  MIT / Apache-2.0 / BSD-3-Clause (see in-app ONNX Models drawer)

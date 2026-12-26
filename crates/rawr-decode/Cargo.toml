@@ -1,0 +1,24 @@
+[package]
+name = "rawr-decode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Placeholder feature gate for optional LibRaw C++ FFI backend (day-0 exotic formats)
+libraw = []
+
+[dependencies]
+half.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+rawler.workspace = true
+rawr-color.workspace = true
+rawr-core.workspace = true
+rayon.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

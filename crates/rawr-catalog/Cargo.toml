@@ -1,0 +1,24 @@
+[package]
+name = "rawr-catalog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+image.workspace = true
+lru.workspace = true
+notify.workspace = true
+quick-xml.workspace = true
+rawr-core.workspace = true
+rawr-decode.workspace = true
+rawr-platform.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true

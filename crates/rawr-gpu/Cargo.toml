@@ -1,0 +1,26 @@
+[package]
+name = "rawr-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ab_glyph.workspace = true
+bytemuck.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+epaint_default_fonts.workspace = true
+half.workspace = true
+image.workspace = true
+pollster.workspace = true
+rayon.workspace = true
+rawr-color.workspace = true
+rawr-core.workspace = true
+rawr-decode.workspace = true
+rawr-optics.workspace = true
+rawr-platform.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

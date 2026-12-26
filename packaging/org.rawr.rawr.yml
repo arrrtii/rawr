@@ -1,0 +1,68 @@
+# Flatpak manifest for rawr (GPU-accelerated RAW photo editor)
+# Build locally with:
+#   flatpak-builder --user --install --force-clean build-dir packaging/org.rawr.rawr.yml
+# For offline Flathub builds, generate `cargo-sources.json` via flatpak-cargo-generator
+# and include it in `modules[0].sources`.
+
+id: org.rawr.rawr
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: rawr
+
+finish-args:
+  # Wayland native with X11 fallback
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # Direct GPU / Vulkan / OpenGL access for wgpu compute & render pipeline
+  - --device=dri
+  # xdg-desktop-portal integration (native file chooser, trash, monitor/color settings)
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.portal.FileChooser
+  - --talk-name=org.freedesktop.portal.Trash
+  # User Pictures library access (additional folders are granted via xdg-desktop-portal)
+  - --filesystem=xdg-pictures
+  # Prefer Vulkan with automatic OpenGL fallback on older drivers
+  - --env=WGPU_BACKEND=vulkan,gl
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/rawr/cargo
+    CARGO_NET_OFFLINE: 'true'
+    RUSTFLAGS: "-C link-arg=-Wl,-rpath,$ORIGIN"
+
+modules:
+  - name: rawr
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --package rawr-app --manifest-path Cargo.toml
+      - install -Dm755 target/release/rawr /app/bin/rawr
+      - |
+        for so in target/release/*.so target/release/*.so.*; do
+          if [ -f "$so" ]; then
+            install -Dm755 "$so" "/app/bin/$(basename "$so")"
+          fi
+        done
+      - install -Dm644 assets/icon.png /app/share/icons/hicolor/512x512/apps/org.rawr.rawr.png
+      - |
+        install -Dm644 /dev/stdin /app/share/applications/org.rawr.rawr.desktop <<'EOF'
+        [Desktop Entry]
+        Type=Application
+        Name=RAWr
+        GenericName=RAW Photo Editor
+        Comment=Fast GPU-accelerated RAW photo editor
+        Exec=rawr %F
+        Icon=org.rawr.rawr
+        Terminal=false
+        Categories=Graphics;Photography;RasterGraphics;
+        MimeType=image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-fuji-raf;image/x-nikon-nef;image/x-olympus-orf;image/x-panasonic-rw2;image/x-pentax-pef;image/x-sony-arw;image/jpeg;image/png;image/tiff;image/webp;
+        StartupNotify=true
+        EOF
+    sources:
+      - type: dir
+        path: ..
+      # - cargo-sources.json
