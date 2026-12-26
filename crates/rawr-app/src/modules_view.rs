@@ -10,6 +10,7 @@
 //!   and auto-advance playback.
 //! - **Video & Tether**: Video clip trim card and live tethered capture HUD bar.
 
+use crate::i18n::tr;
 use crate::library_view::ThumbnailTextureStore;
 use crate::theme;
 use egui::{
@@ -236,7 +237,7 @@ pub fn render_people_view(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("PEOPLE")
+                    RichText::new(tr("PEOPLE"))
                         .strong()
                         .size(12.5)
                         .color(Color32::WHITE),
@@ -244,9 +245,9 @@ pub fn render_people_view(
                 ui.separator();
 
                 let scan_label = if state.scanning {
-                    "Scanning Faces..."
+                    tr("Scanning Faces...")
                 } else {
-                    "Scan Faces in Folder"
+                    tr("Scan Faces in Folder")
                 };
                 let scan_btn = egui::Button::new(
                     RichText::new(scan_label)
@@ -262,9 +263,9 @@ pub fn render_people_view(
 
                 ui.add_space(8.0);
                 let people_label = if people.len() == 1 {
-                    "1 named person".to_owned()
+                    tr("1 named person").to_owned()
                 } else {
-                    format!("{} named people", people.len())
+                    tr_format!("{0} named people", people.len())
                 };
                 ui.label(
                     RichText::new(people_label)
@@ -275,9 +276,9 @@ pub fn render_people_view(
                 if !state.clusters.is_empty() {
                     ui.label(RichText::new("|").size(11.5).color(theme::BORDER_HAIRLINE));
                     let c_label = if state.clusters.len() == 1 {
-                        "1 unnamed cluster".to_owned()
+                        tr("1 unnamed cluster").to_owned()
                     } else {
-                        format!("{} unnamed clusters", state.clusters.len())
+                        tr_format!("{0} unnamed clusters", state.clusters.len())
                     };
                     ui.label(
                         RichText::new(c_label)
@@ -288,7 +289,7 @@ pub fn render_people_view(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!("{} photos in folder", entries.len()))
+                        RichText::new(tr_format!("{0} photos in folder", entries.len()))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
@@ -303,7 +304,7 @@ pub fn render_people_view(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(
-                    RichText::new("FACE ENGINE")
+                    RichText::new(tr("FACE ENGINE"))
                         .size(10.0)
                         .strong()
                         .color(theme::TEXT_MUTED),
@@ -312,11 +313,11 @@ pub fn render_people_view(
                 let both_ready = state.yunet_installed && state.sface_installed;
                 let partial_ready = state.yunet_installed || state.sface_installed;
                 let pill_text = if both_ready {
-                    "ONNX YuNet + SFace Ready"
+                    tr("ONNX YuNet + SFace Ready")
                 } else if state.face_engine_label.trim().is_empty() {
-                    "Built-in Heuristic"
+                    tr("Built-in Heuristic")
                 } else {
-                    state.face_engine_label.as_str()
+                    tr(&state.face_engine_label)
                 };
                 let (pill_fg, pill_bg, pill_stroke) = if both_ready {
                     (
@@ -352,19 +353,25 @@ pub fn render_people_view(
                 // YuNet Detector control
                 if state.yunet_installed {
                     ui.label(
-                        RichText::new("YuNet [OK]")
+                        RichText::new(tr("YuNet [OK]"))
                             .size(10.5)
                             .color(COLOR_LIVE_GREEN),
-                    );
+                    )
+                    .on_hover_ui(|ui| {
+                        let spec = rawr_ai::ModelManager::face_spec(FaceModelId::YuNetDetector);
+                        ui.label(tr(&spec.description));
+                    });
                     if ui
                         .add_enabled(
                             !busy,
                             egui::Button::new(
-                                RichText::new("Remove").size(10.0).color(theme::TEXT_MUTED),
+                                RichText::new(tr("Remove"))
+                                    .size(10.0)
+                                    .color(theme::TEXT_MUTED),
                             )
                             .small(),
                         )
-                        .on_hover_text("Delete installed YuNet face detector ONNX model")
+                        .on_hover_text(tr("Delete installed YuNet face detector ONNX model"))
                         .clicked()
                     {
                         action.delete_face_model = Some(FaceModelId::YuNetDetector);
@@ -373,7 +380,7 @@ pub fn render_people_view(
                     .add_enabled(
                         !busy,
                         egui::Button::new(
-                            RichText::new("Download YuNet (~1 MB)")
+                            RichText::new(tr("Download YuNet (~1 MB)"))
                                 .size(10.5)
                                 .color(Color32::WHITE),
                         )
@@ -381,9 +388,9 @@ pub fn render_people_view(
                         .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO))
                         .small(),
                     )
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Download OpenCV Zoo YuNet ONNX neural face detector (~1 MB, MIT)",
-                    )
+                    ))
                     .clicked()
                 {
                     action.download_face_model = Some(FaceModelId::YuNetDetector);
@@ -392,19 +399,27 @@ pub fn render_people_view(
                 // SFace Recognizer control
                 if state.sface_installed {
                     ui.label(
-                        RichText::new("SFace [OK]")
+                        RichText::new(tr("SFace [OK]"))
                             .size(10.5)
                             .color(COLOR_LIVE_GREEN),
-                    );
+                    )
+                    .on_hover_ui(|ui| {
+                        let spec = rawr_ai::ModelManager::face_spec(FaceModelId::SFaceRecognizer);
+                        ui.label(tr(&spec.description));
+                    });
                     if ui
                         .add_enabled(
                             !busy,
                             egui::Button::new(
-                                RichText::new("Remove").size(10.0).color(theme::TEXT_MUTED),
+                                RichText::new(tr("Remove"))
+                                    .size(10.0)
+                                    .color(theme::TEXT_MUTED),
                             )
                             .small(),
                         )
-                        .on_hover_text("Delete installed SFace 128-D face recognizer ONNX model")
+                        .on_hover_text(tr(
+                            "Delete installed SFace 128-D face recognizer ONNX model",
+                        ))
                         .clicked()
                     {
                         action.delete_face_model = Some(FaceModelId::SFaceRecognizer);
@@ -413,7 +428,7 @@ pub fn render_people_view(
                     .add_enabled(
                         !busy,
                         egui::Button::new(
-                            RichText::new("Download SFace (~37 MB)")
+                            RichText::new(tr("Download SFace (~37 MB)"))
                                 .size(10.5)
                                 .color(Color32::WHITE),
                         )
@@ -421,9 +436,9 @@ pub fn render_people_view(
                         .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO))
                         .small(),
                     )
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Download OpenCV Zoo SFace 128-D ONNX face recognizer (~37 MB, Apache-2.0)",
-                    )
+                    ))
                     .clicked()
                 {
                     action.download_face_model = Some(FaceModelId::SFaceRecognizer);
@@ -454,7 +469,7 @@ pub fn render_people_view(
                     // ── Named People Grid ────────────────────────────────────
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("NAMED PEOPLE")
+                            RichText::new(tr("NAMED PEOPLE"))
                                 .size(11.0)
                                 .strong()
                                 .color(theme::TEXT_MUTED),
@@ -476,7 +491,7 @@ pub fn render_people_view(
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(
-                                        "No named people yet. Click \"Scan Faces in Folder\" to group faces and assign names.",
+                                        tr("No named people yet. Click \"Scan Faces in Folder\" to group faces and assign names."),
                                     )
                                     .size(12.0)
                                     .color(theme::TEXT_MUTED),
@@ -513,7 +528,7 @@ pub fn render_people_view(
                     // ── Discovered Face Clusters Grid ────────────────────────
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("DISCOVERED FACE CLUSTERS")
+                            RichText::new(tr("DISCOVERED FACE CLUSTERS"))
                                 .size(11.0)
                                 .strong()
                                 .color(theme::TEXT_MUTED),
@@ -528,9 +543,9 @@ pub fn render_people_view(
 
                     if state.clusters.is_empty() {
                         let msg = if state.scanning {
-                            "Detecting and clustering faces locally..."
+                            tr("Detecting and clustering faces locally...")
                         } else {
-                            "No unconfirmed face clusters. Run a folder face scan to discover people."
+                            tr("No unconfirmed face clusters. Run a folder face scan to discover people.")
                         };
                         egui::Frame::new()
                             .fill(theme::BG_PANEL)
@@ -625,9 +640,9 @@ fn render_person_card(
 
             // Photo count pill in bottom-right of avatar stage
             let count_txt = if person.photo_count == 1 {
-                "1 photo".to_owned()
+                tr("1 photo").to_owned()
             } else {
-                format!("{} photos", person.photo_count)
+                tr_format!("{0} photos", person.photo_count)
             };
             let pill_rect = Rect::from_min_max(
                 pos2(avatar_rect.right() - 68.0, avatar_rect.bottom() - 22.0),
@@ -655,7 +670,7 @@ fn render_person_card(
                     let edit = ui.add(
                         egui::TextEdit::singleline(buf)
                             .desired_width(card_w - 24.0)
-                            .hint_text("Person name..."),
+                            .hint_text(tr("Person name...")),
                     );
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         submit_rename = true;
@@ -669,7 +684,7 @@ fn render_person_card(
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Save").size(11.0).color(Color32::WHITE),
+                                RichText::new(tr("Save")).size(11.0).color(Color32::WHITE),
                             )
                             .fill(theme::ACCENT_INDIGO)
                             .small(),
@@ -678,7 +693,7 @@ fn render_person_card(
                     {
                         submit_rename = true;
                     }
-                    if ui.small_button("Cancel").clicked() {
+                    if ui.small_button(tr("Cancel")).clicked() {
                         cancel_rename = true;
                     }
                 });
@@ -714,17 +729,17 @@ fn render_person_card(
         action.open_person_scope = Some(person.id);
     }
     click_resp.context_menu(|ui| {
-        if ui.button("Open Person Photos").clicked() {
+        if ui.button(tr("Open Person Photos")).clicked() {
             action.open_person_scope = Some(person.id);
             ui.close();
         }
-        if ui.button("Rename...").clicked() {
+        if ui.button(tr("Rename...")).clicked() {
             state.renaming_person = Some((person.id, person.name.clone()));
             ui.close();
         }
         ui.separator();
         if ui
-            .button(RichText::new("Delete Person").color(Color32::from_rgb(248, 113, 113)))
+            .button(RichText::new(tr("Delete Person")).color(Color32::from_rgb(248, 113, 113)))
             .clicked()
         {
             action.delete_person = Some(person.id);
@@ -766,7 +781,7 @@ fn render_face_cluster_card(
                     painter.text(
                         face_rect.center(),
                         Align2::CENTER_CENTER,
-                        "Loading face...",
+                        tr("Loading face..."),
                         FontId::proportional(11.0),
                         theme::TEXT_MUTED,
                     );
@@ -775,7 +790,7 @@ fn render_face_cluster_card(
                 painter.text(
                     face_rect.center(),
                     Align2::CENTER_CENTER,
-                    "No face preview",
+                    tr("No face preview"),
                     FontId::proportional(11.0),
                     theme::TEXT_MUTED,
                 );
@@ -790,9 +805,9 @@ fn render_face_cluster_card(
 
             // Photo count badge
             let badge_txt = if cluster.photos.len() == 1 {
-                "1 photo".to_owned()
+                tr("1 photo").to_owned()
             } else {
-                format!("{} photos", cluster.photos.len())
+                tr_format!("{0} photos", cluster.photos.len())
             };
             let badge_rect = Rect::from_min_max(
                 pos2(face_rect.right() - 68.0, face_rect.bottom() - 22.0),
@@ -818,7 +833,7 @@ fn render_face_cluster_card(
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut cluster.name_input)
                     .desired_width(card_w - 24.0)
-                    .hint_text("Name person..."),
+                    .hint_text(tr("Name person...")),
             );
             if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 confirm = true;
@@ -827,7 +842,7 @@ fn render_face_cluster_card(
             ui.add_space(4.0);
             let can_confirm = !cluster.name_input.trim().is_empty();
             let confirm_btn = egui::Button::new(
-                RichText::new("Confirm")
+                RichText::new(tr("Confirm"))
                     .size(11.5)
                     .strong()
                     .color(Color32::WHITE),
@@ -990,7 +1005,7 @@ pub fn render_map_view(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("MAP")
+                    RichText::new(tr("MAP"))
                         .strong()
                         .size(12.5)
                         .color(Color32::WHITE),
@@ -998,7 +1013,7 @@ pub fn render_map_view(
                 ui.separator();
 
                 let gpx_btn = egui::Button::new(
-                    RichText::new("Load GPX Tracklog...")
+                    RichText::new(tr("Load GPX Tracklog..."))
                         .size(12.0)
                         .strong()
                         .color(Color32::WHITE),
@@ -1011,15 +1026,15 @@ pub fn render_map_view(
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(format!("{} / {} geotagged", geotagged.len(), entries.len()))
+                    RichText::new(tr_format!("{0} / {1} geotagged", geotagged.len(), entries.len()))
                         .size(11.5)
                         .color(theme::TEXT_MUTED),
                 );
 
                 ui.separator();
-                ui.checkbox(&mut state.use_live_osm_tiles, "Live Map Tiles (OSM)")
+                ui.checkbox(&mut state.use_live_osm_tiles, tr("Live Map Tiles (OSM)"))
                     .on_hover_text(
-                        "Stream OpenStreetMap Web Mercator street/city tiles with instant offline vector fallback",
+                        tr("Stream OpenStreetMap Web Mercator street/city tiles with instant offline vector fallback"),
                     );
 
                 let max_zoom = if state.use_live_osm_tiles {
@@ -1028,15 +1043,15 @@ pub fn render_map_view(
                     64.0
                 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Fit World").clicked() {
+                    if ui.button(tr("Fit World")).clicked() {
                         state.center_lat = 20.0;
                         state.center_lon = 0.0;
                         state.zoom = 1.0;
                     }
-                    if ui.button("Zoom -").clicked() {
+                    if ui.button(tr("Zoom -")).clicked() {
                         state.zoom = (state.zoom / 1.5).clamp(1.0, max_zoom);
                     }
-                    if ui.button("Zoom +").clicked() {
+                    if ui.button(tr("Zoom +")).clicked() {
                         state.zoom = (state.zoom * 1.5).clamp(1.0, max_zoom);
                     }
                     ui.label(
@@ -1061,7 +1076,7 @@ pub fn render_map_view(
         )
         .show(ui, |ui| {
             ui.label(
-                RichText::new("SELECTED PHOTO GPS")
+                RichText::new(tr("SELECTED PHOTO GPS"))
                     .size(11.0)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -1080,7 +1095,7 @@ pub fn render_map_view(
                     painter.text(
                         thumb_rect.center(),
                         Align2::CENTER_CENTER,
-                        "Loading preview...",
+                        tr("Loading preview..."),
                         FontId::proportional(11.0),
                         theme::TEXT_MUTED,
                     );
@@ -1104,7 +1119,7 @@ pub fn render_map_view(
                 );
                 ui.add_space(6.0);
 
-                ui.label(RichText::new("Latitude (-90..90)").size(10.5).color(theme::TEXT_MUTED));
+                ui.label(RichText::new(tr("Latitude (-90..90)")).size(10.5).color(theme::TEXT_MUTED));
                 ui.add(
                     egui::TextEdit::singleline(&mut state.lat_input)
                         .desired_width(ui.available_width())
@@ -1112,7 +1127,7 @@ pub fn render_map_view(
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Longitude (-180..180)")
+                    RichText::new(tr("Longitude (-180..180)"))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -1133,7 +1148,7 @@ pub fn render_map_view(
 
                 ui.horizontal(|ui| {
                     let set_btn = egui::Button::new(
-                        RichText::new("Set GPS")
+                        RichText::new(tr("Set GPS"))
                             .size(11.5)
                             .strong()
                             .color(Color32::WHITE),
@@ -1154,7 +1169,7 @@ pub fn render_map_view(
 
                     let has_gps = entry.gps_lat.is_some() || entry.gps_lon.is_some();
                     if ui
-                        .add_enabled(has_gps, egui::Button::new("Clear GPS"))
+                        .add_enabled(has_gps, egui::Button::new(tr("Clear GPS")))
                         .clicked()
                     {
                         action.set_photo_gps = Some((entry.path.clone(), None, None));
@@ -1169,9 +1184,9 @@ pub fn render_map_view(
                     ui.horizontal(|ui| {
                         let lookup_btn = egui::Button::new(
                             RichText::new(if state.reverse_geocode_busy {
-                                "Looking up..."
+                                tr("Looking up...")
                             } else {
-                                "Lookup Place Name"
+                                tr("Lookup Place Name")
                             })
                             .size(11.0)
                             .color(Color32::WHITE),
@@ -1181,7 +1196,7 @@ pub fn render_map_view(
                         if ui
                             .add_enabled(!state.reverse_geocode_busy, lookup_btn)
                             .on_hover_text(
-                                "Reverse-geocode these GPS coordinates via OpenStreetMap Nominatim",
+                                tr("Reverse-geocode these GPS coordinates via OpenStreetMap Nominatim"),
                             )
                             .clicked()
                         {
@@ -1214,7 +1229,7 @@ pub fn render_map_view(
                 }
             } else {
                 ui.label(
-                    RichText::new("Select a photo to view or assign GPS coordinates.")
+                    RichText::new(tr("Select a photo to view or assign GPS coordinates."))
                         .size(11.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -1225,7 +1240,7 @@ pub fn render_map_view(
             ui.add_space(8.0);
 
             ui.label(
-                RichText::new(format!("GEOTAGGED PHOTOS ({})", geotagged.len()))
+                RichText::new(tr_format!("GEOTAGGED PHOTOS ({0})", geotagged.len()))
                     .size(11.0)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -1235,7 +1250,7 @@ pub fn render_map_view(
             if geotagged.is_empty() {
                 ui.label(
                     RichText::new(
-                        "No geotagged photos in this folder. Load a GPX tracklog or enter coordinates above.",
+                        tr("No geotagged photos in this folder. Load a GPX tracklog or enter coordinates above."),
                     )
                     .size(11.0)
                     .color(theme::TEXT_MUTED),
@@ -1457,7 +1472,7 @@ pub fn render_map_view(
                         painter.text(
                             pos2(p0.x + 3.0, rect.bottom() - 14.0),
                             Align2::LEFT_BOTTOM,
-                            format!("{lon} deg"),
+                            tr_format!("{0} deg", lon),
                             FontId::monospace(9.5),
                             Color32::from_rgba_unmultiplied(128, 138, 158, 130),
                         );
@@ -1477,7 +1492,7 @@ pub fn render_map_view(
                         painter.text(
                             pos2(rect.left() + 6.0, p0.y - 2.0),
                             Align2::LEFT_BOTTOM,
-                            format!("{lat} deg"),
+                            tr_format!("{0} deg", lat),
                             FontId::monospace(9.5),
                             Color32::from_rgba_unmultiplied(128, 138, 158, 130),
                         );
@@ -1721,14 +1736,14 @@ pub fn render_map_view(
                     painter.text(
                         img_rect.center(),
                         Align2::CENTER_CENTER,
-                        "Preview...",
+                        tr("Preview..."),
                         FontId::proportional(10.0),
                         theme::TEXT_MUTED,
                     );
                 }
 
                 let title = if cluster.items.len() > 1 {
-                    format!("{} (+{} more)", first.file_name, cluster.items.len() - 1)
+                    tr_format!("{0} (+{1} more)", first.file_name, cluster.items.len() - 1)
                 } else {
                     first.file_name.clone()
                 };
@@ -1765,9 +1780,11 @@ pub fn render_map_view(
             painter.text(
                 hud_rect.left_center() + vec2(8.0, 0.0),
                 Align2::LEFT_CENTER,
-                format!(
-                    "Center: {:.2}, {:.2}  |  {:.1}x",
-                    state.center_lat, state.center_lon, state.zoom
+                tr_format!(
+                    "Center: {0}, {1}  |  {2}x",
+                    format_args!("{:.2}", state.center_lat),
+                    format_args!("{:.2}", state.center_lon),
+                    format_args!("{:.1}", state.zoom)
                 ),
                 FontId::monospace(10.0),
                 theme::TEXT_MUTED,
@@ -1790,7 +1807,7 @@ pub fn render_map_view(
                 painter.text(
                     attr_rect.center(),
                     Align2::CENTER_CENTER,
-                    "© OpenStreetMap contributors",
+                    tr("© OpenStreetMap contributors"),
                     FontId::proportional(9.5),
                     theme::TEXT_MUTED,
                 );
@@ -2388,42 +2405,46 @@ pub fn render_print_view(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("PRINT JOB")
+                        RichText::new(tr("PRINT JOB"))
                             .size(11.5)
                             .strong()
                             .color(Color32::WHITE),
                     );
                     ui.add_space(8.0);
 
-                    ui.label(RichText::new("Layout").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(tr("Layout"))
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
                     egui::ComboBox::from_id_salt("rawr_print_layout")
                         .width(ui.available_width())
-                        .selected_text(state.layout.label())
+                        .selected_text(tr(state.layout.label()))
                         .show_ui(ui, |ui| {
                             for l in PrintLayout::ALL {
-                                ui.selectable_value(&mut state.layout, l, l.label());
+                                ui.selectable_value(&mut state.layout, l, tr(l.label()));
                             }
                         });
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Paper Size")
+                        RichText::new(tr("Paper Size"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     egui::ComboBox::from_id_salt("rawr_print_paper")
                         .width(ui.available_width())
-                        .selected_text(state.paper.label())
+                        .selected_text(tr(state.paper.label()))
                         .show_ui(ui, |ui| {
                             for p in PaperSize::ALL {
-                                ui.selectable_value(&mut state.paper, p, p.label());
+                                ui.selectable_value(&mut state.paper, p, tr(p.label()));
                             }
                         });
                     if state.paper == PaperSize::Custom {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Custom (in)")
+                                RichText::new(tr("Custom (in)"))
                                     .size(10.5)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -2447,18 +2468,18 @@ pub fn render_print_view(
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Orientation")
+                        RichText::new(tr("Orientation"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut state.landscape, false, "Portrait");
-                        ui.selectable_value(&mut state.landscape, true, "Landscape");
+                        ui.selectable_value(&mut state.landscape, false, tr("Portrait"));
+                        ui.selectable_value(&mut state.landscape, true, tr("Landscape"));
                     });
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Resolution (DPI)")
+                        RichText::new(tr("Resolution (DPI)"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
@@ -2469,9 +2490,12 @@ pub fn render_print_view(
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new(format!("Margins ({:.2}\")", state.margin_inches))
-                            .size(11.0)
-                            .color(theme::TEXT_MUTED),
+                        RichText::new(tr_format!(
+                            "Margins ({0}\")",
+                            format_args!("{:.2}", state.margin_inches)
+                        ))
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::Slider::new(&mut state.margin_inches, 0.0..=1.5)
@@ -2480,44 +2504,50 @@ pub fn render_print_view(
                     );
                     ui.add_space(8.0);
 
-                    ui.label(RichText::new("Border").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(tr("Border"))
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
                     egui::ComboBox::from_id_salt("rawr_print_border")
                         .width(ui.available_width())
-                        .selected_text(state.border.label())
+                        .selected_text(tr(state.border.label()))
                         .show_ui(ui, |ui| {
                             for b in PrintBorder::ALL {
-                                ui.selectable_value(&mut state.border, b, b.label());
+                                ui.selectable_value(&mut state.border, b, tr(b.label()));
                             }
                         });
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Sheet Header")
+                        RichText::new(tr("Sheet Header"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.title_text)
                             .desired_width(ui.available_width())
-                            .hint_text("Optional header text..."),
+                            .hint_text(tr("Optional header text...")),
                     );
                     ui.add_space(6.0);
 
                     ui.label(
-                        RichText::new("Identity Plate")
+                        RichText::new(tr("Identity Plate"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.identity_plate)
                             .desired_width(ui.available_width())
-                            .hint_text("Studio name / watermark..."),
+                            .hint_text(tr("Studio name / watermark...")),
                     );
                     ui.add_space(6.0);
 
-                    ui.checkbox(&mut state.crop_to_fill, "Crop to Fill")
-                        .on_hover_text("Center-crop each image to fill its print cell completely");
-                    ui.checkbox(&mut state.show_filenames, "Show Filenames");
+                    ui.checkbox(&mut state.crop_to_fill, tr("Crop to Fill"))
+                        .on_hover_text(tr(
+                            "Center-crop each image to fill its print cell completely",
+                        ));
+                    ui.checkbox(&mut state.show_filenames, tr("Show Filenames"));
 
                     ui.add_space(10.0);
                     ui.separator();
@@ -2525,7 +2555,7 @@ pub fn render_print_view(
 
                     // ── Print Templates ──────────────────────────────────────
                     ui.label(
-                        RichText::new("PRINT TEMPLATES")
+                        RichText::new(tr("PRINT TEMPLATES"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -2536,14 +2566,14 @@ pub fn render_print_view(
                         ui.add(
                             egui::TextEdit::singleline(&mut state.template_name_input)
                                 .desired_width(input_w)
-                                .hint_text("Template name..."),
+                                .hint_text(tr("Template name...")),
                         );
                         let can_save = !state.template_name_input.trim().is_empty();
                         if ui
                             .add_enabled(
                                 can_save,
                                 egui::Button::new(
-                                    RichText::new("Save").size(10.5).color(Color32::WHITE),
+                                    RichText::new(tr("Save")).size(10.5).color(Color32::WHITE),
                                 )
                                 .fill(if can_save {
                                     theme::ACCENT_INDIGO
@@ -2594,7 +2624,7 @@ pub fn render_print_view(
                                             )
                                             .small(),
                                         )
-                                        .on_hover_text("Delete print template")
+                                        .on_hover_text(tr("Delete print template"))
                                         .clicked()
                                     {
                                         delete_idx = Some(idx);
@@ -2602,7 +2632,7 @@ pub fn render_print_view(
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Apply")
+                                                RichText::new(tr("Apply"))
                                                     .size(10.0)
                                                     .color(Color32::WHITE),
                                             )
@@ -2635,7 +2665,7 @@ pub fn render_print_view(
 
                     // ── Color Management (Printer ICC) ───────────────────────
                     ui.label(
-                        RichText::new("COLOR MANAGEMENT (PRINTER ICC)")
+                        RichText::new(tr("COLOR MANAGEMENT (PRINTER ICC)"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -2646,12 +2676,12 @@ pub fn render_print_view(
                         .as_deref()
                         .and_then(|p| p.file_name())
                         .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "System Default (sRGB)".to_owned());
+                        .unwrap_or_else(|| tr("System Default (sRGB)").to_owned());
                     let icc_tooltip = state
                         .printer_icc_path
                         .as_deref()
                         .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "No custom printer ICC profile selected".to_owned());
+                        .unwrap_or_else(|| tr("No custom printer ICC profile selected").to_owned());
                     egui::Frame::new()
                         .fill(theme::BG_SURFACE)
                         .corner_radius(CornerRadius::same(5))
@@ -2676,10 +2706,10 @@ pub fn render_print_view(
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .button("Load Printer .icc...")
-                            .on_hover_text(
+                            .button(tr("Load Printer .icc..."))
+                            .on_hover_text(tr(
                                 "Convert print sheets to a custom printer/paper ICC profile",
-                            )
+                            ))
                             .clicked()
                         {
                             action.pick_print_icc = true;
@@ -2687,9 +2717,9 @@ pub fn render_print_view(
                         if ui
                             .add_enabled(
                                 state.printer_icc_path.is_some(),
-                                egui::Button::new("Clear"),
+                                egui::Button::new(tr("Clear")),
                             )
-                            .on_hover_text("Clear custom printer ICC profile")
+                            .on_hover_text(tr("Clear custom printer ICC profile"))
                             .clicked()
                         {
                             action.clear_print_icc = true;
@@ -2717,8 +2747,11 @@ pub fn render_print_view(
                                 .color(theme::TEXT_PRIMARY),
                             );
                             ui.label(
-                                RichText::new(format!(
-                                    "Output: {px_w} x {px_h} px  |  {page_count} page(s)"
+                                RichText::new(tr_format!(
+                                    "Output: {0} x {1} px  |  {2} page(s)",
+                                    px_w,
+                                    px_h,
+                                    page_count
                                 ))
                                 .monospace()
                                 .size(10.0)
@@ -2732,7 +2765,7 @@ pub fn render_print_view(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = row_gap;
                         let os_print_btn = egui::Button::new(
-                            RichText::new("Print... (OS Dialog)")
+                            RichText::new(tr("Print... (OS Dialog)"))
                                 .size(11.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -2742,14 +2775,14 @@ pub fn render_print_view(
                         .min_size(vec2(half_w, 30.0));
                         if ui
                             .add(os_print_btn)
-                            .on_hover_text("Open the native OS Print dialog for this sheet")
+                            .on_hover_text(tr("Open the native OS Print dialog for this sheet"))
                             .clicked()
                         {
                             action.print_via_os_dialog = true;
                         }
 
                         let direct_print_btn = egui::Button::new(
-                            RichText::new("Print Direct")
+                            RichText::new(tr("Print Direct"))
                                 .size(11.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -2759,7 +2792,9 @@ pub fn render_print_view(
                         .min_size(vec2(half_w, 30.0));
                         if ui
                             .add(direct_print_btn)
-                            .on_hover_text("Send rendered sheet directly to the default OS printer")
+                            .on_hover_text(tr(
+                                "Send rendered sheet directly to the default OS printer",
+                            ))
                             .clicked()
                         {
                             action.print_direct_to_printer = true;
@@ -2770,7 +2805,7 @@ pub fn render_print_view(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = row_gap;
                         let pdf_btn = egui::Button::new(
-                            RichText::new("Export Print PDF...")
+                            RichText::new(tr("Export Print PDF..."))
                                 .size(11.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -2783,7 +2818,7 @@ pub fn render_print_view(
                         }
 
                         let tiff_btn = egui::Button::new(
-                            RichText::new("Export Sheet TIFF...")
+                            RichText::new(tr("Export Sheet TIFF..."))
                                 .size(11.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -2808,17 +2843,17 @@ pub fn render_print_view(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("PRINT PREVIEW")
+                    RichText::new(tr("PRINT PREVIEW"))
                         .strong()
                         .size(12.0)
                         .color(Color32::WHITE),
                 );
                 ui.separator();
                 ui.label(
-                    RichText::new(format!(
-                        "{} | {} | {} photo(s)",
-                        state.layout.label(),
-                        state.paper.label(),
+                    RichText::new(tr_format!(
+                        "{0} | {1} | {2} photo(s)",
+                        tr(state.layout.label()),
+                        tr(state.paper.label()),
                         entries.len()
                     ))
                     .size(11.5)
@@ -3302,7 +3337,7 @@ pub fn compose_print_pages_pdf_with_loader(
     loader: PhotoRgbaLoader<'_>,
 ) -> Result<usize, String> {
     if entries.is_empty() {
-        return Err("No photos available to export print PDF".to_owned());
+        return Err(tr("No photos available to export print PDF").to_owned());
     }
     let (w_in, h_in) = state.effective_paper_inches();
     let width_pt = w_in * 72.0;
@@ -3328,7 +3363,7 @@ pub fn compose_print_pages_pdf_with_loader(
         state.title_text.trim()
     };
     write_multipage_pdf(&pdf_pages, doc_title, output_path)
-        .map_err(|e| format!("Failed to write print PDF: {e}"))?;
+        .map_err(|e| tr_format!("Failed to write print PDF: {0}", e))?;
     Ok(pdf_pages.len())
 }
 
@@ -3351,7 +3386,7 @@ pub fn export_print_sheet_tiff_with_loader(
     loader: PhotoRgbaLoader<'_>,
 ) -> Result<(), String> {
     if entries.is_empty() {
-        return Err("No photos available to export print TIFF".to_owned());
+        return Err(tr("No photos available to export print TIFF").to_owned());
     }
     let (w, h, rgba) = compose_print_sheet_rgba_with_loader(state, entries, loader);
     let rgba16_srgb: Vec<u16> = rgba.iter().map(|&b| u16::from(b) * 257).collect();
@@ -3382,13 +3417,13 @@ pub fn export_print_sheet_tiff_with_loader(
         watermark: WatermarkSettings::default(),
     };
     let written = export_rendered_image(&buf, stem, 1, &settings)
-        .map_err(|e| format!("Failed to export print TIFF: {e}"))?;
+        .map_err(|e| tr_format!("Failed to export print TIFF: {0}", e))?;
     if written != output_path {
         if output_path.exists() {
             let _ = std::fs::remove_file(output_path);
         }
         std::fs::rename(&written, output_path)
-            .map_err(|e| format!("Failed to finalize print TIFF path: {e}"))?;
+            .map_err(|e| tr_format!("Failed to finalize print TIFF path: {0}", e))?;
     }
     Ok(())
 }
@@ -3601,7 +3636,7 @@ pub fn render_book_view(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("BOOK PAGES")
+                    RichText::new(tr("BOOK PAGES"))
                         .size(11.0)
                         .strong()
                         .color(Color32::WHITE),
@@ -3621,7 +3656,9 @@ pub fn render_book_view(
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("+ Add Page").size(11.0).color(Color32::WHITE),
+                            RichText::new(tr("+ Add Page"))
+                                .size(11.0)
+                                .color(Color32::WHITE),
                         )
                         .fill(theme::ACCENT_INDIGO)
                         .small(),
@@ -3638,7 +3675,7 @@ pub fn render_book_view(
 
                 let can_remove = state.pages.len() > 1;
                 if ui
-                    .add_enabled(can_remove, egui::Button::new("Remove Page").small())
+                    .add_enabled(can_remove, egui::Button::new(tr("Remove Page")).small())
                     .clicked()
                 {
                     state.pages.remove(state.active_page);
@@ -3648,11 +3685,15 @@ pub fn render_book_view(
 
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Order").size(10.5).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(tr("Order"))
+                        .size(10.5)
+                        .color(theme::TEXT_MUTED),
+                );
                 let can_move_up = state.active_page > 0;
                 if ui
                     .add_enabled(can_move_up, egui::Button::new("<").small())
-                    .on_hover_text("Move active page earlier")
+                    .on_hover_text(tr("Move active page earlier"))
                     .clicked()
                 {
                     let idx = state.active_page;
@@ -3663,7 +3704,7 @@ pub fn render_book_view(
                 let can_move_down = state.active_page + 1 < state.pages.len();
                 if ui
                     .add_enabled(can_move_down, egui::Button::new(">").small())
-                    .on_hover_text("Move active page later")
+                    .on_hover_text(tr("Move active page later"))
                     .clicked()
                 {
                     let idx = state.active_page;
@@ -3684,11 +3725,11 @@ pub fn render_book_view(
                     for idx in 0..state.pages.len() {
                         let is_active = idx == state.active_page;
                         let page_label = if idx == 0 {
-                            "Cover".to_owned()
+                            tr("Cover").to_owned()
                         } else {
-                            format!("Page {}", idx + 1)
+                            tr_format!("Page {0}", idx + 1)
                         };
-                        let layout_lbl = state.pages[idx].layout.label();
+                        let layout_lbl = tr(state.pages[idx].layout.label());
                         let photo_cnt = state.pages[idx].photo_paths.len();
 
                         let fill = if is_active {
@@ -3718,7 +3759,7 @@ pub fn render_book_view(
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.label(
-                                            RichText::new(format!("{photo_cnt} img"))
+                                            RichText::new(tr_format!("{0} img", photo_cnt))
                                                 .size(10.0)
                                                 .color(theme::TEXT_MUTED),
                                         );
@@ -3755,7 +3796,7 @@ pub fn render_book_view(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("BOOK SETTINGS")
+                        RichText::new(tr("BOOK SETTINGS"))
                             .size(11.5)
                             .strong()
                             .color(Color32::WHITE),
@@ -3763,47 +3804,47 @@ pub fn render_book_view(
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Cover Title")
+                        RichText::new(tr("Cover Title"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.title)
                             .desired_width(ui.available_width())
-                            .hint_text("Photo Book"),
+                            .hint_text(tr("Photo Book")),
                     );
                     ui.add_space(6.0);
 
                     ui.label(
-                        RichText::new("Cover Subtitle")
+                        RichText::new(tr("Cover Subtitle"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut state.subtitle)
                             .desired_width(ui.available_width())
-                            .hint_text("Optional cover subtitle..."),
+                            .hint_text(tr("Optional cover subtitle...")),
                     );
                     ui.add_space(8.0);
 
                     ui.label(
-                        RichText::new("Paper Theme")
+                        RichText::new(tr("Paper Theme"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     egui::ComboBox::from_id_salt("rawr_book_paper_theme")
                         .width(ui.available_width())
-                        .selected_text(state.paper_theme.label())
+                        .selected_text(tr(state.paper_theme.label()))
                         .show_ui(ui, |ui| {
                             for t in BookPaperTheme::ALL {
-                                ui.selectable_value(&mut state.paper_theme, t, t.label());
+                                ui.selectable_value(&mut state.paper_theme, t, tr(t.label()));
                             }
                         });
                     ui.add_space(8.0);
 
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Size (in)")
+                            RichText::new(tr("Size (in)"))
                                 .size(11.0)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -3828,9 +3869,9 @@ pub fn render_book_view(
 
                     if let Some(page) = state.pages.get_mut(state.active_page) {
                         let heading = if state.active_page == 0 {
-                            "COVER PAGE".to_owned()
+                            tr("COVER PAGE").to_owned()
                         } else {
-                            format!("PAGE {} LAYOUT", state.active_page + 1)
+                            tr_format!("PAGE {0} LAYOUT", state.active_page + 1)
                         };
                         ui.label(
                             RichText::new(heading)
@@ -3842,16 +3883,16 @@ pub fn render_book_view(
 
                         egui::ComboBox::from_id_salt("rawr_book_page_layout")
                             .width(ui.available_width())
-                            .selected_text(page.layout.label())
+                            .selected_text(tr(page.layout.label()))
                             .show_ui(ui, |ui| {
                                 for l in BookPageLayout::ALL {
-                                    ui.selectable_value(&mut page.layout, l, l.label());
+                                    ui.selectable_value(&mut page.layout, l, tr(l.label()));
                                 }
                             });
                         ui.add_space(8.0);
 
                         ui.label(
-                            RichText::new("Page Caption")
+                            RichText::new(tr("Page Caption"))
                                 .size(11.0)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -3859,14 +3900,14 @@ pub fn render_book_view(
                             egui::TextEdit::multiline(&mut page.caption)
                                 .desired_rows(2)
                                 .desired_width(ui.available_width())
-                                .hint_text("Optional caption or subtitle..."),
+                                .hint_text(tr("Optional caption or subtitle...")),
                         );
                         ui.add_space(8.0);
 
                         // Photo slot pickers
                         let slot_count = page.layout.slot_count();
                         ui.label(
-                            RichText::new("Photo Slots")
+                            RichText::new(tr("Photo Slots"))
                                 .size(11.0)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -3878,7 +3919,7 @@ pub fn render_book_view(
                                 .get(slot)
                                 .and_then(|p| p.file_name())
                                 .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "(Empty)".to_owned());
+                                .unwrap_or_else(|| tr("(Empty)").to_owned());
 
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -3896,7 +3937,7 @@ pub fn render_book_view(
                                 .selected_text(truncate_label(&current_label, 20))
                                 .show_ui(ui, |ui| {
                                     let is_empty = page.photo_paths.get(slot).is_none();
-                                    if ui.selectable_label(is_empty, "(Empty)").clicked()
+                                    if ui.selectable_label(is_empty, tr("(Empty)")).clicked()
                                         && slot < page.photo_paths.len()
                                     {
                                         page.photo_paths.remove(slot);
@@ -3929,7 +3970,7 @@ pub fn render_book_view(
                     ui.add_space(10.0);
 
                     let export_btn = egui::Button::new(
-                        RichText::new("Export Book PDF...")
+                        RichText::new(tr("Export Book PDF..."))
                             .size(12.0)
                             .strong()
                             .color(Color32::WHITE),
@@ -3953,10 +3994,10 @@ pub fn render_book_view(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let page_title = if state.active_page == 0 {
-                    format!("BOOK PREVIEW  |  {} (Cover)", state.title)
+                    tr_format!("BOOK PREVIEW  |  {0} (Cover)", state.title)
                 } else {
-                    format!(
-                        "BOOK PREVIEW  |  {} (Page {} of {})",
+                    tr_format!(
+                        "BOOK PREVIEW  |  {0} (Page {1} of {2})",
                         state.title,
                         state.active_page + 1,
                         state.pages.len()
@@ -4020,7 +4061,7 @@ pub fn render_book_view(
                             painter.text(
                                 slot_rect.center(),
                                 Align2::CENTER_CENTER,
-                                "Loading...",
+                                tr("Loading..."),
                                 FontId::proportional(11.0),
                                 text_col,
                             );
@@ -4040,7 +4081,7 @@ pub fn render_book_view(
                         painter.text(
                             slot_rect.center(),
                             Align2::CENTER_CENTER,
-                            format!("Empty Slot #{}", idx + 1),
+                            tr_format!("Empty Slot #{0}", idx + 1),
                             FontId::proportional(11.0),
                             text_col.gamma_multiply(0.65),
                         );
@@ -4212,7 +4253,7 @@ pub fn export_book_to_pdf_with_loader(
     loader: PhotoRgbaLoader<'_>,
 ) -> Result<usize, String> {
     if state.pages.is_empty() {
-        return Err("Photo book has zero pages to export".to_owned());
+        return Err(tr("Photo book has zero pages to export").to_owned());
     }
 
     let w_in = state.page_w_in.clamp(2.0, 36.0);
@@ -4296,7 +4337,7 @@ pub fn export_book_to_pdf_with_loader(
         state.title.trim()
     };
     write_multipage_pdf(&pdf_pages, doc_title, output_path)
-        .map_err(|e| format!("Failed to write book PDF: {e}"))?;
+        .map_err(|e| tr_format!("Failed to write book PDF: {0}", e))?;
     Ok(pdf_pages.len())
 }
 
@@ -4411,7 +4452,7 @@ pub fn render_slideshow_view(
                 painter.text(
                     canvas_rect.center(),
                     Align2::CENTER_CENTER,
-                    "No photos available for Slideshow",
+                    tr("No photos available for Slideshow"),
                     FontId::proportional(15.0),
                     theme::TEXT_MUTED,
                 );
@@ -4452,7 +4493,7 @@ pub fn render_slideshow_view(
                     painter.text(
                         canvas_rect.center(),
                         Align2::CENTER_CENTER,
-                        format!("Loading {}...", current.file_name),
+                        tr_format!("Loading {0}...", current.file_name),
                         FontId::proportional(13.0),
                         theme::TEXT_MUTED,
                     );
@@ -4485,7 +4526,7 @@ pub fn render_slideshow_view(
                     let stars = if current.rating > 0 {
                         "*".repeat(current.rating.min(5) as usize)
                     } else {
-                        "Unrated".to_owned()
+                        tr("Unrated").to_owned()
                     };
                     let star_col = if current.rating > 0 {
                         COLOR_STAR_ON
@@ -4524,10 +4565,14 @@ pub fn render_slideshow_view(
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 ui.spacing_mut().slider_width = 92.0;
 
-                                if ui.button("< Prev").clicked() && !entries.is_empty() {
+                                if ui.button(tr("< Prev")).clicked() && !entries.is_empty() {
                                     advance_slideshow(state, entries.len(), -1, now);
                                 }
-                                let play_lbl = if state.playing { "Pause" } else { "Play" };
+                                let play_lbl = if state.playing {
+                                    tr("Pause")
+                                } else {
+                                    tr("Play")
+                                };
                                 let play_btn = egui::Button::new(
                                     RichText::new(play_lbl).strong().color(Color32::WHITE),
                                 )
@@ -4536,13 +4581,13 @@ pub fn render_slideshow_view(
                                     state.playing = !state.playing;
                                     state.last_advance_secs = now;
                                 }
-                                if ui.button("Next >").clicked() && !entries.is_empty() {
+                                if ui.button(tr("Next >")).clicked() && !entries.is_empty() {
                                     advance_slideshow(state, entries.len(), 1, now);
                                 }
 
                                 ui.separator();
                                 ui.label(
-                                    RichText::new("Duration")
+                                    RichText::new(tr("Duration"))
                                         .size(11.0)
                                         .color(theme::TEXT_MUTED),
                                 );
@@ -4555,14 +4600,14 @@ pub fn render_slideshow_view(
 
                                 ui.separator();
                                 ui.checkbox(&mut state.ken_burns, "Ken Burns");
-                                ui.checkbox(&mut state.show_overlay, "Overlay");
-                                ui.checkbox(&mut state.loop_playback, "Loop");
+                                ui.checkbox(&mut state.show_overlay, tr("Photo info"));
+                                ui.checkbox(&mut state.loop_playback, tr("Loop"));
 
                                 ui.separator();
                                 let export_lbl = if state.exporting_mp4 {
-                                    "Exporting..."
+                                    tr("Exporting...")
                                 } else {
-                                    "Export MP4..."
+                                    tr("Export MP4...")
                                 };
                                 let export_btn = egui::Button::new(
                                     RichText::new(export_lbl).size(11.5).color(Color32::WHITE),
@@ -4574,9 +4619,9 @@ pub fn render_slideshow_view(
                                         !state.exporting_mp4 && !entries.is_empty(),
                                         export_btn,
                                     )
-                                    .on_hover_text(
+                                    .on_hover_text(tr(
                                         "Export slideshow sequence as an H.264 MP4 video",
-                                    )
+                                    ))
                                     .clicked()
                                 {
                                     action.export_slideshow_mp4 = true;
@@ -4585,7 +4630,9 @@ pub fn render_slideshow_view(
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new("Exit").strong().color(Color32::WHITE),
+                                            RichText::new(tr("Exit"))
+                                                .strong()
+                                                .color(Color32::WHITE),
                                         )
                                         .fill(theme::BG_CONTROL),
                                     )
@@ -4713,7 +4760,7 @@ pub fn render_video_panel(
                     .inner_margin(Margin::symmetric(7, 3))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("VIDEO CLIP")
+                            RichText::new(tr("VIDEO CLIP"))
                                 .size(10.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -4798,7 +4845,7 @@ pub fn render_video_panel(
                     .status_message
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Probing video...");
+                    .unwrap_or(tr("Probing video..."));
                 painter.text(
                     center + vec2(0.0, 42.0),
                     Align2::CENTER_CENTER,
@@ -4865,7 +4912,7 @@ pub fn render_video_panel(
                     if let Some(date) = &entry.capture_date {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                RichText::new(format!("Captured {date}"))
+                                RichText::new(format!("{}  {date}", tr("Captured")))
                                     .size(10.5)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -4878,7 +4925,11 @@ pub fn render_video_panel(
 
             // Playback & scrubbing controls directly below the stage
             ui.horizontal(|ui| {
-                let play_label = if video_state.playing { "Pause" } else { "Play" };
+                let play_label = if video_state.playing {
+                    tr("Pause")
+                } else {
+                    tr("Play")
+                };
                 let play_btn = egui::Button::new(
                     RichText::new(play_label)
                         .size(11.5)
@@ -4929,8 +4980,8 @@ pub fn render_video_panel(
 
             ui.horizontal(|ui| {
                 if ui
-                    .small_button("Set In")
-                    .on_hover_text("Set Trim In to the current playhead time")
+                    .small_button(tr("Set In"))
+                    .on_hover_text(tr("Set Trim In to the current playhead time"))
                     .clicked()
                 {
                     let snapped = video_state.current_time_sec.clamp(0.0, duration_max);
@@ -4943,8 +4994,8 @@ pub fn render_video_panel(
                     trim_changed = true;
                 }
                 if ui
-                    .small_button("Set Out")
-                    .on_hover_text("Set Trim Out to the current playhead time")
+                    .small_button(tr("Set Out"))
+                    .on_hover_text(tr("Set Trim Out to the current playhead time"))
                     .clicked()
                 {
                     let snapped = video_state
@@ -4956,7 +5007,11 @@ pub fn render_video_panel(
                 }
 
                 ui.separator();
-                ui.label(RichText::new("Trim In").size(11.0).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(tr("Trim In"))
+                        .size(11.0)
+                        .color(theme::TEXT_MUTED),
+                );
                 let in_resp = ui.add(
                     egui::DragValue::new(&mut in_val)
                         .range(0.0..=36_000.0)
@@ -4976,7 +5031,7 @@ pub fn render_video_panel(
 
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Trim Out")
+                    RichText::new(tr("Trim Out"))
                         .size(11.0)
                         .color(theme::TEXT_MUTED),
                 );
@@ -4998,7 +5053,7 @@ pub fn render_video_panel(
                 }
 
                 if (trim_in.is_some() || trim_out.is_some())
-                    && ui.small_button("Reset Trim").clicked()
+                    && ui.small_button(tr("Reset Trim")).clicked()
                 {
                     next_in = None;
                     next_out = None;
@@ -5017,7 +5072,7 @@ pub fn render_video_panel(
             // Action row: Still capture, Graded MP4 export + Apply Look, Open in System Player
             ui.horizontal(|ui| {
                 let still_btn = egui::Button::new(
-                    RichText::new("Capture Still (PNG)...")
+                    RichText::new(tr("Capture Still (PNG)..."))
                         .size(11.5)
                         .strong()
                         .color(Color32::WHITE),
@@ -5030,9 +5085,9 @@ pub fn render_video_panel(
                 }
 
                 let export_lbl = if video_state.exporting {
-                    "Exporting MP4..."
+                    tr("Exporting MP4...")
                 } else {
-                    "Export Graded MP4..."
+                    tr("Export Graded MP4...")
                 };
                 let export_btn = egui::Button::new(
                     RichText::new(export_lbl)
@@ -5046,12 +5101,17 @@ pub fn render_video_panel(
                     action.export_graded_video = Some(entry.path.clone());
                 }
 
-                ui.checkbox(&mut video_state.apply_develop_grade_on_export, "Apply Look")
-                    .on_hover_text("Bake active Develop grade as a 3D LUT during MP4 export");
+                ui.checkbox(
+                    &mut video_state.apply_develop_grade_on_export,
+                    tr("Apply Look"),
+                )
+                .on_hover_text(tr(
+                    "Bake active Develop grade as a 3D LUT during MP4 export",
+                ));
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let open_btn = egui::Button::new(
-                        RichText::new("Open in System Player")
+                        RichText::new(tr("Open in System Player"))
                             .size(11.5)
                             .color(theme::TEXT_PRIMARY),
                     )
@@ -5163,7 +5223,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                 painter.circle_filled(dot_rect.center(), 3.2, COLOR_LIVE_GREEN);
 
                 ui.label(
-                    RichText::new("TETHER LIVE")
+                    RichText::new(tr("TETHER LIVE"))
                         .size(10.5)
                         .strong()
                         .color(COLOR_LIVE_GREEN),
@@ -5171,7 +5231,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                 ui.separator();
 
                 let sess = if state.session_name.trim().is_empty() {
-                    "Untitled Session"
+                    tr("Untitled Session")
                 } else {
                     state.session_name.trim()
                 };
@@ -5202,9 +5262,9 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                     .inner_margin(Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         let shot_txt = if state.shot_count == 1 {
-                            "1 shot".to_owned()
+                            tr("1 shot").to_owned()
                         } else {
-                            format!("{} shots", state.shot_count)
+                            tr_format!("{0} shots", state.shot_count)
                         };
                         ui.label(
                             RichText::new(shot_txt)
@@ -5217,7 +5277,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Detect Camera")
+                            RichText::new(tr("Detect Camera"))
                                 .size(10.5)
                                 .color(Color32::WHITE),
                         )
@@ -5225,7 +5285,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
                         .small(),
                     )
-                    .on_hover_text("Scan for USB / PTP cameras via gphoto2")
+                    .on_hover_text(tr("Scan for USB / PTP cameras via gphoto2"))
                     .clicked()
                 {
                     action.detect_tether_camera = true;
@@ -5233,7 +5293,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let stop_btn = egui::Button::new(
-                        RichText::new("Stop Tether")
+                        RichText::new(tr("Stop Tether"))
                             .size(11.0)
                             .strong()
                             .color(Color32::WHITE),
@@ -5248,7 +5308,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                     let has_cmd = !state.trigger_command.trim().is_empty();
                     let can_capture = has_usb || has_cmd;
                     let capture_btn = egui::Button::new(
-                        RichText::new("Capture (F12)")
+                        RichText::new(tr("Capture (F12)"))
                             .size(11.0)
                             .strong()
                             .color(Color32::WHITE),
@@ -5269,11 +5329,11 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                     let capture_resp =
                         ui.add_enabled(can_capture, capture_btn)
                             .on_hover_text(if has_usb {
-                                "Trigger USB camera shutter and download capture (F12)"
+                                tr("Trigger USB camera shutter and download capture (F12)")
                             } else if has_cmd {
-                                "Run configured tether shutter trigger command (F12)"
+                                tr("Run configured tether shutter trigger command (F12)")
                             } else {
-                                "Connect a USB camera or configure a trigger command to capture"
+                                tr("Connect a USB camera or configure a trigger command to capture")
                             });
                     if capture_resp.clicked() {
                         if has_usb {
@@ -5283,7 +5343,7 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                         }
                     }
 
-                    ui.checkbox(&mut state.auto_develop, "Auto-Develop");
+                    ui.checkbox(&mut state.auto_develop, tr("Auto-open in Develop"));
                 });
             });
 
@@ -5293,7 +5353,8 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                 ui.spacing_mut().item_spacing.x = 6.0;
 
                 if let Some(cam) = &state.connected_camera {
-                    let cam_tooltip = format!("{} ({} via {})", cam.model, cam.port, cam.backend);
+                    let cam_tooltip =
+                        tr_format!("{0} ({1} via {2})", cam.model, cam.port, cam.backend);
                     egui::Frame::new()
                         .fill(COLOR_LIVE_GREEN.gamma_multiply(0.16))
                         .corner_radius(CornerRadius::same(4))
@@ -5426,31 +5487,32 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                     }
 
                     // Live View EVF toggle
-                    let live_view_btn =
-                        egui::Button::new(RichText::new("Live View").size(10.0).strong().color(
+                    let live_view_btn = egui::Button::new(
+                        RichText::new(tr("Live View")).size(10.0).strong().color(
                             if state.live_view_active {
                                 Color32::WHITE
                             } else {
                                 theme::TEXT_PRIMARY
                             },
-                        ))
-                        .fill(if state.live_view_active {
-                            theme::ACCENT_INDIGO
+                        ),
+                    )
+                    .fill(if state.live_view_active {
+                        theme::ACCENT_INDIGO
+                    } else {
+                        theme::BG_CONTROL
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if state.live_view_active {
+                            COLOR_LIVE_GREEN
                         } else {
-                            theme::BG_CONTROL
-                        })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if state.live_view_active {
-                                COLOR_LIVE_GREEN
-                            } else {
-                                theme::BORDER_HAIRLINE
-                            },
-                        ))
-                        .small();
+                            theme::BORDER_HAIRLINE
+                        },
+                    ))
+                    .small();
                     if ui
                         .add(live_view_btn)
-                        .on_hover_text("Stream live camera EVF preview into the viewport")
+                        .on_hover_text(tr("Stream live camera EVF preview into the viewport"))
                         .clicked()
                     {
                         action.toggle_tether_live_view = Some(!state.live_view_active);
@@ -5459,31 +5521,42 @@ pub fn render_tether_bar(ui: &mut Ui, state: &mut TetherSessionState) -> Modules
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("Refresh").size(10.0).color(theme::TEXT_MUTED),
+                                RichText::new(tr("Refresh"))
+                                    .size(10.0)
+                                    .color(theme::TEXT_MUTED),
                             )
                             .small(),
                         )
-                        .on_hover_text("Query live ISO, shutter, aperture, and battery from camera")
+                        .on_hover_text(tr(
+                            "Query live ISO, shutter, aperture, and battery from camera",
+                        ))
                         .clicked()
                     {
                         action.refresh_tether_settings = true;
                     }
                 } else {
                     ui.label(
-                        RichText::new("No USB camera")
+                        RichText::new(tr("No USB camera"))
                             .size(10.5)
                             .color(theme::TEXT_MUTED),
                     );
                 }
 
                 ui.separator();
-                ui.label(RichText::new("Preset").size(10.5).color(theme::TEXT_MUTED));
-                let selected_preset = state.apply_preset_on_capture.as_deref().unwrap_or("None");
+                ui.label(
+                    RichText::new(tr("Preset"))
+                        .size(10.5)
+                        .color(theme::TEXT_MUTED),
+                );
+                let selected_preset = state
+                    .apply_preset_on_capture
+                    .as_deref()
+                    .unwrap_or(tr("None"));
                 egui::ComboBox::from_id_salt("rawr_tether_preset")
                     .width(110.0)
                     .selected_text(truncate_label(selected_preset, 14))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut state.apply_preset_on_capture, None, "None");
+                        ui.selectable_value(&mut state.apply_preset_on_capture, None, tr("None"));
                         for preset_name in &state.available_preset_names {
                             ui.selectable_value(
                                 &mut state.apply_preset_on_capture,
@@ -5558,10 +5631,10 @@ fn encode_rgba8_to_jpeg(
         watermark: WatermarkSettings::default(),
     };
     let res = export_rendered_image(&buf, "page", 1, &settings)
-        .map_err(|e| format!("Failed to encode page JPEG: {e}"))
+        .map_err(|e| tr_format!("Failed to encode page JPEG: {0}", e))
         .and_then(|written_path| {
             std::fs::read(&written_path)
-                .map_err(|e| format!("Failed to read encoded page JPEG: {e}"))
+                .map_err(|e| tr_format!("Failed to read encoded page JPEG: {0}", e))
         });
     let _ = std::fs::remove_dir_all(&tmp_dir);
     res

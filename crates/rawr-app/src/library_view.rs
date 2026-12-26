@@ -1,6 +1,7 @@
 //! Library Grid, Folder Browser, Filter/Sort Bar, Bottom Filmstrip, and Side-by-Side
 //! Compare View for `rawr` (Phase 1 fast culling & folder-first catalog workflow).
 
+use crate::i18n::tr;
 use crate::theme;
 use egui::{
     Align, Align2, Color32, ColorImage, CornerRadius, FontId, Margin, Pos2, Rect, RichText,
@@ -374,6 +375,7 @@ pub enum QuickDevelopOp {
 /// User interactions emitted by the Library, Filmstrip, Compare, and Survey UI panels.
 #[derive(Debug, Default, Clone)]
 pub struct LibraryAction {
+    pub open_quick_start: bool,
     pub open_folder_dialog: bool,
     pub navigate_folder: Option<PathBuf>,
     pub select_photo: Option<PathBuf>,
@@ -475,6 +477,7 @@ pub struct LibraryAction {
 impl LibraryAction {
     /// Merges another `LibraryAction` into `self` (later non-None actions take precedence).
     pub fn merge(&mut self, other: Self) {
+        self.open_quick_start |= other.open_quick_start;
         self.open_folder_dialog |= other.open_folder_dialog;
         if other.navigate_folder.is_some() {
             self.navigate_folder = other.navigate_folder;
@@ -642,15 +645,19 @@ impl LibraryAction {
 }
 
 fn summary_row(ui: &mut egui::Ui, label: &str, count: usize, value_color: Color32) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.5).color(theme::TEXT_MUTED));
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(count.to_string())
-                    .monospace()
-                    .strong()
-                    .size(11.5)
-                    .color(value_color),
+    let row_size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row_size, egui::Layout::right_to_left(Align::Center), |ui| {
+        ui.label(
+            RichText::new(count.to_string())
+                .monospace()
+                .strong()
+                .size(11.5)
+                .color(value_color),
+        );
+        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(label).size(11.5).color(theme::TEXT_MUTED))
+                    .truncate(),
             );
         });
     });
@@ -743,11 +750,11 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
     let preset = filmstrip_preset(filter);
     egui::ComboBox::from_id_salt("rawr_strip_preset")
         .width(100.0)
-        .selected_text(RichText::new(preset).size(10.5))
+        .selected_text(RichText::new(tr(preset)).size(10.5))
         .show_ui(ui, |ui| {
             for name in ["All", "Picked", "Rated", "Edited"] {
                 if ui
-                    .selectable_label(preset == name, RichText::new(name).size(11.0))
+                    .selectable_label(preset == name, RichText::new(tr(name)).size(11.0))
                     .clicked()
                     && preset != name
                 {
@@ -792,7 +799,7 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
             );
         }
         if response
-            .on_hover_text(label.to_xmp_str().unwrap_or_default())
+            .on_hover_text(tr(label.to_xmp_str().unwrap_or_default()))
             .clicked()
         {
             filter.color_label = (!active).then_some(label);
@@ -811,7 +818,10 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
         };
         crate::widgets::paint_five_point_star(ui.painter(), rect.center(), 6.0, ink, true);
         if response
-            .on_hover_text(format!("At least {star} stars (click again to clear)"))
+            .on_hover_text(tr_format!(
+                "At least {0} stars (click again to clear)",
+                star
+            ))
             .clicked()
         {
             filter.min_rating = if filter.min_rating == star { 0 } else { star };
@@ -831,14 +841,14 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
             theme::TEXT_MUTED
         };
         paint_vector_flag(ui.painter(), rect.center(), flag, ink);
-        if response.on_hover_text(flag.label()).clicked() {
+        if response.on_hover_text(tr(flag.label())).clicked() {
             filter.flag = (!active).then_some(flag);
             changed = true;
         }
     }
     ui.add_space(4.0);
     ui.label(
-        RichText::new("Filter :")
+        RichText::new(tr("Filter :"))
             .size(10.5)
             .color(theme::TEXT_MUTED),
     );
@@ -983,9 +993,12 @@ fn filmstrip_readout(
     selected: usize,
     filename: &str,
 ) {
-    let scope = scope.strip_prefix("Folder: ").unwrap_or(scope);
-    let status = format!("   {position} of {total} photos / {selected} selected / ");
-    let label = format!("Folder : {scope}");
+    let status = tr_format!(
+        "   {0} of {1} photos / {2} selected / ",
+        position,
+        total,
+        selected
+    );
     let font = FontId::proportional(10.5);
     let rect = ui.available_rect_before_wrap();
     if rect.width() < 1.0 {
@@ -1006,7 +1019,7 @@ fn filmstrip_readout(
         x += size.x;
         x
     };
-    let end = draw(&label, theme::TEXT_MUTED, flexible * 0.55);
+    let end = draw(scope, theme::TEXT_MUTED, flexible * 0.55);
     draw(&status, theme::TEXT_MUTED, counts.size().x);
     draw(
         filename,
@@ -1014,7 +1027,7 @@ fn filmstrip_readout(
         (rect.right() - end - counts.size().x).max(0.0),
     );
     ui.allocate_rect(rect, Sense::hover())
-        .on_hover_text(format!("{label}{status}{filename}"));
+        .on_hover_text(format!("{scope}{status}{filename}"));
 }
 
 /// Filmstrip sharing the catalog's curation filters and complete multi-selection.
@@ -1068,7 +1081,10 @@ pub fn render_filmstrip_bar_with_filter(
             row.spacing_mut().item_spacing.x = 4.0;
             row.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
             row.spacing_mut().interact_size.y = 16.0;
-            for (number, tip) in [("1", "Primary display"), ("2", "Toggle secondary display")] {
+            for (number, tip) in [
+                ("1", tr("Primary display")),
+                ("2", tr("Toggle secondary display")),
+            ] {
                 let (rect, response) =
                     row.allocate_exact_size(Vec2::new(18.0, 16.0), Sense::click());
                 row.painter().rect(
@@ -1112,8 +1128,8 @@ pub fn render_filmstrip_bar_with_filter(
             let previous = active.and_then(|i| i.checked_sub(1));
             let next = active.map_or(0, |i| i + 1);
             for (index, label, tip) in [
-                (previous, "<", "Previous photo"),
-                (Some(next), ">", "Next photo"),
+                (previous, "<", tr("Previous photo")),
+                (Some(next), ">", tr("Next photo")),
             ] {
                 let target = index.and_then(|i| shown.get(i));
                 if row
@@ -1127,7 +1143,7 @@ pub fn render_filmstrip_bar_with_filter(
                     action.select_photo = target.map(|e| e.path.clone());
                 }
             }
-            let advance = egui::Button::new(RichText::new("Auto-Advance").size(10.5).color(
+            let advance = egui::Button::new(RichText::new(tr("Auto-Advance")).size(10.5).color(
                 if auto_advance {
                     theme::TEXT_ON_SELECTED
                 } else {
@@ -1142,9 +1158,9 @@ pub fn render_filmstrip_bar_with_filter(
             .corner_radius(2);
             if row
                 .add(advance)
-                .on_hover_text(
+                .on_hover_text(tr(
                     "Auto-advance to next photo after rating or flagging (or hold Shift)",
-                )
+                ))
                 .clicked()
             {
                 action.toggle_auto_advance = true;
@@ -1163,9 +1179,9 @@ pub fn render_filmstrip_bar_with_filter(
             if shown.is_empty() {
                 ui.centered_and_justified(|ui| {
                     let msg = if filmstrip_preset(filter) == "All" {
-                        "Filmstrip empty - open a folder in Library to browse & cull shoots"
+                        tr("Filmstrip empty - open a folder in Library to browse & cull shoots")
                     } else {
-                        "No matching photos - choose All to clear filters"
+                        tr("No matching photos - choose All to clear filters")
                     };
                     ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_MUTED));
                 });
@@ -1205,10 +1221,10 @@ pub fn render_filmstrip_bar_with_filter(
                         active == Some(i),
                         selected_paths.contains(&entry.path),
                     );
-                    let resp = response.on_hover_text(format!(
-                        "{}\n{}  |  {} stars",
+                    let resp = response.on_hover_text(tr_format!(
+                        "{0}\n{1}  |  {2} stars",
                         entry.file_name,
-                        entry.flag.label(),
+                        tr(entry.flag.label()),
                         entry.rating
                     ));
                     if resp.double_clicked() {
@@ -1246,14 +1262,14 @@ pub fn render_compare_view(
             // Synchronized zoom toolbar
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("SIDE-BY-SIDE COMPARE")
+                    RichText::new(tr("SIDE-BY-SIDE COMPARE"))
                         .strong()
                         .size(11.5)
                         .color(Color32::WHITE),
                 );
                 ui.separator();
 
-                for (label, z) in [("Fit", 1.0f32), ("150%", 1.5), ("200%", 2.0), ("400%", 4.0)] {
+                for (label, z) in [(tr("Fit"), 1.0f32), ("150%", 1.5), ("200%", 2.0), ("400%", 4.0)] {
                     let active = (*sync_zoom - z).abs() < 0.05;
                     if ui.selectable_label(active, label).clicked() {
                         *sync_zoom = z;
@@ -1262,21 +1278,18 @@ pub fn render_compare_view(
                         }
                     }
                 }
-                if ui.small_button("Reset Pan").clicked() {
+                if ui.small_button(tr("Reset Pan")).clicked() {
                     *sync_zoom = 1.0;
                     *sync_pan = Vec2::ZERO;
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Sync Zoom: {:.0}%  |  Scroll to zoom, drag to pan both frames",
-                            *sync_zoom * 100.0
-                        ))
+                    ui.add(egui::Label::new(
+                        RichText::new(tr_format!("Sync Zoom: {0}%  |  Scroll to zoom, drag to pan both frames", format_args!("{:.0}", *sync_zoom * 100.0)))
                         .monospace()
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
-                    );
+                    ).truncate());
                 });
             });
             ui.add_space(6.0);
@@ -1294,13 +1307,13 @@ pub fn render_compare_view(
             ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
                 render_compare_pane(
                     ui,
-                    "SELECT (PRIMARY)",
+                    tr("SELECT (PRIMARY)"),
                     theme::ACCENT_INDIGO,
                     primary_entry,
                     primary_tex,
                     sync_zoom,
                     sync_pan,
-                    "Select a photo in Library or Filmstrip to inspect here.",
+                    tr("Select a photo in Library or Filmstrip to inspect here."),
                     &mut action,
                 );
             });
@@ -1308,13 +1321,13 @@ pub fn render_compare_view(
             ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                 render_compare_pane(
                     ui,
-                    "CANDIDATE (SECONDARY)",
+                    tr("CANDIDATE (SECONDARY)"),
                     Color32::from_rgb(100, 116, 139),
                     secondary_entry,
                     secondary_tex,
                     sync_zoom,
                     sync_pan,
-                    "Right-click any photo in Library or Filmstrip -> Set as Compare Candidate.",
+                    tr("Right-click any photo in Library or Filmstrip -> Set as Compare Candidate."),
                     &mut action,
                 );
             });
@@ -1367,7 +1380,7 @@ fn render_compare_pane(
                     )
                     .on_hover_text(&e.file_name);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Develop").clicked() {
+                        if ui.small_button(tr("Develop")).clicked() {
                             action.open_in_develop = Some(e.path.clone());
                         }
                     });
@@ -1437,15 +1450,20 @@ fn render_compare_pane(
                 let clipped = ui.painter().with_clip_rect(view_rect.shrink(1.0));
                 clipped.image(handle.id(), img_rect, UV_FULL, Color32::WHITE);
             } else {
-                painter.text(
-                    view_rect.center(),
-                    Align2::CENTER_CENTER,
-                    if entry.is_some() {
-                        "Loading preview..."
-                    } else {
-                        empty_hint
-                    },
+                let hint = if entry.is_some() {
+                    tr("Loading preview...")
+                } else {
+                    empty_hint
+                };
+                let galley = painter.layout(
+                    hint.to_owned(),
                     FontId::proportional(12.0),
+                    theme::TEXT_MUTED,
+                    (view_rect.width() - 16.).max(1.),
+                );
+                painter.galley(
+                    view_rect.center() - galley.size() * 0.5,
+                    galley,
                     theme::TEXT_MUTED,
                 );
             }
@@ -1458,7 +1476,7 @@ fn render_compare_pane(
                     let picked = e.flag == PickFlag::Picked;
                     let rejected = e.flag == PickFlag::Rejected;
 
-                    let pick_text = RichText::new("Pick").size(11.5).color(if picked {
+                    let pick_text = RichText::new(tr("Pick")).size(11.5).color(if picked {
                         COLOR_PICKED
                     } else {
                         theme::TEXT_PRIMARY
@@ -1472,7 +1490,7 @@ fn render_compare_pane(
                         action.quick_flag = Some((e.path.clone(), next));
                     }
 
-                    let rej_text = RichText::new("Reject").size(11.5).color(if rejected {
+                    let rej_text = RichText::new(tr("Reject")).size(11.5).color(if rejected {
                         COLOR_REJECTED
                     } else {
                         theme::TEXT_PRIMARY
@@ -1515,18 +1533,18 @@ fn attach_photo_context_menu(
     action: &mut LibraryAction,
 ) {
     response.context_menu(|ui| {
-        if ui.button("Open in Develop").clicked() {
+        if ui.button(tr("Open in Develop")).clicked() {
             action.open_in_develop = Some(entry.path.clone());
             ui.close();
         }
-        if ui.button("Set as Compare Candidate").clicked() {
+        if ui.button(tr("Set as Compare Candidate")).clicked() {
             action.set_compare_secondary = Some(entry.path.clone());
             ui.close();
         }
         let qc_label = if entry.in_quick_collection {
-            "Remove from Quick Collection (B)"
+            tr("Remove from Quick Collection (B)")
         } else {
-            "Add to Quick Collection (B)"
+            tr("Add to Quick Collection (B)")
         };
         if ui.button(qc_label).clicked() {
             action.toggle_quick_collection = Some(entry.path.clone());
@@ -1534,26 +1552,30 @@ fn attach_photo_context_menu(
         }
         ui.separator();
         if ui
-            .button(RichText::new("Flag: Pick").color(COLOR_PICKED))
+            .button(RichText::new(tr("Flag: Pick")).color(COLOR_PICKED))
             .clicked()
         {
             action.quick_flag = Some((entry.path.clone(), PickFlag::Picked));
             ui.close();
         }
         if ui
-            .button(RichText::new("Flag: Reject").color(COLOR_REJECTED))
+            .button(RichText::new(tr("Flag: Reject")).color(COLOR_REJECTED))
             .clicked()
         {
             action.quick_flag = Some((entry.path.clone(), PickFlag::Rejected));
             ui.close();
         }
-        if ui.button("Unflagged").clicked() {
+        if ui.button(tr("Unflagged")).clicked() {
             action.quick_flag = Some((entry.path.clone(), PickFlag::Unflagged));
             ui.close();
         }
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Rate:").size(11.0).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(tr("Rate:"))
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            );
             for star in 0u8..=5 {
                 let label = star.to_string();
                 if ui.small_button(label).clicked() {
@@ -1564,7 +1586,7 @@ fn attach_photo_context_menu(
         });
         ui.separator();
         if ui
-            .button(RichText::new("Move to Trash").color(COLOR_REJECTED))
+            .button(RichText::new(tr("Move to Trash")).color(COLOR_REJECTED))
             .clicked()
         {
             action.trash_photo = Some(entry.path.clone());
@@ -1779,7 +1801,7 @@ pub fn render_studio_sidebar(
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new("Import Photos...")
+                        RichText::new(tr("Import Photos..."))
                             .strong()
                             .size(12.5)
                             .color(Color32::WHITE),
@@ -1788,7 +1810,7 @@ pub fn render_studio_sidebar(
                     .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO_HOVER))
                     .min_size(Vec2::new(full_w, 28.0)),
                 )
-                .on_hover_text("Copy or move photos from an SD card or folder into your library")
+                .on_hover_text(tr("Copy or move photos from an SD card or folder into your library"))
                 .clicked()
             {
                 action.open_import_dialog = true;
@@ -1796,10 +1818,10 @@ pub fn render_studio_sidebar(
             ui.add_space(4.0);
             if ui
                 .add(
-                    egui::Button::new(RichText::new("Open Folder...").size(12.0))
+                    egui::Button::new(RichText::new(tr("Open Folder...")).size(12.0))
                         .min_size(Vec2::new(full_w, 25.0)),
                 )
-                .on_hover_text("Browse a photo folder directly on disk without importing")
+                .on_hover_text(tr("Browse a photo folder directly on disk without importing"))
                 .clicked()
             {
                 action.open_folder_dialog = true;
@@ -1821,9 +1843,9 @@ pub fn render_studio_sidebar(
                 .max_height(scroll_max_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if sidebar_header(ui, "rawr_sidebar_catalog", "CATALOG", true, |_| false) {
+                    if sidebar_header(ui, "rawr_sidebar_catalog", tr("CATALOG"), true, |_| false) {
                         let all_active = matches!(active_scope, CatalogScope::AllPhotos);
-                        if sidebar_scope_row(ui, "All Photos", all_indexed_count, all_active).clicked() {
+                        if sidebar_scope_row(ui, tr("All Photos"), all_indexed_count, all_active).clicked() {
                             action.set_scope = Some(CatalogScope::AllPhotos);
                         }
 
@@ -1831,7 +1853,7 @@ pub fn render_studio_sidebar(
                         let qc_active = matches!(active_scope, CatalogScope::QuickCollection);
                         let qc_resp = sidebar_scope_row(
                             ui,
-                            "Quick Collection (B)",
+                            tr("Quick Collection (B)"),
                             view_state.quick_collection_count,
                             qc_active,
                         );
@@ -1842,7 +1864,7 @@ pub fn render_studio_sidebar(
                             if ui
                                 .add_enabled(
                                     view_state.quick_collection_count > 0,
-                                    egui::Button::new("Clear Quick Collection"),
+                                    egui::Button::new(tr("Clear Quick Collection")),
                                 )
                                 .clicked()
                             {
@@ -1856,11 +1878,11 @@ pub fn render_studio_sidebar(
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Clear").size(10.0).color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Clear")).size(10.0).color(theme::TEXT_MUTED),
                                             )
                                             .small(),
                                         )
-                                        .on_hover_text("Clear all photos from Quick Collection")
+                                        .on_hover_text(tr("Clear all photos from Quick Collection"))
                                         .clicked()
                                     {
                                         action.clear_quick_collection = true;
@@ -1870,13 +1892,13 @@ pub fn render_studio_sidebar(
                         }
                     }
                     ui.add_space(3.0);
-                    if sidebar_header(ui, "rawr_sidebar_folders", "FOLDERS", true, |ui| {
+                    if sidebar_header(ui, "rawr_sidebar_folders", tr("FOLDERS"), true, |ui| {
                         if active_folder.is_none() {
                             return false;
                         }
                         let add = ui
                             .small_button("+")
-                            .on_hover_text("Create a new subfolder inside the active folder")
+                            .on_hover_text(tr("Create a new subfolder inside the active folder"))
                             .clicked();
                         if add {
                             sidebar_state.adding_subfolder = !sidebar_state.adding_subfolder;
@@ -1886,8 +1908,8 @@ pub fn render_studio_sidebar(
                             }
                         }
                         if ui
-                            .small_button("Sync")
-                            .on_hover_text("Re-scan active folder on disk to index new or removed files")
+                            .small_button(tr("Sync"))
+                            .on_hover_text(tr("Re-scan active folder on disk to index new or removed files"))
                             .clicked()
                         {
                             action.sync_active_folder = true;
@@ -1900,7 +1922,7 @@ pub fn render_studio_sidebar(
                                     let input_w = (ui.available_width() - 62.0).max(80.0);
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut sidebar_state.new_subfolder_name)
-                                            .hint_text("Subfolder name...")
+                                            .hint_text(tr("Subfolder name..."))
                                             .desired_width(input_w),
                                     );
                                     if sidebar_state.focus_new_subfolder {
@@ -1911,7 +1933,7 @@ pub fn render_studio_sidebar(
                                         resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
-                                    let add_clicked = ui.small_button("Add").clicked();
+                                    let add_clicked = ui.small_button(tr("Add")).clicked();
                                     let cancel_clicked = ui.small_button("x").clicked();
 
                                     if enter || add_clicked {
@@ -1980,8 +2002,8 @@ pub fn render_studio_sidebar(
                             ui.add_space(4.0);
                             let mut inc = include_subfolders;
                             if ui
-                                .checkbox(&mut inc, RichText::new("Include Subfolders").size(11.5))
-                                .on_hover_text("Show photos from nested subfolders recursively in the grid")
+                                .checkbox(&mut inc, RichText::new(tr("Include Subfolders")).size(11.5))
+                                .on_hover_text(tr("Show photos from nested subfolders recursively in the grid"))
                                 .changed()
                             {
                                 action.toggle_include_subfolders = Some(inc);
@@ -1991,7 +2013,7 @@ pub fn render_studio_sidebar(
                                 && ui
                                     .selectable_label(
                                         false,
-                                        RichText::new("..  (Parent Folder)").size(11.5),
+                                        RichText::new(tr("..  (Parent Folder)")).size(11.5),
                                     )
                                     .on_hover_text(parent.display().to_string())
                                     .clicked()
@@ -2002,7 +2024,7 @@ pub fn render_studio_sidebar(
                             if !subfolders.is_empty() {
                                 ui.add_space(2.0);
                                 ui.label(
-                                    RichText::new(format!("Subfolders ({})", subfolders.len()))
+                                    RichText::new(tr_format!("Subfolders ({0})", subfolders.len()))
                                         .size(10.0)
                                         .color(theme::TEXT_MUTED),
                                 );
@@ -2080,7 +2102,7 @@ pub fn render_studio_sidebar(
                                                     action.navigate_folder = Some(sub.clone());
                                                 }
                                                 sub_resp.context_menu(|ui| {
-                                                    if ui.button("Rename Subfolder").clicked() {
+                                                    if ui.button(tr("Rename Subfolder")).clicked() {
                                                         sidebar_state.renaming_subfolder =
                                                             Some((sub.clone(), name.clone()));
                                                         sidebar_state.focus_rename_subfolder = true;
@@ -2109,13 +2131,13 @@ pub fn render_studio_sidebar(
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.label(
-                                        RichText::new("No folder open")
+                                        RichText::new(tr("No folder open"))
                                             .strong()
                                             .size(11.5)
                                             .color(theme::TEXT_PRIMARY),
                                     );
                                     ui.label(
-                                        RichText::new("Open a folder or import photos to begin.")
+                                        RichText::new(tr("Open a folder or import photos to begin."))
                                             .size(10.5)
                                             .color(theme::TEXT_MUTED),
                                     );
@@ -2123,10 +2145,10 @@ pub fn render_studio_sidebar(
                         }
                     }
                     ui.add_space(3.0);
-                    if sidebar_header(ui, "rawr_sidebar_albums", "ALBUMS", true, |ui| {
+                    if sidebar_header(ui, "rawr_sidebar_albums", tr("ALBUMS"), true, |ui| {
                         let add = ui
                             .small_button("+")
-                            .on_hover_text("Create a new album")
+                            .on_hover_text(tr("Create a new album"))
                             .clicked();
                         if add {
                             sidebar_state.creating_album = !sidebar_state.creating_album;
@@ -2142,7 +2164,7 @@ pub fn render_studio_sidebar(
                                 let input_w = (ui.available_width() - 62.0).max(80.0);
                                 let resp = ui.add(
                                     egui::TextEdit::singleline(&mut sidebar_state.new_album_name)
-                                        .hint_text("Album name...")
+                                        .hint_text(tr("Album name..."))
                                         .desired_width(input_w),
                                 );
                                 if sidebar_state.focus_new_album {
@@ -2153,7 +2175,7 @@ pub fn render_studio_sidebar(
                                     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
 
-                                let add_clicked = ui.small_button("Add").clicked();
+                                let add_clicked = ui.small_button(tr("Add")).clicked();
                                 let cancel_clicked = ui.small_button("x").clicked();
 
                                 if enter || add_clicked {
@@ -2173,7 +2195,7 @@ pub fn render_studio_sidebar(
 
                         if albums.is_empty() && !sidebar_state.creating_album {
                             ui.label(
-                                RichText::new("No albums yet")
+                                RichText::new(tr("No albums yet"))
                                     .size(11.0)
                                     .italics()
                                     .color(theme::TEXT_MUTED),
@@ -2217,14 +2239,14 @@ pub fn render_studio_sidebar(
                                         action.set_scope = Some(CatalogScope::Album(album.id));
                                     }
                                     resp.context_menu(|ui| {
-                                        if ui.button("Rename Album").clicked() {
+                                        if ui.button(tr("Rename Album")).clicked() {
                                             sidebar_state.renaming_album_id = Some(album.id);
                                             sidebar_state.rename_album_buf = album.name.clone();
                                             sidebar_state.focus_rename_album = true;
                                             ui.close();
                                         }
                                         if ui
-                                            .button(RichText::new("Delete Album").color(COLOR_REJECTED))
+                                            .button(RichText::new(tr("Delete Album")).color(COLOR_REJECTED))
                                             .clicked()
                                         {
                                             action.delete_album = Some(album.id);
@@ -2236,16 +2258,16 @@ pub fn render_studio_sidebar(
                         }
                     }
                     ui.add_space(3.0);
-                    if sidebar_header(ui, "rawr_sidebar_smart", "SMART COLLECTIONS", true, |ui| {
+                    if sidebar_header(ui, "rawr_sidebar_smart", tr("SMART COLLECTIONS"), true, |ui| {
                         action.open_new_smart_collection = ui
                             .small_button("+")
-                            .on_hover_text("Create a new rule-based Smart Album")
+                            .on_hover_text(tr("Create a new rule-based Smart Album"))
                             .clicked();
                         action.open_new_smart_collection
                     }) {
                         if smart_collections.is_empty() {
                             ui.label(
-                                RichText::new("No smart albums")
+                                RichText::new(tr("No smart albums"))
                                     .size(11.0)
                                     .italics()
                                     .color(theme::TEXT_MUTED),
@@ -2258,12 +2280,12 @@ pub fn render_studio_sidebar(
                                     action.set_scope = Some(CatalogScope::SmartCollection(sc.id));
                                 }
                                 resp.context_menu(|ui| {
-                                    if ui.button("Edit Rules...").clicked() {
+                                    if ui.button(tr("Edit Rules...")).clicked() {
                                         action.open_edit_smart_collection = Some(sc.id);
                                         ui.close();
                                     }
                                     if ui
-                                        .button(RichText::new("Delete Smart Album").color(COLOR_REJECTED))
+                                        .button(RichText::new(tr("Delete Smart Album")).color(COLOR_REJECTED))
                                         .clicked()
                                     {
                                         action.delete_smart_collection = Some(sc.id);
@@ -2277,13 +2299,13 @@ pub fn render_studio_sidebar(
                     if sidebar_header(
                         ui,
                         "rawr_sidebar_people",
-                        &format!("PEOPLE ({})", people.len()),
+                        &tr_format!("PEOPLE ({0})", people.len()),
                         !people.is_empty(),
                         |_| false,
                     ) {
                         if people.is_empty() {
                             ui.label(
-                                RichText::new("No tagged people yet")
+                                RichText::new(tr("No tagged people yet"))
                                     .size(11.0)
                                     .italics()
                                     .color(theme::TEXT_MUTED),
@@ -2303,12 +2325,12 @@ pub fn render_studio_sidebar(
                     if sidebar_header(
                         ui,
                         "rawr_sidebar_publish_services",
-                        "PUBLISH SERVICES",
+                        tr("PUBLISH SERVICES"),
                         true,
                         |ui| {
                             if ui
                                 .small_button("+")
-                                .on_hover_text("Create a new Hard Drive Publish Service")
+                                .on_hover_text(tr("Create a new Hard Drive Publish Service"))
                                 .clicked()
                             {
                                 view_state.show_new_publish_form = !view_state.show_new_publish_form;
@@ -2324,13 +2346,13 @@ pub fn render_studio_sidebar(
                                 let input_w = (ui.available_width() - 78.0).max(72.0);
                                 let resp = ui.add(
                                     egui::TextEdit::singleline(&mut view_state.new_publish_name)
-                                        .hint_text("Hard Drive service name...")
+                                        .hint_text(tr("Hard Drive service name..."))
                                         .desired_width(input_w),
                                 );
                                 let enter =
                                     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                let create_clicked = ui.small_button("Create").clicked();
+                                let create_clicked = ui.small_button(tr("Create")).clicked();
                                 let cancel_clicked = ui.small_button("x").clicked();
 
                                 if enter || create_clicked {
@@ -2350,7 +2372,7 @@ pub fn render_studio_sidebar(
 
                         if view_state.publish_services.is_empty() && !view_state.show_new_publish_form {
                             ui.label(
-                                RichText::new("No publish services")
+                                RichText::new(tr("No publish services"))
                                     .size(11.0)
                                     .italics()
                                     .color(theme::TEXT_MUTED),
@@ -2365,21 +2387,21 @@ pub fn render_studio_sidebar(
                                 }
                                 resp.context_menu(|ui| {
                                     if ui
-                                        .add_enabled(!is_running, egui::Button::new("Publish Pending"))
+                                        .add_enabled(!is_running, egui::Button::new(tr("Publish Pending")))
                                         .clicked()
                                     {
                                         action.run_publish_service = Some(svc.id);
                                         ui.close();
                                     }
                                     if ui
-                                        .add_enabled(selected_count > 0, egui::Button::new("Add Selected"))
+                                        .add_enabled(selected_count > 0, egui::Button::new(tr("Add Selected")))
                                         .clicked()
                                     {
                                         action.add_to_publish_service = Some((svc.id, Vec::new()));
                                         ui.close();
                                     }
                                     if ui
-                                        .button(RichText::new("Delete Service").color(COLOR_REJECTED))
+                                        .button(RichText::new(tr("Delete Service")).color(COLOR_REJECTED))
                                         .clicked()
                                     {
                                         action.delete_publish_service = Some(svc.id);
@@ -2393,13 +2415,13 @@ pub fn render_studio_sidebar(
                     if sidebar_header(
                         ui,
                         "rawr_sidebar_keyword_hierarchy",
-                        "KEYWORD HIERARCHY",
+                        tr("KEYWORD HIERARCHY"),
                         !keyword_tree.is_empty(),
                         |_| false,
                     ) {
                         if keyword_tree.is_empty() {
                             ui.label(
-                                RichText::new("No keywords indexed")
+                                RichText::new(tr("No keywords indexed"))
                                     .size(11.0)
                                     .italics()
                                     .color(theme::TEXT_MUTED),
@@ -2416,7 +2438,7 @@ pub fn render_studio_sidebar(
             ui.add_space(4.0);
 
             ui.label(
-                RichText::new("STUDIO TOOLS")
+                RichText::new(tr("STUDIO TOOLS"))
                     .size(10.5)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -2428,14 +2450,15 @@ pub fn render_studio_sidebar(
             let tool_size = Vec2::new(tool_w, 22.0);
             egui::Grid::new("rawr_studio_tools_grid")
                 .num_columns(2)
+                .max_col_width(tool_w)
                 .spacing([tools_gap, 4.0])
                 .show(ui, |ui| {
                     if ui
                         .add_sized(
                             tool_size,
-                            egui::Button::new(RichText::new("Auto-Stack...").size(10.5)),
+                            egui::Button::new(RichText::new(tr("Auto-Stack...")).size(10.5)).truncate(),
                         )
-                        .on_hover_text("Automatically group burst shots by capture time gap")
+                        .on_hover_text(tr("Automatically group burst shots by capture time gap"))
                         .clicked()
                     {
                         action.open_auto_stack_dialog = true;
@@ -2443,9 +2466,9 @@ pub fn render_studio_sidebar(
                     if ui
                         .add_sized(
                             tool_size,
-                            egui::Button::new(RichText::new("Focus Cull").size(10.5)),
+                            egui::Button::new(RichText::new(tr("Focus Cull")).size(10.5)).truncate(),
                         )
-                        .on_hover_text("Analyze sharpness and possible eye blinks across photos")
+                        .on_hover_text(tr("Analyze sharpness and possible eye blinks across photos"))
                         .clicked()
                     {
                         action.run_ai_focus_cull = true;
@@ -2455,9 +2478,9 @@ pub fn render_studio_sidebar(
                     if ui
                         .add_sized(
                             tool_size,
-                            egui::Button::new(RichText::new("Duplicates").size(10.5)),
+                            egui::Button::new(RichText::new(tr("Duplicates")).size(10.5)).truncate(),
                         )
-                        .on_hover_text("Find near-duplicate and burst-similar photos")
+                        .on_hover_text(tr("Find near-duplicate and burst-similar photos"))
                         .clicked()
                     {
                         action.run_duplicate_finder = true;
@@ -2465,10 +2488,10 @@ pub fn render_studio_sidebar(
                     if ui
                         .add_sized(
                             tool_size,
-                            egui::Button::new(RichText::new("Smart Previews").size(10.5)),
+                            egui::Button::new(RichText::new(tr("Smart Previews")).size(10.5)).truncate(),
                         )
                         .on_hover_text(
-                            "Build offline 2560px Smart Previews for selected or visible photos",
+                            tr("Build offline 2560px Smart Previews for selected or visible photos"),
                         )
                         .clicked()
                     {
@@ -2479,9 +2502,9 @@ pub fn render_studio_sidebar(
                     if ui
                         .add_sized(
                             tool_size,
-                            egui::Button::new(RichText::new("Tether...").size(10.5)),
+                            egui::Button::new(RichText::new(tr("Tether...")).size(10.5)).truncate(),
                         )
-                        .on_hover_text("Configure live tethered capture session")
+                        .on_hover_text(tr("Configure live tethered capture session"))
                         .clicked()
                     {
                         action.open_tether_setup = true;
@@ -2489,9 +2512,9 @@ pub fn render_studio_sidebar(
                     if ui
                         .add_sized(
                             tool_size,
-                            egui::Button::new(RichText::new("2nd Monitor").size(10.5)),
+                            egui::Button::new(RichText::new(tr("2nd Monitor")).size(10.5)).truncate(),
                         )
-                        .on_hover_text("Toggle secondary full-screen preview monitor window")
+                        .on_hover_text(tr("Toggle secondary full-screen preview monitor window"))
                         .clicked()
                     {
                         action.toggle_secondary_window = true;
@@ -2513,7 +2536,7 @@ pub fn render_studio_sidebar(
             ui.add_space(4.0);
 
             ui.label(
-                RichText::new("SUMMARY")
+                RichText::new(tr("SUMMARY"))
                     .size(10.5)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -2527,17 +2550,17 @@ pub fn render_studio_sidebar(
                 .inner_margin(Margin::same(8))
                 .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
                 .show(ui, |ui| {
-                    summary_row(ui, "Total Photos", total_count, theme::TEXT_PRIMARY);
-                    summary_row(ui, "Picked", picked_count, COLOR_PICKED);
-                    summary_row(ui, "Rejected", rejected_count, COLOR_REJECTED);
-                    summary_row(ui, "Unflagged", unflagged, theme::TEXT_MUTED);
+                    summary_row(ui, tr("Total Photos"), total_count, theme::TEXT_PRIMARY);
+                    summary_row(ui, tr("Picked"), picked_count, COLOR_PICKED);
+                    summary_row(ui, tr("Rejected"), rejected_count, COLOR_REJECTED);
+                    summary_row(ui, tr("Unflagged"), unflagged, theme::TEXT_MUTED);
                 });
 
             ui.add_space(8.0);
             if selected_count > 1 {
                 if ui
                     .add(
-                        egui::Button::new(format!("Export Selected ({selected_count})..."))
+                        egui::Button::new(tr_format!("Export Selected ({0})...", selected_count))
                             .min_size(Vec2::new(ui.available_width(), 28.0)),
                     )
                     .clicked()
@@ -2547,7 +2570,7 @@ pub fn render_studio_sidebar(
             } else if ui
                 .add_enabled(
                     total_count > 0,
-                    egui::Button::new("Batch Export Filtered...")
+                    egui::Button::new(tr("Batch Export Filtered..."))
                         .min_size(Vec2::new(ui.available_width(), 28.0)),
                 )
                 .clicked()
@@ -2568,7 +2591,7 @@ fn render_keyword_tree_nodes(
     for node in nodes {
         if node.children.is_empty() {
             if sidebar_scope_row(ui, &node.name, node.count, false)
-                .on_hover_text(format!("Filter by keyword: {}", node.full_path))
+                .on_hover_text(tr_format!("Filter by keyword: {0}", node.full_path))
                 .clicked()
             {
                 action.filter_keyword_path = Some(node.full_path.clone());
@@ -2582,7 +2605,7 @@ fn render_keyword_tree_nodes(
             );
             let show_res = state.show_header(ui, |ui| {
                 if sidebar_scope_row(ui, &node.name, node.count, false)
-                    .on_hover_text(format!("Filter by keyword branch: {}", node.full_path))
+                    .on_hover_text(tr_format!("Filter by keyword branch: {0}", node.full_path))
                     .clicked()
                 {
                     action.filter_keyword_path = Some(node.full_path.clone());
@@ -2759,8 +2782,8 @@ fn sidebar_publish_service_row(
         painter.galley(Pos2::new(rect.left() + 8.0, text_y), galley, text_color);
     }
 
-    response.on_hover_text(format!(
-        "{}\nTarget: {}\nPending: {} / Total: {}",
+    response.on_hover_text(tr_format!(
+        "{0}\nTarget: {1}\nPending: {2} / Total: {3}",
         svc.name,
         svc.target_dir.display(),
         svc.pending_count,
@@ -2807,7 +2830,7 @@ pub fn render_dam_filter_bar(
                 };
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut filter.search_text)
-                        .hint_text("Search name, camera, keyword...")
+                        .hint_text(tr("Search name, camera, keyword..."))
                         .desired_width(search_w),
                 );
                 if search_resp.changed() {
@@ -2822,10 +2845,10 @@ pub fn render_dam_filter_bar(
 
                 // Pick/Reject flag pills
                 let flag_choices = [
-                    (None, "All"),
-                    (Some(PickFlag::Picked), "Picked"),
-                    (Some(PickFlag::Unflagged), "Unflagged"),
-                    (Some(PickFlag::Rejected), "Rejected"),
+                    (None, tr("All")),
+                    (Some(PickFlag::Picked), tr("Picked")),
+                    (Some(PickFlag::Unflagged), tr("Unflagged")),
+                    (Some(PickFlag::Rejected), tr("Rejected")),
                 ];
                 for (flag_opt, label) in flag_choices {
                     let selected = filter.flag == flag_opt;
@@ -2844,13 +2867,13 @@ pub fn render_dam_filter_bar(
 
                 // Minimum 5-star rating filter
                 ui.add(
-                    egui::Label::new(RichText::new("Rating").size(11.0).color(theme::TEXT_MUTED))
+                    egui::Label::new(RichText::new(tr("Rating")).size(11.0).color(theme::TEXT_MUTED))
                         .extend(),
                 );
                 for star in 1u8..=5 {
                     let active = filter.min_rating >= star;
                     if rating_button(ui, active)
-                        .on_hover_text(format!("Filter >= {star} stars (click active to clear)"))
+                        .on_hover_text(tr_format!("Filter >= {0} stars (click active to clear)", star))
                         .clicked()
                     {
                         filter.min_rating = if filter.min_rating == star { 0 } else { star };
@@ -2892,7 +2915,7 @@ pub fn render_dam_filter_bar(
                             );
                         }
                     }
-                    let tip = label.to_xmp_str().unwrap_or("All Colors");
+                    let tip = label.to_xmp_str().map(tr).unwrap_or(tr("All Colors"));
                     if resp.on_hover_text(tip).clicked() {
                         let next = if label == ColorLabel::None || filter.color_label == Some(label)
                         {
@@ -2911,7 +2934,7 @@ pub fn render_dam_filter_bar(
 
                 // Edited-only toggle
                 if ui
-                    .selectable_label(filter.edited_only, RichText::new("Edited").size(11.5))
+                    .selectable_label(filter.edited_only, RichText::new(tr("Edited")).size(11.5))
                     .clicked()
                 {
                     filter.edited_only = !filter.edited_only;
@@ -2919,7 +2942,7 @@ pub fn render_dam_filter_bar(
                 }
 
                 // Reset all active filters (including EXIF/keyword)
-                if filmstrip_preset(filter) != "All" && ui.small_button("Reset").clicked() {
+                if filmstrip_preset(filter) != "All" && ui.small_button(tr("Reset")).clicked() {
                     reset_catalog_filters(filter);
                     action.filter_changed = true;
                 }
@@ -2929,11 +2952,11 @@ pub fn render_dam_filter_bar(
                 // Sort field & Asc/Desc toggle
                 egui::ComboBox::from_id_salt("rawr_dam_library_sort")
                     .width(108.0)
-                    .selected_text(filter.sort_by.label())
+                    .selected_text(tr(filter.sort_by.label()))
                     .show_ui(ui, |ui| {
                         for field in SortField::ALL {
                             if ui
-                                .selectable_value(&mut filter.sort_by, field, field.label())
+                                .selectable_value(&mut filter.sort_by, field, tr(field.label()))
                                 .changed()
                             {
                                 action.filter_changed = true;
@@ -2941,10 +2964,10 @@ pub fn render_dam_filter_bar(
                         }
                     });
 
-                let dir_label = if filter.sort_desc { "Desc" } else { "Asc" };
+                let dir_label = if filter.sort_desc { tr("Desc") } else { tr("Asc") };
                 if ui
                     .small_button(dir_label)
-                    .on_hover_text("Toggle sort order (ascending / descending)")
+                    .on_hover_text(tr("Toggle sort order (ascending / descending)"))
                     .clicked()
                 {
                     filter.sort_desc = !filter.sort_desc;
@@ -2957,7 +2980,7 @@ pub fn render_dam_filter_bar(
                 if ui
                     .selectable_label(
                         show_metadata_panel,
-                        RichText::new("Info")
+                        RichText::new(tr("Info"))
                             .size(11.5)
                             .color(if show_metadata_panel {
                                 theme::TEXT_ON_SELECTED
@@ -2965,16 +2988,16 @@ pub fn render_dam_filter_bar(
                                 theme::TEXT_MUTED
                             }),
                     )
-                    .on_hover_text("Toggle Metadata & Keywords inspector panel")
+                    .on_hover_text(tr("Toggle Metadata & Keywords inspector panel"))
                     .clicked()
                 {
                     action.toggle_metadata_panel = true;
                 }
 
                 let count_text = if selected_count > 1 {
-                    format!("{shown_count} shown ({selected_count} sel)")
+                    tr_format!("{0} shown ({1} sel)", shown_count, selected_count)
                 } else {
-                    format!("{shown_count} shown")
+                    tr_format!("{0} shown", shown_count)
                 };
                 ui.add(
                     egui::Label::new(
@@ -2992,12 +3015,12 @@ pub fn render_dam_filter_bar(
                     shown_count > 0
                 };
                 let export_tip = if selected_count > 1 {
-                    "Batch export selected photos"
+                    tr("Batch export selected photos")
                 } else {
-                    "Batch export currently filtered photos"
+                    tr("Batch export currently filtered photos")
                 };
                 if ui
-                    .add_enabled(export_enabled, egui::Button::new("Export...").small())
+                    .add_enabled(export_enabled, egui::Button::new(tr("Export...")).small())
                     .on_hover_text(export_tip)
                     .clicked()
                 {
@@ -3022,7 +3045,7 @@ pub fn render_dam_filter_bar(
                 if exif_facet_combo(
                     ui,
                     "rawr_facet_camera",
-                    "All Cameras",
+                    tr("All Cameras"),
                     &mut filter.camera_model,
                     &facets.cameras,
                     128.0,
@@ -3032,7 +3055,7 @@ pub fn render_dam_filter_bar(
                 if exif_facet_combo(
                     ui,
                     "rawr_facet_lens",
-                    "All Lenses",
+                    tr("All Lenses"),
                     &mut filter.lens,
                     &facets.lenses,
                     128.0,
@@ -3042,7 +3065,7 @@ pub fn render_dam_filter_bar(
                 if exif_facet_combo(
                     ui,
                     "rawr_facet_keyword",
-                    "All Keywords",
+                    tr("All Keywords"),
                     &mut filter.keyword,
                     &facets.keywords,
                     112.0,
@@ -3052,7 +3075,7 @@ pub fn render_dam_filter_bar(
                 if exif_facet_combo(
                     ui,
                     "rawr_facet_date",
-                    "All Dates",
+                    tr("All Dates"),
                     &mut filter.capture_date,
                     &facets.dates,
                     102.0,
@@ -3063,16 +3086,16 @@ pub fn render_dam_filter_bar(
                 ui.separator();
 
                 let stacks_label = if filter.collapse_stacks {
-                    "Stacks: Collapsed"
+                    tr("Stacks: Collapsed")
                 } else {
-                    "Stacks: Expanded"
+                    tr("Stacks: Expanded")
                 };
                 if ui
                     .selectable_label(
                         !filter.collapse_stacks,
                         RichText::new(stacks_label).size(11.0),
                     )
-                    .on_hover_text("Collapse or expand all photo stacks in the grid")
+                    .on_hover_text(tr("Collapse or expand all photo stacks in the grid"))
                     .clicked()
                 {
                     filter.collapse_stacks = !filter.collapse_stacks;
@@ -3083,9 +3106,9 @@ pub fn render_dam_filter_bar(
 
                 // Filter Lock toggle
                 let lock_label = if view_state.filter_locked {
-                    "Locked"
+                    tr("Locked")
                 } else {
-                    "Lock"
+                    tr("Lock")
                 };
                 let lock_btn = egui::Button::new(
                     RichText::new(lock_label)
@@ -3113,7 +3136,7 @@ pub fn render_dam_filter_bar(
                 ));
                 if ui
                     .add(lock_btn)
-                    .on_hover_text("Lock filter settings across folder and collection switches")
+                    .on_hover_text(tr("Lock filter settings across folder and collection switches"))
                     .clicked()
                 {
                     view_state.filter_locked = !view_state.filter_locked;
@@ -3122,7 +3145,7 @@ pub fn render_dam_filter_bar(
                 // Painter tool toggle
                 let painter_active = view_state.painter_mode != PainterMode::Off;
                 let painter_btn = egui::Button::new(
-                    RichText::new("Painter")
+                    RichText::new(tr("Painter"))
                         .size(11.0)
                         .strong()
                         .color(if painter_active {
@@ -3148,7 +3171,7 @@ pub fn render_dam_filter_bar(
                 if ui
                     .add(painter_btn)
                     .on_hover_text(
-                        "Toggle spray-can Painter tool to click-paint ratings, flags, labels, keywords, or presets",
+                        tr("Toggle spray-can Painter tool to click-paint ratings, flags, labels, keywords, or presets"),
                     )
                     .clicked()
                 {
@@ -3170,15 +3193,15 @@ pub fn render_dam_filter_bar(
                         .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.7)))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!("Previews {done}/{total}"))
+                                RichText::new(tr_format!("Previews {0}/{1}", done, total))
                                     .monospace()
                                     .size(10.5)
                                     .color(Color32::WHITE),
                             );
                         });
                     if ui
-                        .small_button("Cancel")
-                        .on_hover_text("Cancel background preview generation")
+                        .small_button(tr("Cancel"))
+                        .on_hover_text(tr("Cancel background preview generation"))
                         .clicked()
                     {
                         action.cancel_build_previews = true;
@@ -3186,7 +3209,7 @@ pub fn render_dam_filter_bar(
                 } else if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Build Previews")
+                            RichText::new(tr("Build Previews"))
                                 .size(11.0)
                                 .color(theme::TEXT_PRIMARY),
                         )
@@ -3195,7 +3218,7 @@ pub fn render_dam_filter_bar(
                         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
                     )
                     .on_hover_text(
-                        "Pre-generate high-res standard previews for visible photos in background",
+                        tr("Pre-generate high-res standard previews for visible photos in background"),
                     )
                     .clicked()
                 {
@@ -3209,7 +3232,7 @@ pub fn render_dam_filter_bar(
                         ui.add_enabled(
                             false,
                             egui::Button::new(
-                                RichText::new(format!("Publishing {done}/{total}"))
+                                RichText::new(tr_format!("Publishing {0}/{1}", done, total))
                                     .monospace()
                                     .size(10.5)
                                     .color(Color32::WHITE),
@@ -3221,9 +3244,9 @@ pub fn render_dam_filter_bar(
                     } else {
                         let pending = view_state.active_publish_pending_count;
                         let pub_label = if pending > 0 {
-                            format!("Publish ({pending})")
+                            tr_format!("Publish ({0})", pending)
                         } else {
-                            "Publish All".to_owned()
+                            tr("Publish All").to_owned()
                         };
                         let pub_btn = egui::Button::new(
                             RichText::new(pub_label)
@@ -3237,7 +3260,7 @@ pub fn render_dam_filter_bar(
                         if ui
                             .add(pub_btn)
                             .on_hover_text(
-                                "Export new and modified photos to this Publish Service folder",
+                                tr("Export new and modified photos to this Publish Service folder"),
                             )
                             .clicked()
                         {
@@ -3251,7 +3274,7 @@ pub fn render_dam_filter_bar(
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("Web Gallery...")
+                            RichText::new(tr("Web Gallery..."))
                                 .size(11.0)
                                 .color(theme::TEXT_PRIMARY),
                         )
@@ -3259,7 +3282,7 @@ pub fn render_dam_filter_bar(
                         .fill(theme::BG_SURFACE)
                         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
                     )
-                    .on_hover_text("Export visible/selected photos as a static HTML Web Gallery")
+                    .on_hover_text(tr("Export visible/selected photos as a static HTML Web Gallery"))
                     .clicked()
                 {
                     action.open_web_gallery_dialog = true;
@@ -3330,7 +3353,7 @@ pub fn render_dam_grid(
             // Grid density controls header
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Grid Size")
+                    RichText::new(tr("Grid Size"))
                         .size(11.0)
                         .color(theme::TEXT_MUTED),
                 );
@@ -3346,13 +3369,13 @@ pub fn render_dam_grid(
                         .color(theme::TEXT_MUTED),
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
+                    ui.add(egui::Label::new(
                         RichText::new(
-                            "Ctrl/Shift-click multi-select  |  Double-click Develop  |  P/X Flag  |  1-5 Rate",
+                            tr("Ctrl/Shift-click multi-select  |  Double-click Develop  |  P/X Flag  |  1-5 Rate"),
                         )
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
-                    );
+                    ).truncate());
                 });
             });
             ui.add_space(6.0);
@@ -3387,41 +3410,41 @@ pub fn render_dam_grid(
                                 .inner_margin(Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(format!("{} selected", selected_paths.len()))
+                                        RichText::new(tr_format!("{0} selected", selected_paths.len()))
                                             .size(11.0)
                                             .strong()
                                             .color(Color32::WHITE),
                                     );
                                 });
 
-                            if ui.small_button("All").clicked() {
+                            if ui.small_button(tr("All")).clicked() {
                                 action.select_all_visible = true;
                             }
-                            if ui.small_button("Clear").clicked() {
+                            if ui.small_button(tr("Clear")).clicked() {
                                 action.clear_multi_selection = true;
                             }
 
                             ui.separator();
 
                             if ui
-                                .small_button(RichText::new("Pick").color(COLOR_PICKED))
+                                .small_button(RichText::new(tr("Pick")).color(COLOR_PICKED))
                                 .clicked()
                             {
                                 action.bulk_flag = Some(PickFlag::Picked);
                             }
                             if ui
-                                .small_button(RichText::new("Reject").color(COLOR_REJECTED))
+                                .small_button(RichText::new(tr("Reject")).color(COLOR_REJECTED))
                                 .clicked()
                             {
                                 action.bulk_flag = Some(PickFlag::Rejected);
                             }
 
-                            ui.menu_button("Rate", |ui| {
+                            ui.menu_button(tr("Rate"), |ui| {
                                 for star in 0u8..=5 {
                                     let label = if star == 0 {
-                                        "Clear Rating (0)".to_owned()
+                                        tr("Clear Rating (0)").to_owned()
                                     } else {
-                                        format!("{star} Stars")
+                                        tr_format!("{0} Stars", star)
                                     };
                                     if ui.button(label).clicked() {
                                         action.bulk_rate = Some(star);
@@ -3430,9 +3453,9 @@ pub fn render_dam_grid(
                                 }
                             });
 
-                            ui.menu_button("Label", |ui| {
+                            ui.menu_button(tr("Label"), |ui| {
                                 for color in ColorLabel::ALL {
-                                    let label = color.to_xmp_str().unwrap_or("None");
+                                    let label = color.to_xmp_str().map(tr).unwrap_or(tr("None"));
                                     if ui.button(label).clicked() {
                                         action.bulk_color_label = Some(color);
                                         ui.close();
@@ -3442,20 +3465,20 @@ pub fn render_dam_grid(
 
                             ui.separator();
 
-                            if ui.small_button("Rename...").clicked() {
+                            if ui.small_button(tr("Rename...")).clicked() {
                                 action.open_batch_rename = true;
                             }
-                            if ui.small_button("Stack").clicked() {
+                            if ui.small_button(tr("Stack")).clicked() {
                                 action.stack_selected = true;
                             }
-                            if any_stacked && ui.small_button("Unstack").clicked() {
+                            if any_stacked && ui.small_button(tr("Unstack")).clicked() {
                                 action.unstack_paths =
                                     Some(ordered_selection_paths(entries, selected_paths));
                             }
 
-                            ui.menu_button("Add to Album", |ui| {
+                            ui.menu_button(tr("Add to Album"), |ui| {
                                 if albums.is_empty() {
-                                    ui.add_enabled(false, egui::Button::new("No albums yet"));
+                                    ui.add_enabled(false, egui::Button::new(tr("No albums yet")));
                                 } else {
                                     for album in albums {
                                         if ui.button(&album.name).clicked() {
@@ -3469,17 +3492,17 @@ pub fn render_dam_grid(
                                 }
                             });
 
-                            if ui.small_button("Survey").clicked() {
+                            if ui.small_button(tr("Survey")).clicked() {
                                 action.open_survey_mode = true;
                             }
-                            if ui.small_button("Sync Edits...").clicked() {
+                            if ui.small_button(tr("Sync Edits...")).clicked() {
                                 action.open_sync_selected = true;
                             }
-                            if ui.small_button("Export Selected...").clicked() {
+                            if ui.small_button(tr("Export Selected...")).clicked() {
                                 action.batch_export_selected = true;
                             }
                             if ui
-                                .small_button(RichText::new("Trash").color(COLOR_REJECTED))
+                                .small_button(RichText::new(tr("Trash")).color(COLOR_REJECTED))
                                 .clicked()
                             {
                                 action.bulk_trash = true;
@@ -3491,7 +3514,7 @@ pub fn render_dam_grid(
 
             if entries.is_empty() {
                 let avail = ui.available_rect_before_wrap();
-                let card = Rect::from_center_size(avail.center(), Vec2::new(410.0, 160.0));
+                let card = Rect::from_center_size(avail.center(), Vec2::new(avail.width().min(500.0), 184.0));
                 ui.painter().rect(
                     card,
                     CornerRadius::same(10),
@@ -3503,7 +3526,7 @@ pub fn render_dam_grid(
                     ui.vertical_centered(|ui| {
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("No photos to display")
+                            RichText::new(tr("No photos to display"))
                                 .strong()
                                 .size(16.0)
                                 .color(Color32::WHITE),
@@ -3511,18 +3534,17 @@ pub fn render_dam_grid(
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(
-                                "Import from an SD card, open a folder on disk, or relax active filters.",
+                                tr("Import from an SD card, open a folder on disk, or relax active filters."),
                             )
                             .size(11.5)
                             .color(theme::TEXT_MUTED),
                         );
                         ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(56.0);
+                        ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("  Import Photos...  ").color(Color32::WHITE),
+                                        RichText::new(tr("  Import Photos...  ")).color(Color32::WHITE),
                                     )
                                     .fill(theme::ACCENT_INDIGO),
                                 )
@@ -3530,8 +3552,11 @@ pub fn render_dam_grid(
                             {
                                 action.open_import_dialog = true;
                             }
-                            if ui.button("  Open Folder...  ").clicked() {
+                            if ui.button(tr("  Open Folder...  ")).clicked() {
                                 action.open_folder_dialog = true;
+                            }
+                            if ui.button(tr("Quick Start")).clicked() {
+                                action.open_quick_start = true;
                             }
                         });
                     });
@@ -3630,7 +3655,7 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                 ui.spacing_mut().item_spacing.x = 5.0;
 
                 ui.label(
-                    RichText::new("PAINT:")
+                    RichText::new(tr("PAINT:"))
                         .size(10.5)
                         .strong()
                         .color(theme::ACCENT_INDIGO_HOVER),
@@ -3638,28 +3663,30 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
 
                 for mode in PainterMode::ACTIVE {
                     let selected = view_state.painter_mode == mode;
-                    let btn =
-                        egui::Button::new(RichText::new(mode.label()).size(11.0).strong().color(
-                            if selected {
+                    let btn = egui::Button::new(
+                        RichText::new(tr(mode.label()))
+                            .size(11.0)
+                            .strong()
+                            .color(if selected {
                                 Color32::WHITE
                             } else {
                                 theme::TEXT_MUTED
-                            },
-                        ))
-                        .small()
-                        .fill(if selected {
-                            theme::ACCENT_INDIGO
+                            }),
+                    )
+                    .small()
+                    .fill(if selected {
+                        theme::ACCENT_INDIGO
+                    } else {
+                        theme::BG_SURFACE
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if selected {
+                            theme::ACCENT_INDIGO_HOVER
                         } else {
-                            theme::BG_SURFACE
-                        })
-                        .stroke(Stroke::new(
-                            1.0,
-                            if selected {
-                                theme::ACCENT_INDIGO_HOVER
-                            } else {
-                                theme::BORDER_HAIRLINE
-                            },
-                        ));
+                            theme::BORDER_HAIRLINE
+                        },
+                    ));
                     if ui.add(btn).clicked() {
                         view_state.painter_mode = mode;
                     }
@@ -3697,9 +3724,9 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                     }
                     PainterMode::Flag => {
                         for (flag, label, tint) in [
-                            (PickFlag::Picked, "Pick", COLOR_PICKED),
-                            (PickFlag::Unflagged, "Unflag", theme::TEXT_MUTED),
-                            (PickFlag::Rejected, "Reject", COLOR_REJECTED),
+                            (PickFlag::Picked, tr("Pick"), COLOR_PICKED),
+                            (PickFlag::Unflagged, tr("Unflag"), theme::TEXT_MUTED),
+                            (PickFlag::Rejected, tr("Reject"), COLOR_REJECTED),
                         ] {
                             let selected = view_state.painter_flag == flag;
                             let btn = egui::Button::new(
@@ -3751,7 +3778,7 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                                     );
                                 }
                             }
-                            let tip = label.to_xmp_str().unwrap_or("None");
+                            let tip = label.to_xmp_str().map(tr).unwrap_or(tr("None"));
                             if resp.on_hover_text(tip).clicked() {
                                 view_state.painter_label = label;
                             }
@@ -3760,14 +3787,14 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                     PainterMode::Keyword => {
                         ui.add(
                             egui::TextEdit::singleline(&mut view_state.painter_keyword)
-                                .hint_text("keyword...")
+                                .hint_text(tr("keyword..."))
                                 .desired_width(132.0),
                         );
                     }
                     PainterMode::Preset => {
                         if view_state.available_preset_names.is_empty() {
                             ui.label(
-                                RichText::new("No presets")
+                                RichText::new(tr("No presets"))
                                     .size(11.0)
                                     .italics()
                                     .color(theme::TEXT_MUTED),
@@ -3803,16 +3830,18 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                 ui.separator();
 
                 ui.label(
-                    RichText::new("Click thumbnails to paint")
+                    RichText::new(tr("Click thumbnails to paint"))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
 
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("Done").size(11.0).color(Color32::WHITE))
-                            .small()
-                            .fill(theme::BG_CONTROL),
+                        egui::Button::new(
+                            RichText::new(tr("Done")).size(11.0).color(Color32::WHITE),
+                        )
+                        .small()
+                        .fill(theme::BG_CONTROL),
                     )
                     .clicked()
                 {
@@ -3936,7 +3965,7 @@ fn render_dam_grid_card(
         painter.text(
             thumb_rect.center(),
             Align2::CENTER_CENTER,
-            "Loading...",
+            tr("Loading..."),
             FontId::proportional(10.5),
             theme::TEXT_MUTED,
         );
@@ -4012,7 +4041,9 @@ fn render_dam_grid_card(
             .hover_pos()
             .is_some_and(|p| p.distance(qc_center) <= 8.0)
         {
-            response.clone().on_hover_text("In Quick Collection (B)");
+            response
+                .clone()
+                .on_hover_text(tr("In Quick Collection (B)"));
         }
         right_dot_x -= 13.0;
     }
@@ -4045,7 +4076,7 @@ fn render_dam_grid_card(
     // Bottom-left Publish Service status pill: NEW (cyan), MOD (amber), PUB (green)
     if let Some(status) = publish_status {
         let (pub_label, pub_color) = match status {
-            PublishItemStatus::NewToPublish => ("NEW", COLOR_PUBLISH_NEW),
+            PublishItemStatus::NewToPublish => (tr("NEW"), COLOR_PUBLISH_NEW),
             PublishItemStatus::ModifiedToRepublish => ("MOD", COLOR_PUBLISH_MOD),
             PublishItemStatus::UpToDate => ("PUB", COLOR_PUBLISH_OK),
         };
@@ -4168,25 +4199,25 @@ fn attach_dam_context_menu(
                 vec![entry.path.clone()]
             };
         let bulk_target = target_paths.len() > 1;
-        if ui.button("Open in Develop").clicked() {
+        if ui.button(tr("Open in Develop")).clicked() {
             action.open_in_develop = Some(entry.path.clone());
             ui.close();
         }
-        if ui.button("Set as Compare Candidate").clicked() {
+        if ui.button(tr("Set as Compare Candidate")).clicked() {
             action.set_compare_secondary = Some(entry.path.clone());
             ui.close();
         }
-        if ui.button("Set as Reference Photo (Develop)").clicked() {
+        if ui.button(tr("Set as Reference Photo (Develop)")).clicked() {
             action.set_reference_photo = Some(entry.path.clone());
             ui.close();
         }
-        if ui.button("Edit in External Editor...").clicked() {
+        if ui.button(tr("Edit in External Editor...")).clicked() {
             action.edit_in_external = Some(entry.path.clone());
             ui.close();
         }
         if selected_paths.len() >= 2
             && ui
-                .button(format!("Survey Selected ({})", selected_paths.len()))
+                .button(tr_format!("Survey Selected ({0})", selected_paths.len()))
                 .clicked()
         {
             action.open_survey_mode = true;
@@ -4195,11 +4226,11 @@ fn attach_dam_context_menu(
 
         ui.separator();
 
-        if ui.button("Build Smart Preview(s)").clicked() {
+        if ui.button(tr("Build Smart Preview(s)")).clicked() {
             action.build_smart_previews = Some(target_paths.clone());
             ui.close();
         }
-        if ui.button("Move to Folder...").clicked() {
+        if ui.button(tr("Move to Folder...")).clicked() {
             action.move_photos_to_folder = Some(target_paths.clone());
             ui.close();
         }
@@ -4207,18 +4238,18 @@ fn attach_dam_context_menu(
         ui.separator();
 
         let qc_label = if entry.in_quick_collection {
-            "Remove from Quick Collection (B)"
+            tr("Remove from Quick Collection (B)")
         } else {
-            "Add to Quick Collection (B)"
+            tr("Add to Quick Collection (B)")
         };
         if ui.button(qc_label).clicked() {
             action.toggle_quick_collection = Some(entry.path.clone());
             ui.close();
         }
 
-        ui.menu_button("Add to Album", |ui| {
+        ui.menu_button(tr("Add to Album"), |ui| {
             if albums.is_empty() {
-                ui.add_enabled(false, egui::Button::new("No albums yet"));
+                ui.add_enabled(false, egui::Button::new(tr("No albums yet")));
             } else {
                 for album in albums {
                     if ui.button(&album.name).clicked() {
@@ -4229,14 +4260,14 @@ fn attach_dam_context_menu(
             }
         });
         if let CatalogScope::Album(album_id) = *active_scope
-            && ui.button("Remove from Album").clicked()
+            && ui.button(tr("Remove from Album")).clicked()
         {
             action.remove_from_album = Some((album_id, target_paths.clone()));
             ui.close();
         }
 
         if !publish_services.is_empty() {
-            ui.menu_button("Add to Publish Service", |ui| {
+            ui.menu_button(tr("Add to Publish Service"), |ui| {
                 for svc in publish_services {
                     if ui.button(&svc.name).clicked() {
                         action.add_to_publish_service = Some((svc.id, target_paths.clone()));
@@ -4246,7 +4277,7 @@ fn attach_dam_context_menu(
             });
         }
         if let Some(svc_id) = active_publish_service_id
-            && ui.button("Remove from Publish Service").clicked()
+            && ui.button(tr("Remove from Publish Service")).clicked()
         {
             action.remove_from_publish_service = Some((svc_id, target_paths.clone()));
             ui.close();
@@ -4256,19 +4287,19 @@ fn attach_dam_context_menu(
 
         if selected_paths.len() >= 2
             && ui
-                .button(format!("Stack Selected ({})", selected_paths.len()))
+                .button(tr_format!("Stack Selected ({0})", selected_paths.len()))
                 .clicked()
         {
             action.stack_selected = true;
             ui.close();
         }
-        if entry.stack_id.is_some() && ui.button("Unstack").clicked() {
+        if entry.stack_id.is_some() && ui.button(tr("Unstack")).clicked() {
             action.unstack_paths = Some(target_paths.clone());
             ui.close();
         }
         if entry.stack_id.is_some()
             && entry.stack_rank > 0
-            && ui.button("Promote to Top of Stack").clicked()
+            && ui.button(tr("Promote to Top of Stack")).clicked()
         {
             action.promote_stack_top = Some(entry.path.clone());
             ui.close();
@@ -4276,18 +4307,18 @@ fn attach_dam_context_menu(
 
         ui.separator();
 
-        if ui.button("Copy Settings...").clicked() {
+        if ui.button(tr("Copy Settings...")).clicked() {
             action.open_copy_settings = true;
             ui.close();
         }
         if ui
-            .add_enabled(has_clipboard, egui::Button::new("Paste Settings..."))
+            .add_enabled(has_clipboard, egui::Button::new(tr("Paste Settings...")))
             .clicked()
         {
             action.open_paste_settings = true;
             ui.close();
         }
-        if ui.button("Batch Rename...").clicked() {
+        if ui.button(tr("Batch Rename...")).clicked() {
             action.open_batch_rename = true;
             ui.close();
         }
@@ -4295,7 +4326,7 @@ fn attach_dam_context_menu(
         ui.separator();
 
         if ui
-            .button(RichText::new("Flag as Picked (P)").color(COLOR_PICKED))
+            .button(RichText::new(tr("Flag as Picked (P)")).color(COLOR_PICKED))
             .clicked()
         {
             if bulk_target {
@@ -4306,7 +4337,7 @@ fn attach_dam_context_menu(
             ui.close();
         }
         if ui
-            .button(RichText::new("Flag as Rejected (X)").color(COLOR_REJECTED))
+            .button(RichText::new(tr("Flag as Rejected (X)")).color(COLOR_REJECTED))
             .clicked()
         {
             if bulk_target {
@@ -4316,7 +4347,7 @@ fn attach_dam_context_menu(
             }
             ui.close();
         }
-        if ui.button("Clear Flag (U)").clicked() {
+        if ui.button(tr("Clear Flag (U)")).clicked() {
             if bulk_target {
                 action.bulk_flag = Some(PickFlag::Unflagged);
             } else {
@@ -4325,7 +4356,11 @@ fn attach_dam_context_menu(
             ui.close();
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Rate:").size(11.0).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(tr("Rate:"))
+                    .size(11.0)
+                    .color(theme::TEXT_MUTED),
+            );
             for star in 0u8..=5 {
                 if ui.small_button(star.to_string()).clicked() {
                     if bulk_target {
@@ -4339,7 +4374,7 @@ fn attach_dam_context_menu(
         });
         ui.separator();
         if ui
-            .button(RichText::new("Move to Trash...").color(COLOR_REJECTED))
+            .button(RichText::new(tr("Move to Trash...")).color(COLOR_REJECTED))
             .clicked()
         {
             if bulk_target {
@@ -4500,7 +4535,7 @@ pub fn render_library_right_panel(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("LIBRARY INSPECTOR")
+                    RichText::new(tr("LIBRARY INSPECTOR"))
                         .size(11.0)
                         .strong()
                         .color(theme::TEXT_MUTED),
@@ -4508,7 +4543,7 @@ pub fn render_library_right_panel(
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .small_button("x")
-                        .on_hover_text("Close Library Inspector panel")
+                        .on_hover_text(tr("Close Library Inspector panel"))
                         .clicked()
                     {
                         action.toggle_metadata_panel = true;
@@ -4522,9 +4557,9 @@ pub fn render_library_right_panel(
             let Some(e) = entry else {
                 ui.centered_and_justified(|ui| {
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "Select a photo for Quick Develop, EXIF, keywords, and albums.",
-                        )
+                        ))
                         .size(11.5)
                         .color(theme::TEXT_MUTED),
                     );
@@ -4541,7 +4576,7 @@ pub fn render_library_right_panel(
                 .show(ui, |ui| {
                     // -- QUICK DEVELOP ----------------------------------------
                     egui::CollapsingHeader::new(
-                        RichText::new("QUICK DEVELOP")
+                        RichText::new(tr("QUICK DEVELOP"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_PRIMARY),
@@ -4565,7 +4600,7 @@ pub fn render_library_right_panel(
 
                     // -- METADATA & KEYWORDS ----------------------------------
                     ui.label(
-                        RichText::new("METADATA & KEYWORDS")
+                        RichText::new(tr("METADATA & KEYWORDS"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -4592,21 +4627,21 @@ pub fn render_library_right_panel(
                             .on_hover_text(&e.file_name);
 
                             ui.add_space(4.0);
-                            meta_kv_row(ui, "Size", &format_file_size(e.file_size));
+                            meta_kv_row(ui, tr("Size"), &format_file_size(e.file_size));
                             if let Some(date) = e.capture_date.as_deref()
                                 && !date.trim().is_empty()
                             {
-                                meta_kv_row(ui, "Captured", date);
+                                meta_kv_row(ui, tr("Captured"), date);
                             }
                             if let Some(cam) = e.camera_model.as_deref()
                                 && !cam.trim().is_empty()
                             {
-                                meta_kv_row(ui, "Camera", cam);
+                                meta_kv_row(ui, tr("Camera"), cam);
                             }
                             if let Some(lens) = e.lens.as_deref()
                                 && !lens.trim().is_empty()
                             {
-                                meta_kv_row(ui, "Lens", lens);
+                                meta_kv_row(ui, tr("Lens"), lens);
                             }
 
                             let mut exposure_parts: Vec<String> = Vec::new();
@@ -4639,7 +4674,7 @@ pub fn render_library_right_panel(
 
                     // -- METADATA PRESET --------------------------------------
                     ui.label(
-                        RichText::new("METADATA PRESET")
+                        RichText::new(tr("METADATA PRESET"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -4657,7 +4692,7 @@ pub fn render_library_right_panel(
                         .metadata_presets
                         .get(view_state.selected_metadata_preset_idx)
                         .map(|p| p.name.as_str())
-                        .unwrap_or("No presets");
+                        .unwrap_or(tr("No presets"));
 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -4679,11 +4714,11 @@ pub fn render_library_right_panel(
                         if ui
                             .add_enabled(
                                 has_meta_presets,
-                                egui::Button::new(RichText::new("Apply").size(11.0)).small(),
+                                egui::Button::new(RichText::new(tr("Apply")).size(11.0)).small(),
                             )
-                            .on_hover_text(
+                            .on_hover_text(tr(
                                 "Apply selected IPTC/XMP metadata preset to the active selection",
-                            )
+                            ))
                             .clicked()
                         {
                             action.apply_metadata_preset = view_state
@@ -4695,19 +4730,19 @@ pub fn render_library_right_panel(
 
                     if let Some(creator) = e.creator.as_deref().filter(|s| !s.trim().is_empty()) {
                         ui.add_space(3.0);
-                        meta_kv_muted_row(ui, "Creator", creator);
+                        meta_kv_muted_row(ui, tr("Creator"), creator);
                     }
                     if let Some(copyright) = e.copyright.as_deref().filter(|s| !s.trim().is_empty())
                     {
                         ui.add_space(2.0);
-                        meta_kv_muted_row(ui, "Copyright", copyright);
+                        meta_kv_muted_row(ui, tr("Copyright"), copyright);
                     }
 
                     ui.add_space(10.0);
 
                     // -- TITLE & CAPTION --------------------------------------
                     ui.label(
-                        RichText::new("DESCRIPTION")
+                        RichText::new(tr("DESCRIPTION"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -4720,10 +4755,14 @@ pub fn render_library_right_panel(
                         != clean_optional_text(e.caption.as_deref().unwrap_or(""));
                     let text_dirty = title_dirty || caption_dirty;
 
-                    ui.label(RichText::new("Title").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(tr("Title"))
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
                     let title_resp = ui.add(
                         egui::TextEdit::singleline(&mut state.title_buf)
-                            .hint_text("Add title...")
+                            .hint_text(tr("Add title..."))
                             .desired_width(ui.available_width()),
                     );
                     if title_resp.lost_focus()
@@ -4733,10 +4772,14 @@ pub fn render_library_right_panel(
                     }
 
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Caption").size(11.0).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(tr("Caption"))
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
+                    );
                     let caption_resp = ui.add(
                         egui::TextEdit::multiline(&mut state.caption_buf)
-                            .hint_text("Add caption or notes...")
+                            .hint_text(tr("Add caption or notes..."))
                             .desired_rows(3)
                             .desired_width(ui.available_width()),
                     );
@@ -4747,7 +4790,7 @@ pub fn render_library_right_panel(
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(text_dirty, egui::Button::new("Save Metadata").small())
+                            .add_enabled(text_dirty, egui::Button::new(tr("Save Metadata")).small())
                             .clicked()
                         {
                             commit_metadata = true;
@@ -4760,7 +4803,7 @@ pub fn render_library_right_panel(
 
                     // -- KEYWORDS ---------------------------------------------
                     ui.label(
-                        RichText::new("KEYWORDS")
+                        RichText::new(tr("KEYWORDS"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -4769,7 +4812,7 @@ pub fn render_library_right_panel(
 
                     if keywords.is_empty() {
                         ui.label(
-                            RichText::new("No keywords yet")
+                            RichText::new(tr("No keywords yet"))
                                 .size(11.0)
                                 .italics()
                                 .color(theme::TEXT_MUTED),
@@ -4789,7 +4832,7 @@ pub fn render_library_right_panel(
                                 .corner_radius(CornerRadius::same(10));
                                 if ui
                                     .add(btn)
-                                    .on_hover_text("Click to remove keyword")
+                                    .on_hover_text(tr("Click to remove keyword"))
                                     .clicked()
                                 {
                                     remove_idx = Some(idx);
@@ -4807,14 +4850,14 @@ pub fn render_library_right_panel(
                         let kw_w = (ui.available_width() - 32.0).max(80.0);
                         let kw_resp = ui.add(
                             egui::TextEdit::singleline(&mut state.new_keyword_buf)
-                                .hint_text("Add keyword...")
+                                .hint_text(tr("Add keyword..."))
                                 .desired_width(kw_w),
                         );
                         let enter =
                             kw_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         let add_clicked = ui
                             .small_button("+")
-                            .on_hover_text("Add keyword (comma-separated supported)")
+                            .on_hover_text(tr("Add keyword (comma-separated supported)"))
                             .clicked();
                         if enter || add_clicked {
                             let added = append_keywords(&mut keywords, &state.new_keyword_buf);
@@ -4831,7 +4874,7 @@ pub fn render_library_right_panel(
                     // -- KEYWORD SETS (9-slot quick-tagger) -------------------
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("KEYWORD SETS")
+                        RichText::new(tr("KEYWORD SETS"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -4897,8 +4940,9 @@ pub fn render_library_right_panel(
                                     ));
                                     if ui
                                         .add_sized([slot_w, 22.0], btn)
-                                        .on_hover_text(format!(
-                                            "Quick-tag: {slot} (slot {})",
+                                        .on_hover_text(tr_format!(
+                                            "Quick-tag: {0} (slot {1})",
+                                            slot,
                                             slot_idx + 1
                                         ))
                                         .clicked()
@@ -4918,7 +4962,7 @@ pub fn render_library_right_panel(
 
                     // -- ALBUMS MEMBERSHIP ------------------------------------
                     ui.label(
-                        RichText::new("ALBUMS")
+                        RichText::new(tr("ALBUMS"))
                             .size(10.5)
                             .strong()
                             .color(theme::TEXT_MUTED),
@@ -4927,7 +4971,7 @@ pub fn render_library_right_panel(
 
                     if albums.is_empty() {
                         ui.label(
-                            RichText::new("No albums created yet")
+                            RichText::new(tr("No albums created yet"))
                                 .size(11.0)
                                 .italics()
                                 .color(theme::TEXT_MUTED),
@@ -4985,7 +5029,7 @@ fn render_quick_develop_section(
                     .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.75)))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new(format!("Applies to {selected_count} selected"))
+                            RichText::new(tr_format!("Applies to {0} selected", selected_count))
                                 .size(10.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -5007,7 +5051,7 @@ fn render_quick_develop_section(
 
             // Saved Preset ComboBox
             ui.label(
-                RichText::new("Saved Preset")
+                RichText::new(tr("Saved Preset"))
                     .size(10.5)
                     .color(theme::TEXT_MUTED),
             );
@@ -5015,13 +5059,13 @@ fn render_quick_develop_section(
                 .width(ui.available_width())
                 .truncate()
                 .selected_text(if presets.is_empty() {
-                    "No presets"
+                    tr("No presets")
                 } else {
-                    "Apply preset..."
+                    tr("Apply preset...")
                 })
                 .show_ui(ui, |ui| {
                     if presets.is_empty() {
-                        ui.add_enabled(false, egui::Button::new("No presets available"));
+                        ui.add_enabled(false, egui::Button::new(tr("No presets available")));
                     } else {
                         for preset in presets {
                             let label = format!("{} - {}", preset.category, preset.name);
@@ -5048,11 +5092,13 @@ fn render_quick_develop_section(
                     .add_sized(
                         [auto_w, 22.0],
                         egui::Button::new(
-                            RichText::new("Auto Tone").size(10.5).color(Color32::WHITE),
+                            RichText::new(tr("Auto Tone"))
+                                .size(10.5)
+                                .color(Color32::WHITE),
                         )
                         .fill(theme::ACCENT_INDIGO),
                     )
-                    .on_hover_text("Apply smart Auto Tone")
+                    .on_hover_text(tr("Apply smart Auto Tone"))
                     .clicked()
                 {
                     action.quick_develop = Some(QuickDevelopOp::AutoTone);
@@ -5061,9 +5107,9 @@ fn render_quick_develop_section(
                 if ui
                     .add_sized(
                         [small_w, 22.0],
-                        egui::Button::new(RichText::new("B&W").size(10.5)),
+                        egui::Button::new(RichText::new(tr("B&W")).size(10.5)),
                     )
-                    .on_hover_text("Toggle Black & White")
+                    .on_hover_text(tr("Toggle Black & White"))
                     .clicked()
                 {
                     action.quick_develop = Some(QuickDevelopOp::ToggleBw);
@@ -5072,9 +5118,9 @@ fn render_quick_develop_section(
                 if ui
                     .add_sized(
                         [small_w, 22.0],
-                        egui::Button::new(RichText::new("Reset").size(10.5)),
+                        egui::Button::new(RichText::new(tr("Reset")).size(10.5)),
                     )
-                    .on_hover_text("Reset all Develop settings")
+                    .on_hover_text(tr("Reset all Develop settings"))
                     .clicked()
                 {
                     action.quick_develop = Some(QuickDevelopOp::ResetAll);
@@ -5108,64 +5154,72 @@ fn render_quick_develop_section(
             };
 
             nudge_row(
-                "Exposure",
+                tr("Exposure"),
                 &[
-                    ("-1", QuickDevelopOp::ExposureDelta(-1.0), "Exposure -1 EV"),
+                    (
+                        "-1",
+                        QuickDevelopOp::ExposureDelta(-1.0),
+                        tr("Exposure -1 EV"),
+                    ),
                     (
                         "-1/3",
                         QuickDevelopOp::ExposureDelta(-1.0 / 3.0),
-                        "Exposure -1/3 EV",
+                        tr("Exposure -1/3 EV"),
                     ),
                     (
                         "+1/3",
                         QuickDevelopOp::ExposureDelta(1.0 / 3.0),
-                        "Exposure +1/3 EV",
+                        tr("Exposure +1/3 EV"),
                     ),
-                    ("+1", QuickDevelopOp::ExposureDelta(1.0), "Exposure +1 EV"),
+                    (
+                        "+1",
+                        QuickDevelopOp::ExposureDelta(1.0),
+                        tr("Exposure +1 EV"),
+                    ),
                 ],
             );
             nudge_row(
-                "Temp",
+                tr("Temp"),
                 &[
                     (
-                        "Cool",
+                        tr("Cool"),
                         QuickDevelopOp::TempDelta(-12.0),
-                        "Cooler White Balance",
+                        tr("Cooler White Balance"),
                     ),
                     (
-                        "Warm",
+                        tr("Warm"),
                         QuickDevelopOp::TempDelta(12.0),
-                        "Warmer White Balance",
+                        tr("Warmer White Balance"),
                     ),
                 ],
             );
             nudge_row(
-                "Contrast",
+                tr("Contrast"),
                 &[
                     (
                         "-",
                         QuickDevelopOp::ContrastDelta(-15.0),
-                        "Decrease Contrast",
+                        tr("Decrease Contrast"),
                     ),
                     (
                         "+",
                         QuickDevelopOp::ContrastDelta(15.0),
-                        "Increase Contrast",
+                        tr("Increase Contrast"),
                     ),
                 ],
             );
             nudge_row(
-                "Vibrance",
+                tr("Vibrance"),
                 &[
                     (
                         "-",
                         QuickDevelopOp::VibranceDelta(-15.0),
-                        "Decrease Vibrance",
+                        tr("Decrease Vibrance"),
                     ),
                     (
                         "+",
                         QuickDevelopOp::VibranceDelta(15.0),
-                        "Increase Vibrance",
+                        tr("Increase Vibrance"),
                     ),
                 ],
             );
@@ -5184,7 +5238,7 @@ fn render_batch_ai_denoise_controls(
     action: &mut LibraryAction,
 ) {
     let can_start = selected_count >= 1 && batch_denoise_status.is_none();
-    let btn_label = format!("Batch AI Denoise ({selected_count})");
+    let btn_label = tr_format!("Batch AI Denoise ({0})", selected_count);
     let btn = egui::Button::new(
         RichText::new(btn_label)
             .size(11.0)
@@ -5213,7 +5267,7 @@ fn render_batch_ai_denoise_controls(
     if ui
         .add_enabled(can_start, btn)
         .on_hover_text(
-            "Run your selected AI Denoise model (Auto: RawNIND Bayer / TreeNet Standard) across all selected photos and save non-destructive cached layers",
+            tr("Run your selected AI Denoise model (Auto: RawNIND Bayer / TreeNet Standard) across all selected photos and save non-destructive cached layers"),
         )
         .clicked()
     {
@@ -5243,7 +5297,7 @@ fn render_batch_ai_denoise_controls(
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let cancel_btn = egui::Button::new(
-                            RichText::new("Cancel")
+                            RichText::new(tr("Cancel"))
                                 .size(10.0)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -5336,13 +5390,9 @@ pub fn render_survey_view(
             // Top Survey toolbar
             ui.horizontal(|ui| {
                 let header = if survey_entries.len() > shown.len() {
-                    format!(
-                        "SURVEY MODE ({} of {} photos)",
-                        shown.len(),
-                        survey_entries.len()
-                    )
+                    tr_format!("SURVEY MODE ({0} of {1} photos)", shown.len(), survey_entries.len())
                 } else {
-                    format!("SURVEY MODE ({} photos)", shown.len())
+                    tr_format!("SURVEY MODE ({0} photos)", shown.len())
                 };
                 ui.label(
                     RichText::new(header)
@@ -5354,7 +5404,7 @@ pub fn render_survey_view(
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Narrow down a burst - click x to dismiss candidates, P/X to flag, 1-5 to rate, double-click to Develop",
+                            tr("Narrow down a burst - click x to dismiss candidates, P/X to flag, 1-5 to rate, double-click to Develop"),
                         )
                         .size(11.0)
                         .color(theme::TEXT_MUTED),
@@ -5378,7 +5428,7 @@ pub fn render_survey_view(
                     ui.vertical_centered(|ui| {
                         ui.add_space(14.0);
                         ui.label(
-                            RichText::new("No photos in Survey")
+                            RichText::new(tr("No photos in Survey"))
                                 .strong()
                                 .size(15.0)
                                 .color(Color32::WHITE),
@@ -5386,7 +5436,7 @@ pub fn render_survey_view(
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(
-                                "Select 2-9 photos in Library Grid and click Survey to compare a burst side-by-side.",
+                                tr("Select 2-9 photos in Library Grid and click Survey to compare a burst side-by-side."),
                             )
                             .size(11.5)
                             .color(theme::TEXT_MUTED),
@@ -5477,14 +5527,14 @@ fn render_survey_tile(
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .small_button("x")
-                        .on_hover_text("Dismiss from Survey")
+                        .on_hover_text(tr("Dismiss from Survey"))
                         .clicked()
                     {
                         action.remove_from_survey = Some(entry.path.clone());
                     }
                     if ui
-                        .small_button("Develop")
-                        .on_hover_text("Open this candidate in Develop")
+                        .small_button(tr("Develop"))
+                        .on_hover_text(tr("Open this candidate in Develop"))
                         .clicked()
                     {
                         action.open_in_develop = Some(entry.path.clone());
@@ -5515,7 +5565,7 @@ fn render_survey_tile(
                 painter.text(
                     img_rect.center(),
                     Align2::CENTER_CENTER,
-                    "Loading...",
+                    tr("Loading..."),
                     FontId::proportional(11.0),
                     theme::TEXT_MUTED,
                 );
@@ -5576,7 +5626,7 @@ fn render_survey_tile(
                             theme::TEXT_MUTED
                         }),
                     )
-                    .on_hover_text("Pick (P)")
+                    .on_hover_text(tr("Pick (P)"))
                     .clicked()
                 {
                     let next = if picked {
@@ -5596,7 +5646,7 @@ fn render_survey_tile(
                             theme::TEXT_MUTED
                         }),
                     )
-                    .on_hover_text("Reject (X)")
+                    .on_hover_text(tr("Reject (X)"))
                     .clicked()
                 {
                     let next = if rejected {
@@ -5631,6 +5681,7 @@ mod tests {
 
         let mut base = LibraryAction::default();
         let other = LibraryAction {
+            open_quick_start: true,
             open_folder_dialog: true,
             navigate_folder: Some(PathBuf::from("dir")),
             select_photo: Some(p1.clone()),
@@ -5710,6 +5761,7 @@ mod tests {
         };
 
         base.merge(other);
+        assert!(base.open_quick_start);
         assert!(base.open_import_dialog);
         assert_eq!(base.set_scope, Some(CatalogScope::AllPhotos));
         assert_eq!(base.toggle_include_subfolders, Some(true));

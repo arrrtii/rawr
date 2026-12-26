@@ -17,6 +17,7 @@
 //!   animated marching ants, Quick Mask ruby overlay, Pen cubic Bezier editor, Canvas Crop
 //!   frame, live tool gestures, and lazy `ComposeRenderer` compositing.
 
+use crate::i18n::tr;
 use crate::theme;
 use crate::widgets::{self, TrackStyle};
 use egui::{
@@ -672,7 +673,7 @@ impl ComposeWorkspaceState {
                 }
                 doc.base_photo_path = photo_path.clone();
                 self.doc = doc;
-                self.status_note = Some("Loaded .rawrcomp layer sidecar".to_owned());
+                self.status_note = Some(tr("Loaded .rawrcomp layer sidecar").to_owned());
             } else {
                 let fresh = ComposeDocument {
                     base_photo_path: photo_path.clone(),
@@ -682,7 +683,7 @@ impl ComposeWorkspaceState {
                 self.status_note = None;
             }
             self.selected_layer_id = self.doc.layers.last().map(|l| l.id.clone());
-            self.reset_history("Initial State");
+            self.reset_history(tr("Initial State"));
             self.doc_dirty_since_save = false;
             self.clear_selection();
             self.clear_transient_gestures();
@@ -719,8 +720,8 @@ impl ComposeWorkspaceState {
             self.commit_pending_undo();
             let name = self.doc.layers[idx].name.clone();
             self.doc.layers[idx].mask = Some(mask);
-            self.push_history_entry(format!("Attach Mask: {name}"));
-            self.status_note = Some(format!("Attached mask to '{name}'"));
+            self.push_history_entry(tr_format!("Attach Mask: {0}", name));
+            self.status_note = Some(tr_format!("Attached mask to '{0}'", name));
         }
     }
 
@@ -735,7 +736,7 @@ impl ComposeWorkspaceState {
             alpha_r8: Arc::unwrap_or_clone(mask.alpha_r8),
         };
         self.apply_selection_candidate(candidate);
-        self.status_note = Some(format!("{} selection applied", kind.label()));
+        self.status_note = Some(tr_format!("{0} selection applied", tr(kind.label())));
     }
 
     /// Assigns a custom sky image path to a `SkyReplacement` layer.
@@ -757,8 +758,8 @@ impl ComposeWorkspaceState {
         if let ComposeLayerKind::SkyReplacement(spec) = &mut self.doc.layers[idx].kind {
             spec.custom_sky_path = Some(path);
         }
-        self.push_history_entry(format!("Custom Sky: {fname}"));
-        self.status_note = Some(format!("Loaded custom sky '{fname}'"));
+        self.push_history_entry(tr_format!("Custom Sky: {0}", fname));
+        self.status_note = Some(tr_format!("Loaded custom sky '{0}'", fname));
     }
 
     /// Assigns a `.cube` 3D LUT path to a `ColorLookup3D` adjustment layer.
@@ -782,8 +783,8 @@ impl ComposeWorkspaceState {
         {
             *lut_path = Some(path);
         }
-        self.push_history_entry(format!("Load 3D LUT: {fname}"));
-        self.status_note = Some(format!("Loaded 3D LUT '{fname}'"));
+        self.push_history_entry(tr_format!("Load 3D LUT: {0}", fname));
+        self.status_note = Some(tr_format!("Loaded 3D LUT '{0}'", fname));
     }
 
     /// Applies an external Content-Aware Fill result as a new top PixelLayer clipped to selection.
@@ -813,7 +814,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("caf");
         let layer = make_layer(
             id.clone(),
-            "Content-Aware Fill".to_owned(),
+            tr("Content-Aware Fill").to_owned(),
             ComposeLayerKind::PixelLayer {
                 width,
                 height,
@@ -822,8 +823,8 @@ impl ComposeWorkspaceState {
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Content-Aware Fill");
-        self.status_note = Some("Applied Content-Aware Fill".to_owned());
+        self.push_history_entry(tr("Content-Aware Fill"));
+        self.status_note = Some(tr("Applied Content-Aware Fill").to_owned());
     }
 
     /// Adds a non-destructive Sky Replacement layer with an attached AI sky mask in one step.
@@ -836,7 +837,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("sky");
         let mut layer = make_layer(
             id.clone(),
-            format!("Sky: {}", preset.label()),
+            tr_format!("Sky: {0}", tr(preset.label())),
             ComposeLayerKind::SkyReplacement(SkyReplacementSpec {
                 builtin_sky: preset,
                 ..Default::default()
@@ -845,8 +846,8 @@ impl ComposeWorkspaceState {
         layer.mask = Some(sky_mask);
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry(format!("Add Sky: {}", preset.label()));
-        self.status_note = Some(format!("Added AI Sky: {}", preset.label()));
+        self.push_history_entry(tr_format!("Add Sky: {0}", tr(preset.label())));
+        self.status_note = Some(tr_format!("Added AI Sky: {0}", tr(preset.label())));
     }
 
     /// Adds an external image file as a non-destructive `ImageFile` layer.
@@ -856,7 +857,7 @@ impl ComposeWorkspaceState {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Image Layer".to_owned());
+            .unwrap_or_else(|| tr("Image Layer").to_owned());
         let id = self.alloc_layer_id("img");
         let layer = make_layer(
             id.clone(),
@@ -865,8 +866,8 @@ impl ComposeWorkspaceState {
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry(format!("Import Image: {name}"));
-        self.status_note = Some(format!("Imported image layer '{name}'"));
+        self.push_history_entry(tr_format!("Import Image: {0}", name));
+        self.status_note = Some(tr_format!("Imported image layer '{0}'", name));
     }
 
     /// Imports decoded multi-layer PSD layers as editable [`ComposeLayerKind::PixelLayer`]s,
@@ -899,7 +900,7 @@ impl ComposeWorkspaceState {
                 .find(|m| m.psd_key() == psd_layer.blend_mode_key)
                 .unwrap_or(BlendMode::Normal);
             let name = if psd_layer.name.trim().is_empty() {
-                format!("PSD Layer {}", i + 1)
+                tr_format!("PSD Layer {0}", i + 1)
             } else {
                 psd_layer.name
             };
@@ -930,8 +931,8 @@ impl ComposeWorkspaceState {
         if let Some(id) = last_id {
             self.selected_layer_id = Some(id);
         }
-        self.push_history_entry(format!("Import PSD ({imported_count} layers)"));
-        self.status_note = Some(format!("Imported {imported_count} PSD layer(s)"));
+        self.push_history_entry(tr_format!("Import PSD ({0} layers)", imported_count));
+        self.status_note = Some(tr_format!("Imported {0} PSD layer(s)", imported_count));
     }
 
     /// Extracts full-canvas RGBA8 layers and flattened RGB8 preview for multi-layer PSD export.
@@ -1008,7 +1009,7 @@ impl ComposeWorkspaceState {
         self.selected_layer_id = self.doc.layers.first().map(|l| l.id.clone());
         self.history.clear();
         self.history
-            .push(("Initial State".to_owned(), self.doc.clone()));
+            .push((tr("Initial State").to_owned(), self.doc.clone()));
         self.history_cursor = 0;
         self.pending_undo = None;
         self.doc_dirty_since_save = false;
@@ -1253,7 +1254,7 @@ impl ComposeWorkspaceState {
             return;
         }
         if self.history.is_empty() {
-            self.history.push(("Initial State".to_owned(), pre_doc));
+            self.history.push((tr("Initial State").to_owned(), pre_doc));
             self.history_cursor = 0;
         } else {
             self.history.truncate(self.history_cursor + 1);
@@ -1273,7 +1274,7 @@ impl ComposeWorkspaceState {
         self.commit_pending_undo();
         if self.history.is_empty() {
             self.history
-                .push(("Initial State".to_owned(), ComposeDocument::default()));
+                .push((tr("Initial State").to_owned(), ComposeDocument::default()));
             self.history_cursor = 0;
         } else {
             self.history.truncate(self.history_cursor + 1);
@@ -1821,13 +1822,13 @@ impl ComposeWorkspaceState {
                         let poly = std::mem::take(&mut self.active_poly_lasso);
                         let cand = SelectionState::from_lasso(bw, bh, &poly);
                         self.apply_selection_candidate(cand);
-                        self.status_note = Some("Polygonal Lasso selection updated".to_owned());
+                        self.status_note = Some(tr("Polygonal Lasso selection updated").to_owned());
                     }
                 }
                 ComposeTool::PenPath => {
                     if self.active_pen_path.anchors.len() >= 3 {
                         self.active_pen_path.closed = true;
-                        self.status_note = Some("Closed Pen Bezier path".to_owned());
+                        self.status_note = Some(tr("Closed Pen Bezier path").to_owned());
                     }
                 }
                 ComposeTool::Crop => {
@@ -1889,28 +1890,28 @@ impl ComposeWorkspaceState {
             match self.active_tool {
                 ComposeTool::MoveTransform => {
                     ui.label(
-                        RichText::new("Drag/Handles (Shift=aspect/15d, Alt=center)")
+                        RichText::new(tr("Drag/Handles (Shift=aspect/15d, Alt=center)"))
                             .size(10.5)
                             .color(theme::TEXT_MUTED),
                     );
                     if let Some(idx) = self.selected_layer_index()
                         && !self.doc.layers[idx].transform.is_identity()
-                        && ui.small_button("Reset Xform").clicked()
+                        && ui.small_button(tr("Reset Xform")).clicked()
                     {
                         self.commit_pending_undo();
                         self.doc.layers[idx].transform = LayerTransform::default();
-                        self.push_history_entry("Reset Transform");
+                        self.push_history_entry(tr("Reset Transform"));
                     }
                 }
                 ComposeTool::Marquee => {
                     let shape_lbl = if self.marquee_ellipse {
-                        "Ellipse"
+                        tr("Ellipse")
                     } else {
-                        "Rect"
+                        tr("Rect")
                     };
                     if ui
                         .small_button(shape_lbl)
-                        .on_hover_text("Toggle Rectangular / Elliptical Marquee")
+                        .on_hover_text(tr("Toggle Rectangular / Elliptical Marquee"))
                         .clicked()
                     {
                         self.marquee_ellipse = !self.marquee_ellipse;
@@ -1923,27 +1924,31 @@ impl ComposeWorkspaceState {
                 ComposeTool::PolyLasso => {
                     self.render_selection_op_controls(ui);
                     ui.label(
-                        RichText::new("Click pts, Enter=close, Bksp=undo")
+                        RichText::new(tr("Click pts, Enter=close, Bksp=undo"))
                             .size(10.0)
                             .color(theme::TEXT_MUTED),
                     );
                 }
                 ComposeTool::MagicWand => {
                     let mode_lbl = if self.color_range_mode {
-                        "Color Rng"
+                        tr("Color Rng")
                     } else {
-                        "Wand"
+                        tr("Wand")
                     };
                     if ui
                         .small_button(mode_lbl)
-                        .on_hover_text("Switch between Magic Wand and Global Color Range")
+                        .on_hover_text(tr("Switch between Magic Wand and Global Color Range"))
                         .clicked()
                     {
                         self.color_range_mode = !self.color_range_mode;
                     }
                     self.render_selection_op_controls(ui);
                     if self.color_range_mode {
-                        ui.label(RichText::new("Fuzz").size(10.5).color(theme::TEXT_MUTED));
+                        ui.label(
+                            RichText::new(tr("Fuzz"))
+                                .size(10.5)
+                                .color(theme::TEXT_MUTED),
+                        );
                         let resp = ui.add(
                             egui::DragValue::new(&mut self.color_range_fuzziness)
                                 .speed(0.005)
@@ -1956,18 +1961,18 @@ impl ComposeWorkspaceState {
                             self.apply_color_range_from_rgb(target_rgb);
                         }
                     } else {
-                        ui.label(RichText::new("Tol").size(10.5).color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Tol")).size(10.5).color(theme::TEXT_MUTED));
                         ui.add(
                             egui::DragValue::new(&mut self.wand_tolerance)
                                 .speed(0.005)
                                 .range(0.01..=0.8)
                                 .fixed_decimals(2),
                         );
-                        ui.checkbox(&mut self.wand_contiguous, "Contig");
+                        ui.checkbox(&mut self.wand_contiguous, tr("Contig"));
                     }
                 }
                 ComposeTool::Crop => {
-                    let aspects = ["Free", "1:1", "4:5", "3:2", "16:9"];
+                    let aspects = [tr("Free"), "1:1", "4:5", "3:2", "16:9"];
                     let prev_aspect = self.crop_aspect_idx;
                     egui::ComboBox::from_id_salt("rawr_compose_crop_aspect")
                         .selected_text(aspects[self.crop_aspect_idx.min(4)])
@@ -1980,7 +1985,11 @@ impl ComposeWorkspaceState {
                     if self.crop_aspect_idx != prev_aspect {
                         self.enforce_crop_aspect();
                     }
-                    ui.label(RichText::new("Str").size(10.5).color(theme::TEXT_MUTED));
+                    ui.label(
+                        RichText::new(tr("Angle"))
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
+                    );
                     let mut straighten_deg = self.doc.canvas.straighten_deg;
                     let str_resp = ui.add(
                         egui::DragValue::new(&mut straighten_deg)
@@ -1990,21 +1999,21 @@ impl ComposeWorkspaceState {
                             .fixed_decimals(1),
                     );
                     if str_resp.changed() {
-                        self.stage_pending_undo("Straighten Canvas", None);
+                        self.stage_pending_undo(tr("Straighten Canvas"), None);
                         self.doc.canvas.straighten_deg = straighten_deg;
                         self.mark_doc_dirty();
                         self.quick_mask_dirty = true;
                     }
                     if ui
-                        .small_button("Apply")
-                        .on_hover_text("Apply Canvas Crop (Enter)")
+                        .small_button(tr("Apply"))
+                        .on_hover_text(tr("Apply Canvas Crop (Enter)"))
                         .clicked()
                     {
                         self.apply_crop_draft();
                     }
                     if ui
-                        .small_button("Reset Crop")
-                        .on_hover_text("Clear Canvas Crop & Straighten")
+                        .small_button(tr("Reset Crop"))
+                        .on_hover_text(tr("Clear Canvas Crop & Straighten"))
                         .clicked()
                     {
                         self.reset_crop();
@@ -2012,32 +2021,32 @@ impl ComposeWorkspaceState {
                 }
                 ComposeTool::Liquify => {
                     egui::ComboBox::from_id_salt("rawr_compose_liq_tool")
-                        .selected_text(self.liquify_tool.label())
+                        .selected_text(tr(self.liquify_tool.label()))
                         .width(80.0)
                         .show_ui(ui, |ui| {
                             for t in LiquifyTool::ALL {
-                                ui.selectable_value(&mut self.liquify_tool, t, t.label());
+                                ui.selectable_value(&mut self.liquify_tool, t, tr(t.label()));
                             }
                         });
-                    ui.label(RichText::new("Rad").size(10.5).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Rad")).size(10.5).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.liquify_radius_uv)
                             .speed(0.003)
                             .range(0.01..=0.35)
                             .fixed_decimals(2),
                     );
-                    ui.label(RichText::new("Str").size(10.5).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Str")).size(10.5).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.liquify_strength)
                             .speed(0.01)
                             .range(0.05..=1.0)
                             .fixed_decimals(2),
                     );
-                    ui.checkbox(&mut self.show_freeze_overlay, "Frz");
-                    if ui.small_button("Clr Frz").clicked() {
+                    ui.checkbox(&mut self.show_freeze_overlay, tr("Frz"));
+                    if ui.small_button(tr("Clr Frz")).clicked() {
                         self.clear_active_liquify_freeze();
                     }
-                    if ui.small_button("Reset").clicked() {
+                    if ui.small_button(tr("Reset")).clicked() {
                         self.reset_active_liquify();
                     }
                 }
@@ -2045,16 +2054,16 @@ impl ComposeWorkspaceState {
                     self.render_brush_topbar_controls(ui);
                     if self.quick_mask_mode {
                         ui.label(
-                            RichText::new("Quick Mask")
+                            RichText::new(tr("Quick Mask"))
                                 .size(10.5)
                                 .strong()
                                 .color(Color32::from_rgb(235, 95, 105)),
                         );
                     } else if self.edit_mask_mode {
                         let lbl = if self.mask_paint_white {
-                            "Mask: Reveal"
+                            tr("Mask: Reveal")
                         } else {
-                            "Mask: Hide"
+                            tr("Mask: Hide")
                         };
                         if ui.small_button(lbl).clicked() {
                             self.mask_paint_white = !self.mask_paint_white;
@@ -2065,87 +2074,91 @@ impl ComposeWorkspaceState {
                 }
                 ComposeTool::Gradient => {
                     let gtype = if self.gradient_radial {
-                        "Radial"
+                        tr("Radial")
                     } else {
-                        "Linear"
+                        tr("Linear")
                     };
                     if ui.small_button(gtype).clicked() {
                         self.gradient_radial = !self.gradient_radial;
                     }
                     let gmode = if self.gradient_to_transparent {
-                        "FG->Trans"
+                        tr("FG->Trans")
                     } else {
-                        "FG->BG"
+                        tr("FG->BG")
                     };
                     if ui.small_button(gmode).clicked() {
                         self.gradient_to_transparent = !self.gradient_to_transparent;
                     }
                     ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
                     ui.label(
-                        RichText::new("Drag vector on canvas")
+                        RichText::new(tr("Drag vector on canvas"))
                             .size(10.0)
                             .color(theme::TEXT_MUTED),
                     );
                 }
                 ComposeTool::PaintBucket => {
                     ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
-                    ui.label(RichText::new("Tol").size(10.5).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Tol")).size(10.5).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.bucket_tolerance)
                             .speed(0.005)
                             .range(0.0..=0.8)
                             .fixed_decimals(2),
                     );
-                    ui.checkbox(&mut self.bucket_contiguous, "Contig");
+                    ui.checkbox(&mut self.bucket_contiguous, tr("Contig"));
                 }
                 ComposeTool::CloneStamp | ComposeTool::HealBrush => {
                     self.render_brush_topbar_controls(ui);
                     let sample_lbl = if self.sample_all_layers {
-                        "Sample: All"
+                        tr("Sample: All")
                     } else {
-                        "Sample: Current"
+                        tr("Sample: Current")
                     };
                     if ui
                         .small_button(sample_lbl)
-                        .on_hover_text("Toggle sampling Current layer vs All layers below")
+                        .on_hover_text(tr("Toggle sampling Current layer vs All layers below"))
                         .clicked()
                     {
                         self.sample_all_layers = !self.sample_all_layers;
                     }
                     let hint = if let Some([su, sv]) = self.clone_source_uv {
-                        format!("Src {:.0}%,{:.0}%", su * 100.0, sv * 100.0)
+                        tr_format!(
+                            "Src {0}%,{1}%",
+                            format_args!("{:.0}", su * 100.0),
+                            format_args!("{:.0}", sv * 100.0)
+                        )
                     } else {
-                        "Alt-click src".to_owned()
+                        tr("Alt-click src").to_owned()
                     };
                     ui.label(RichText::new(hint).size(10.0).color(theme::TEXT_MUTED));
                 }
                 ComposeTool::DodgeBurn => {
                     egui::ComboBox::from_id_salt("rawr_compose_db_mode")
-                        .selected_text(self.dodge_mode.label())
+                        .selected_text(tr(self.dodge_mode.label()))
                         .width(92.0)
                         .show_ui(ui, |ui| {
                             for m in DodgeBurnMode::ALL {
-                                ui.selectable_value(&mut self.dodge_mode, m, m.label());
+                                ui.selectable_value(&mut self.dodge_mode, m, tr(m.label()));
                             }
                         });
                     if matches!(self.dodge_mode, DodgeBurnMode::Dodge | DodgeBurnMode::Burn) {
                         egui::ComboBox::from_id_salt("rawr_compose_db_range")
-                            .selected_text(self.dodge_range.label())
+                            .selected_text(tr(self.dodge_range.label()))
                             .width(70.0)
                             .show_ui(ui, |ui| {
                                 for r in ToneRange::ALL {
-                                    ui.selectable_value(&mut self.dodge_range, r, r.label());
+                                    ui.selectable_value(&mut self.dodge_range, r, tr(r.label()));
                                 }
                             });
                     }
-                    ui.label(RichText::new("Sz").size(10.5).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Sz")).size(10.5).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.brush_radius_uv)
                             .speed(0.002)
                             .range(0.005..=0.25)
                             .fixed_decimals(3),
                     );
-                    ui.label(RichText::new("Str").size(10.5).color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Str")).size(10.5).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.dodge_exposure)
                             .speed(0.01)
@@ -2155,20 +2168,20 @@ impl ComposeWorkspaceState {
                 }
                 ComposeTool::PatchMove => {
                     let mode_lbl = if self.patch_move_mode {
-                        "Mode: CA Move"
+                        tr("Mode: CA Move")
                     } else {
-                        "Mode: Patch"
+                        tr("Mode: Patch")
                     };
                     if ui.small_button(mode_lbl).clicked() {
                         self.patch_move_mode = !self.patch_move_mode;
                     }
                     let step_hint = if self.patch_lasso_uv.len() >= 3 {
-                        "Drag to apply (Esc cancels)"
+                        tr("Drag to apply (Esc cancels)")
                     } else {
-                        "Draw lasso, then drag"
+                        tr("Draw lasso, then drag")
                     };
                     ui.label(RichText::new(step_hint).size(10.0).color(theme::TEXT_MUTED));
-                    if !self.patch_lasso_uv.is_empty() && ui.small_button("Cancel").clicked() {
+                    if !self.patch_lasso_uv.is_empty() && ui.small_button(tr("Cancel")).clicked() {
                         self.patch_lasso_uv.clear();
                     }
                 }
@@ -2176,22 +2189,22 @@ impl ComposeWorkspaceState {
                     let has_path = self.active_pen_path.anchors.len() >= 2;
                     let can_fill = self.active_pen_path.anchors.len() >= 3;
                     if ui
-                        .add_enabled(has_path, egui::Button::new("-> Shape").small())
-                        .on_hover_text("Convert Pen Bezier path to a Vector Shape layer")
+                        .add_enabled(has_path, egui::Button::new(tr("-> Shape")).small())
+                        .on_hover_text(tr("Convert Pen Bezier path to a Vector Shape layer"))
                         .clicked()
                     {
                         self.convert_pen_path_to_shape();
                     }
                     if ui
-                        .add_enabled(can_fill, egui::Button::new("-> Sel").small())
-                        .on_hover_text("Convert Pen Bezier path to active selection")
+                        .add_enabled(can_fill, egui::Button::new(tr("-> Sel")).small())
+                        .on_hover_text(tr("Convert Pen Bezier path to active selection"))
                         .clicked()
                     {
                         self.convert_pen_path_to_selection();
                     }
                     if ui
-                        .add_enabled(can_fill, egui::Button::new("-> Mask").small())
-                        .on_hover_text("Convert Pen Bezier path to Selected Layer Mask")
+                        .add_enabled(can_fill, egui::Button::new(tr("-> Mask")).small())
+                        .on_hover_text(tr("Convert Pen Bezier path to Selected Layer Mask"))
                         .clicked()
                     {
                         self.convert_pen_path_to_mask();
@@ -2199,7 +2212,7 @@ impl ComposeWorkspaceState {
                     if ui
                         .add_enabled(
                             !self.active_pen_path.anchors.is_empty(),
-                            egui::Button::new("Clear Path").small(),
+                            egui::Button::new(tr("Clear Path")).small(),
                         )
                         .clicked()
                     {
@@ -2208,14 +2221,14 @@ impl ComposeWorkspaceState {
                 }
                 ComposeTool::Text => {
                     ui.label(
-                        RichText::new("Click canvas to place/move Text")
+                        RichText::new(tr("Click canvas to place/move Text"))
                             .size(10.5)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
                 }
                 ComposeTool::Shape => {
-                    let labels = ["Rectangle", "Ellipse", "Line"];
+                    let labels = [tr("Rectangle"), tr("Ellipse"), tr("Line")];
                     egui::ComboBox::from_id_salt("rawr_compose_shape_kind")
                         .selected_text(labels[self.shape_kind_idx.min(2)])
                         .width(80.0)
@@ -2226,7 +2239,7 @@ impl ComposeWorkspaceState {
                         });
                     ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
                     ui.label(
-                        RichText::new("Drag to draw")
+                        RichText::new(tr("Drag to draw"))
                             .size(10.0)
                             .color(theme::TEXT_MUTED),
                     );
@@ -2260,8 +2273,8 @@ impl ComposeWorkspaceState {
             {
                 ui.separator();
                 if ui
-                    .small_button("Inv")
-                    .on_hover_text("Invert Selection (Ctrl+Shift+I)")
+                    .small_button(tr("Inv"))
+                    .on_hover_text(tr("Invert Selection (Ctrl+Shift+I)"))
                     .clicked()
                 {
                     if let Some(raw) = &mut self.selection_raw {
@@ -2270,15 +2283,15 @@ impl ComposeWorkspaceState {
                     self.recompute_refined_selection();
                 }
                 if ui
-                    .small_button("CA Fill")
-                    .on_hover_text("Content-Aware Fill active selection")
+                    .small_button(tr("CA Fill"))
+                    .on_hover_text(tr("Content-Aware Fill active selection"))
                     .clicked()
                 {
                     out.request_content_aware_fill = true;
                 }
                 if ui
-                    .small_button("Desel")
-                    .on_hover_text("Deselect (Ctrl+D)")
+                    .small_button(tr("Desel"))
+                    .on_hover_text(tr("Deselect (Ctrl+D)"))
                     .clicked()
                 {
                     self.clear_selection();
@@ -2294,35 +2307,35 @@ impl ComposeWorkspaceState {
                         .color(theme::TEXT_MUTED),
                 );
                 if ui
-                    .add_enabled(self.can_redo(), egui::Button::new("Redo").small())
-                    .on_hover_text("Redo (Ctrl+Shift+Z)")
+                    .add_enabled(self.can_redo(), egui::Button::new(tr("Redo")).small())
+                    .on_hover_text(tr("Redo (Ctrl+Shift+Z)"))
                     .clicked()
                 {
                     self.redo();
                 }
                 if ui
-                    .add_enabled(self.can_undo(), egui::Button::new("Undo").small())
-                    .on_hover_text("Undo (Ctrl+Z)")
+                    .add_enabled(self.can_undo(), egui::Button::new(tr("Undo")).small())
+                    .on_hover_text(tr("Undo (Ctrl+Z)"))
                     .clicked()
                 {
                     self.undo();
                 }
                 if ui
                     .small_button("1:1")
-                    .on_hover_text("True 100% Pixel Scale (1)")
+                    .on_hover_text(tr("True 100% Pixel Scale (1)"))
                     .clicked()
                 {
                     self.zoom_to_one_to_one();
                 }
                 if ui
-                    .small_button("Fit")
-                    .on_hover_text("Fit Canvas (0)")
+                    .small_button(tr("Fit"))
+                    .on_hover_text(tr("Fit Canvas (0)"))
                     .clicked()
                 {
                     self.zoom = 1.0;
                     self.pan = Vec2::ZERO;
                 }
-                let before_btn = egui::Button::new(RichText::new("Before").size(10.0).color(
+                let before_btn = egui::Button::new(RichText::new(tr("Before")).size(10.0).color(
                     if self.show_before_raw {
                         theme::TEXT_ON_SELECTED
                     } else {
@@ -2337,14 +2350,14 @@ impl ComposeWorkspaceState {
                 .small();
                 if ui
                     .add(before_btn)
-                    .on_hover_text("Compare original RAW base (\\)")
+                    .on_hover_text(tr("Compare original RAW base (\\)"))
                     .clicked()
                 {
                     self.show_before_raw = !self.show_before_raw;
                     self.tex_dirty = true;
                     self.quick_mask_dirty = true;
                 }
-                let rulers_btn = egui::Button::new(RichText::new("Rulers").size(10.0).color(
+                let rulers_btn = egui::Button::new(RichText::new(tr("Rulers")).size(10.0).color(
                     if self.show_rulers {
                         theme::TEXT_ON_SELECTED
                     } else {
@@ -2359,7 +2372,7 @@ impl ComposeWorkspaceState {
                 .small();
                 if ui
                     .add(rulers_btn)
-                    .on_hover_text("Toggle Rulers, Guides & Smart Snapping")
+                    .on_hover_text(tr("Toggle Rulers, Guides & Smart Snapping"))
                     .clicked()
                 {
                     self.show_rulers = !self.show_rulers;
@@ -2370,21 +2383,21 @@ impl ComposeWorkspaceState {
 
     fn render_selection_op_controls(&mut self, ui: &mut Ui) {
         let op_lbl = match self.selection_op {
-            SelectionOp::Replace => "New",
-            SelectionOp::Add => "Add",
-            SelectionOp::Subtract => "Sub",
-            SelectionOp::Intersect => "Int",
+            SelectionOp::Replace => tr("New"),
+            SelectionOp::Add => tr("Add"),
+            SelectionOp::Subtract => tr("Sub"),
+            SelectionOp::Intersect => tr("Int"),
         };
         egui::ComboBox::from_id_salt("rawr_compose_sel_op")
             .selected_text(op_lbl)
             .width(48.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.selection_op, SelectionOp::Replace, "New");
-                ui.selectable_value(&mut self.selection_op, SelectionOp::Add, "Add");
-                ui.selectable_value(&mut self.selection_op, SelectionOp::Subtract, "Sub");
-                ui.selectable_value(&mut self.selection_op, SelectionOp::Intersect, "Int");
+                ui.selectable_value(&mut self.selection_op, SelectionOp::Replace, tr("New"));
+                ui.selectable_value(&mut self.selection_op, SelectionOp::Add, tr("Add"));
+                ui.selectable_value(&mut self.selection_op, SelectionOp::Subtract, tr("Sub"));
+                ui.selectable_value(&mut self.selection_op, SelectionOp::Intersect, tr("Int"));
             });
-        ui.label(RichText::new("Fth").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(RichText::new(tr("Fth")).size(10.5).color(theme::TEXT_MUTED));
         let fth_resp = ui.add(
             egui::DragValue::new(&mut self.selection_feather_px)
                 .speed(0.25)
@@ -2394,7 +2407,7 @@ impl ComposeWorkspaceState {
         if fth_resp.changed() {
             self.recompute_refined_selection();
         }
-        ui.label(RichText::new("Shf").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(RichText::new(tr("Shf")).size(10.5).color(theme::TEXT_MUTED));
         let exp_resp = ui.add(
             egui::DragValue::new(&mut self.selection_expand_px)
                 .speed(1)
@@ -2406,21 +2419,21 @@ impl ComposeWorkspaceState {
     }
 
     fn render_brush_topbar_controls(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Sz").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(RichText::new(tr("Sz")).size(10.5).color(theme::TEXT_MUTED));
         ui.add(
             egui::DragValue::new(&mut self.brush_radius_uv)
                 .speed(0.002)
                 .range(0.005..=0.25)
                 .fixed_decimals(3),
         );
-        ui.label(RichText::new("Hrd").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(RichText::new(tr("Hrd")).size(10.5).color(theme::TEXT_MUTED));
         ui.add(
             egui::DragValue::new(&mut self.brush_hardness)
                 .speed(0.02)
                 .range(0.0..=1.0)
                 .fixed_decimals(2),
         );
-        ui.label(RichText::new("Op").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(RichText::new(tr("Op")).size(10.5).color(theme::TEXT_MUTED));
         ui.add(
             egui::DragValue::new(&mut self.brush_opacity)
                 .speed(0.02)
@@ -2463,7 +2476,7 @@ impl ComposeWorkspaceState {
                         .min_size(vec2(34.0, 22.0));
                         let resp = ui.add(btn).on_hover_text(format!(
                             "{} ({})",
-                            tool.label(),
+                            tr(tool.label()),
                             tool.shortcut()
                         ));
                         if resp.clicked() {
@@ -2477,9 +2490,9 @@ impl ComposeWorkspaceState {
 
                     // FG & BG Color Swatches + Swap (X) / Default B&W (D)
                     ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color)
-                        .on_hover_text("Foreground Color");
+                        .on_hover_text(tr("Foreground Color"));
                     ui.color_edit_button_rgba_unmultiplied(&mut self.bg_color)
-                        .on_hover_text("Background Color");
+                        .on_hover_text(tr("Background Color"));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if ui
@@ -2487,7 +2500,7 @@ impl ComposeWorkspaceState {
                                 egui::Button::new(RichText::new("X").monospace().size(9.0))
                                     .min_size(vec2(15.0, 16.0)),
                             )
-                            .on_hover_text("Swap FG/BG (X)")
+                            .on_hover_text(tr("Swap FG/BG (X)"))
                             .clicked()
                         {
                             std::mem::swap(&mut self.fg_color, &mut self.bg_color);
@@ -2497,7 +2510,7 @@ impl ComposeWorkspaceState {
                                 egui::Button::new(RichText::new("D").monospace().size(9.0))
                                     .min_size(vec2(15.0, 16.0)),
                             )
-                            .on_hover_text("Reset Black/White (D)")
+                            .on_hover_text(tr("Reset Black/White (D)"))
                             .clicked()
                         {
                             self.fg_color = [0.0, 0.0, 0.0, 1.0];
@@ -2509,13 +2522,15 @@ impl ComposeWorkspaceState {
 
                     // Quick Layer Mask Paint toggle
                     let mask_btn = egui::Button::new(
-                        RichText::new("MK").monospace().strong().size(9.5).color(
-                            if self.edit_mask_mode {
+                        RichText::new(tr("MK"))
+                            .monospace()
+                            .strong()
+                            .size(9.5)
+                            .color(if self.edit_mask_mode {
                                 theme::TEXT_ON_SELECTED
                             } else {
                                 theme::TEXT_MUTED
-                            },
-                        ),
+                            }),
                     )
                     .fill(if self.edit_mask_mode {
                         theme::BG_SELECTED_ROW
@@ -2525,7 +2540,7 @@ impl ComposeWorkspaceState {
                     .min_size(vec2(34.0, 20.0));
                     if ui
                         .add(mask_btn)
-                        .on_hover_text("Toggle Paint on Layer Mask")
+                        .on_hover_text(tr("Toggle Paint on Layer Mask"))
                         .clicked()
                     {
                         self.edit_mask_mode = !self.edit_mask_mode;
@@ -2536,13 +2551,15 @@ impl ComposeWorkspaceState {
 
                     // Quick Mask (Ruby Selection Paint) toggle
                     let qm_btn = egui::Button::new(
-                        RichText::new("QM").monospace().strong().size(9.5).color(
-                            if self.quick_mask_mode {
+                        RichText::new(tr("QM"))
+                            .monospace()
+                            .strong()
+                            .size(9.5)
+                            .color(if self.quick_mask_mode {
                                 Color32::WHITE
                             } else {
                                 theme::TEXT_MUTED
-                            },
-                        ),
+                            }),
                     )
                     .fill(if self.quick_mask_mode {
                         Color32::from_rgb(185, 38, 52)
@@ -2552,7 +2569,7 @@ impl ComposeWorkspaceState {
                     .min_size(vec2(34.0, 20.0));
                     if ui
                         .add(qm_btn)
-                        .on_hover_text("Toggle Quick Mask (paint ruby selection directly)")
+                        .on_hover_text(tr("Toggle Quick Mask (paint ruby selection directly)"))
                         .clicked()
                     {
                         self.quick_mask_mode = !self.quick_mask_mode;
@@ -2577,55 +2594,55 @@ impl ComposeWorkspaceState {
     ) {
         // 1. Document Actions Row
         ui.label(
-            RichText::new("COMPOSE STUDIO")
+            RichText::new(tr("COMPOSE STUDIO"))
                 .size(10.5)
                 .strong()
                 .color(theme::TEXT_MUTED),
         );
         ui.add_space(3.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
-                .small_button("Save")
-                .on_hover_text("Save .rawrcomp layer sidecar")
+                .small_button(tr("Save"))
+                .on_hover_text(tr("Save .rawrcomp layer sidecar"))
                 .clicked()
             {
                 out.save_rawrcomp = true;
             }
             if ui
-                .small_button("Open PSD")
-                .on_hover_text("Import multi-layer PSD")
+                .small_button(tr("Open PSD"))
+                .on_hover_text(tr("Import multi-layer PSD"))
                 .clicked()
             {
                 out.import_psd = true;
             }
             if ui
-                .small_button("Export PSD")
-                .on_hover_text("Export multi-layer PSD")
+                .small_button(tr("Export PSD"))
+                .on_hover_text(tr("Export multi-layer PSD"))
                 .clicked()
             {
                 out.export_multilayer_psd = true;
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
-                .small_button("Focus Stack")
-                .on_hover_text("Focus stack selected bracket photos into Linear DNG")
+                .small_button(tr("Focus Stack"))
+                .on_hover_text(tr("Focus stack selected bracket photos into Linear DNG"))
                 .clicked()
             {
                 out.open_focus_stack = true;
             }
             if ui
-                .small_button("Export Flat")
-                .on_hover_text("Export flattened composite")
+                .small_button(tr("Export Flat"))
+                .on_hover_text(tr("Export flattened composite"))
                 .clicked()
             {
                 out.export_flattened = true;
             }
             if ui
-                .small_button("Free VRAM")
-                .on_hover_text("Release Compose GPU memory")
+                .small_button(tr("Free VRAM"))
+                .on_hover_text(tr("Release Compose GPU memory"))
                 .clicked()
             {
                 out.release_gpu_memory = true;
@@ -2635,32 +2652,32 @@ impl ComposeWorkspaceState {
         // Guides strip when Rulers are enabled
         if self.show_rulers {
             ui.add_space(3.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if ui.small_button("+ H Guide").clicked() {
+                if ui.small_button(tr("+ H Guide")).clicked() {
                     self.commit_pending_undo();
                     self.doc.canvas.guides_h.push(0.5);
-                    self.push_history_entry("Add H Guide");
+                    self.push_history_entry(tr("Add H Guide"));
                 }
-                if ui.small_button("+ V Guide").clicked() {
+                if ui.small_button(tr("+ V Guide")).clicked() {
                     self.commit_pending_undo();
                     self.doc.canvas.guides_v.push(0.5);
-                    self.push_history_entry("Add V Guide");
+                    self.push_history_entry(tr("Add V Guide"));
                 }
                 if ui
                     .add_enabled(
                         !self.doc.canvas.guides_h.is_empty()
                             || !self.doc.canvas.guides_v.is_empty(),
-                        egui::Button::new("Clr Guides").small(),
+                        egui::Button::new(tr("Clr Guides")).small(),
                     )
                     .clicked()
                 {
                     self.commit_pending_undo();
                     self.doc.canvas.guides_h.clear();
                     self.doc.canvas.guides_v.clear();
-                    self.push_history_entry("Clear Guides");
+                    self.push_history_entry(tr("Clear Guides"));
                 }
-                ui.checkbox(&mut self.doc.canvas.snap_to_guides, "Snap");
+                ui.checkbox(&mut self.doc.canvas.snap_to_guides, tr("Snap"));
             });
         }
 
@@ -2677,41 +2694,41 @@ impl ComposeWorkspaceState {
 
         // 3. Selected Layer Sections
         if let Some(sel_idx) = self.selected_layer_index() {
-            if section_header(ui, "Layer Properties", &mut self.sec_props_open) {
+            if section_header(ui, tr("Layer Properties"), &mut self.sec_props_open) {
                 self.render_layer_properties_editor(ui, sel_idx, out);
             }
             ui.add_space(2.0);
-            if section_header(ui, "Layer Mask", &mut self.sec_mask_open) {
+            if section_header(ui, tr("Layer Mask"), &mut self.sec_mask_open) {
                 self.render_layer_mask_section(ui, sel_idx, out);
             }
             ui.add_space(2.0);
             let eff_title = if self.doc.layers[sel_idx].effects.is_empty() {
-                "Layer Effects"
+                tr("Layer Effects")
             } else {
-                "Layer Effects (*)"
+                tr("Layer Effects (*)")
             };
             if section_header(ui, eff_title, &mut self.sec_effects_open) {
                 self.render_layer_effects_section(ui, sel_idx);
             }
             ui.add_space(2.0);
             let bif_title = if self.doc.layers[sel_idx].blend_if.is_identity() {
-                "Blend-If"
+                tr("Blend-If")
             } else {
-                "Blend-If (*)"
+                tr("Blend-If (*)")
             };
             if section_header(ui, bif_title, &mut self.sec_blendif_open) {
                 self.render_blend_if_section(ui, sel_idx);
             }
             ui.add_space(2.0);
-            if section_header(ui, "Transform", &mut self.sec_transform_open) {
+            if section_header(ui, tr("Transform"), &mut self.sec_transform_open) {
                 self.render_transform_section(ui, sel_idx);
             }
             ui.add_space(2.0);
             let filter_count = self.doc.layers[sel_idx].filters.len();
             let filter_title = if filter_count > 0 {
-                format!("Smart Filters ({filter_count})")
+                tr_format!("Smart Filters ({0})", filter_count)
             } else {
-                "Smart Filters".to_owned()
+                tr("Smart Filters").to_owned()
             };
             if section_header(ui, &filter_title, &mut self.sec_filters_open) {
                 self.render_smart_filters_section(ui, sel_idx);
@@ -2721,9 +2738,9 @@ impl ComposeWorkspaceState {
         // 4. Selection & Refine Edge Section
         ui.add_space(2.0);
         let sel_title = if self.selection.is_some() {
-            "Selection & Refine (*)"
+            tr("Selection & Refine (*)")
         } else {
-            "Selection & Refine"
+            tr("Selection & Refine")
         };
         if section_header(ui, sel_title, &mut self.sec_selection_open) {
             self.render_selection_refine_section(ui, out);
@@ -2731,8 +2748,8 @@ impl ComposeWorkspaceState {
 
         // 5. Named History Section
         ui.add_space(2.0);
-        let hist_title = format!(
-            "History ({}/{})",
+        let hist_title = tr_format!(
+            "History ({0}/{1})",
             self.history_cursor + 1,
             self.history.len()
         );
@@ -2749,177 +2766,182 @@ impl ComposeWorkspaceState {
     ) {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("LAYERS ({})", self.doc.layers.len()))
+                RichText::new(tr_format!("LAYERS ({0})", self.doc.layers.len()))
                     .size(11.0)
                     .strong()
                     .color(Color32::WHITE),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let add_btn = ui.add(
-                    egui::Button::new(RichText::new("+ Add").size(10.5).color(Color32::WHITE))
+            ui.with_layout(
+                Layout::right_to_left(Align::Center).with_main_wrap(true),
+                |ui| {
+                    let add_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new(tr("+ Add")).size(10.5).color(Color32::WHITE),
+                        )
                         .fill(theme::ACCENT_INDIGO)
                         .small(),
-                );
-                egui::Popup::menu(&add_btn).show(|ui| {
-                    if ui.button("Image File...").clicked() {
-                        out.import_image_layer = true;
-                        ui.close();
-                    }
-                    if ui.button("Pixel Layer").clicked() {
-                        self.add_blank_pixel_layer();
-                        ui.close();
-                    }
-                    if ui.button("Layer Group").clicked() {
+                    );
+                    egui::Popup::menu(&add_btn).show(|ui| {
+                        if ui.button(tr("Image File...")).clicked() {
+                            out.import_image_layer = true;
+                            ui.close();
+                        }
+                        if ui.button(tr("Pixel Layer")).clicked() {
+                            self.add_blank_pixel_layer();
+                            ui.close();
+                        }
+                        if ui.button(tr("Layer Group")).clicked() {
+                            self.add_group_layer();
+                            ui.close();
+                        }
+                        if ui.button(tr("Solid Fill")).clicked() {
+                            self.add_solid_fill_layer();
+                            ui.close();
+                        }
+                        if ui.button(tr("Gradient Fill")).clicked() {
+                            self.add_gradient_fill_layer();
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr("Curves")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Curves {
+                                rgb: vec![[0.0, 0.0], [1.0, 1.0]],
+                                red: Vec::new(),
+                                green: Vec::new(),
+                                blue: Vec::new(),
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Levels")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Levels {
+                                black_in: 0.0,
+                                gamma: 1.0,
+                                white_in: 1.0,
+                                black_out: 0.0,
+                                white_out: 1.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Exposure")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Exposure {
+                                exposure_ev: 0.0,
+                                offset: 0.0,
+                                gamma: 1.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Brightness / Contrast")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::BrightnessContrast {
+                                brightness: 0.0,
+                                contrast: 0.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Vibrance")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Vibrance {
+                                vibrance: 0.0,
+                                saturation: 0.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Hue / Saturation")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::HueSaturation {
+                                hue_deg: 0.0,
+                                saturation: 0.0,
+                                lightness: 0.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Color Balance")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::ColorBalance {
+                                shadows_rgb: [0.0; 3],
+                                midtones_rgb: [0.0; 3],
+                                highlights_rgb: [0.0; 3],
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Black & White")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::BlackAndWhite {
+                                weights_rgb: [0.299, 0.587, 0.114],
+                                tint_rgb: [1.0, 0.92, 0.80],
+                                tint_amount: 0.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Gradient Map")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::GradientMap {
+                                stops: vec![
+                                    GradientStop {
+                                        pos: 0.0,
+                                        rgba: [0.05, 0.06, 0.14, 1.0],
+                                    },
+                                    GradientStop {
+                                        pos: 1.0,
+                                        rgba: [0.98, 0.90, 0.72, 1.0],
+                                    },
+                                ],
+                            });
+                            ui.close();
+                        }
+                        if ui.button("3D LUT").clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::ColorLookup3D {
+                                lut_path: None,
+                                intensity: 1.0,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Channel Mixer")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::ChannelMixer {
+                                monochrome: false,
+                                red_out: [1.0, 0.0, 0.0],
+                                green_out: [0.0, 1.0, 0.0],
+                                blue_out: [0.0, 0.0, 1.0],
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Photo Filter")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::PhotoFilter {
+                                color_rgb: [0.93, 0.54, 0.0],
+                                density: 0.25,
+                                preserve_luminosity: true,
+                            });
+                            ui.close();
+                        }
+                        if ui.button(tr("Threshold")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Threshold { level: 128 });
+                            ui.close();
+                        }
+                        if ui.button(tr("Posterize")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Posterize { levels: 4 });
+                            ui.close();
+                        }
+                        if ui.button(tr("Invert")).clicked() {
+                            self.add_adjustment_layer(ComposeAdjustment::Invert);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr("Text")).clicked() {
+                            self.add_text_layer([0.0, 0.0]);
+                            ui.close();
+                        }
+                        if ui.button(tr("Shape")).clicked() {
+                            self.add_shape_layer(self.shape_kind_idx, LayerTransform::default());
+                            ui.close();
+                        }
+                        if ui.button(tr("AI Sky Replacement")).clicked() {
+                            out.request_ai_sky_replacement = Some(BuiltinSkyPreset::GoldenSunset);
+                            ui.close();
+                        }
+                    });
+                    if ui
+                        .small_button(tr("+ Group"))
+                        .on_hover_text(tr("Create Layer Group"))
+                        .clicked()
+                    {
                         self.add_group_layer();
-                        ui.close();
                     }
-                    if ui.button("Solid Fill").clicked() {
-                        self.add_solid_fill_layer();
-                        ui.close();
-                    }
-                    if ui.button("Gradient Fill").clicked() {
-                        self.add_gradient_fill_layer();
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Curves").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Curves {
-                            rgb: vec![[0.0, 0.0], [1.0, 1.0]],
-                            red: Vec::new(),
-                            green: Vec::new(),
-                            blue: Vec::new(),
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Levels").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Levels {
-                            black_in: 0.0,
-                            gamma: 1.0,
-                            white_in: 1.0,
-                            black_out: 0.0,
-                            white_out: 1.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Exposure").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Exposure {
-                            exposure_ev: 0.0,
-                            offset: 0.0,
-                            gamma: 1.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Brightness / Contrast").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::BrightnessContrast {
-                            brightness: 0.0,
-                            contrast: 0.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Vibrance").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Vibrance {
-                            vibrance: 0.0,
-                            saturation: 0.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Hue / Saturation").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::HueSaturation {
-                            hue_deg: 0.0,
-                            saturation: 0.0,
-                            lightness: 0.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Color Balance").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::ColorBalance {
-                            shadows_rgb: [0.0; 3],
-                            midtones_rgb: [0.0; 3],
-                            highlights_rgb: [0.0; 3],
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Black & White").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::BlackAndWhite {
-                            weights_rgb: [0.299, 0.587, 0.114],
-                            tint_rgb: [1.0, 0.92, 0.80],
-                            tint_amount: 0.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Gradient Map").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::GradientMap {
-                            stops: vec![
-                                GradientStop {
-                                    pos: 0.0,
-                                    rgba: [0.05, 0.06, 0.14, 1.0],
-                                },
-                                GradientStop {
-                                    pos: 1.0,
-                                    rgba: [0.98, 0.90, 0.72, 1.0],
-                                },
-                            ],
-                        });
-                        ui.close();
-                    }
-                    if ui.button("3D LUT").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::ColorLookup3D {
-                            lut_path: None,
-                            intensity: 1.0,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Channel Mixer").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::ChannelMixer {
-                            monochrome: false,
-                            red_out: [1.0, 0.0, 0.0],
-                            green_out: [0.0, 1.0, 0.0],
-                            blue_out: [0.0, 0.0, 1.0],
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Photo Filter").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::PhotoFilter {
-                            color_rgb: [0.93, 0.54, 0.0],
-                            density: 0.25,
-                            preserve_luminosity: true,
-                        });
-                        ui.close();
-                    }
-                    if ui.button("Threshold").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Threshold { level: 128 });
-                        ui.close();
-                    }
-                    if ui.button("Posterize").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Posterize { levels: 4 });
-                        ui.close();
-                    }
-                    if ui.button("Invert").clicked() {
-                        self.add_adjustment_layer(ComposeAdjustment::Invert);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Text").clicked() {
-                        self.add_text_layer([0.0, 0.0]);
-                        ui.close();
-                    }
-                    if ui.button("Shape").clicked() {
-                        self.add_shape_layer(self.shape_kind_idx, LayerTransform::default());
-                        ui.close();
-                    }
-                    if ui.button("AI Sky Replacement").clicked() {
-                        out.request_ai_sky_replacement = Some(BuiltinSkyPreset::GoldenSunset);
-                        ui.close();
-                    }
-                });
-                if ui
-                    .small_button("+ Group")
-                    .on_hover_text("Create Layer Group")
-                    .clicked()
-                {
-                    self.add_group_layer();
-                }
-            });
+                },
+            );
         });
 
         ui.add_space(4.0);
@@ -2931,34 +2953,35 @@ impl ComposeWorkspaceState {
             let mut opacity_pct = self.doc.layers[sel_idx].opacity * 100.0;
             let mut fill_pct = self.doc.layers[sel_idx].fill_opacity * 100.0;
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 egui::ComboBox::from_id_salt("rawr_compose_blend_mode")
-                    .selected_text(blend.label())
+                    .wrap_mode(egui::TextWrapMode::Truncate)
+                    .selected_text(tr(blend.label()))
                     .width(140.0)
                     .show_ui(ui, |ui| {
                         for mode in BlendMode::ALL {
-                            ui.selectable_value(&mut blend, mode, mode.label());
+                            ui.selectable_value(&mut blend, mode, tr(mode.label()));
                         }
                     });
                 if blend != self.doc.layers[sel_idx].blend_mode {
                     self.commit_pending_undo();
                     self.doc.layers[sel_idx].blend_mode = blend;
-                    self.push_history_entry(format!("Blend Mode: {}", blend.label()));
+                    self.push_history_entry(tr_format!("Blend Mode: {0}", tr(blend.label())));
                 }
                 if ui
-                    .checkbox(&mut clip, "Clip")
-                    .on_hover_text("Clip to layer below")
+                    .checkbox(&mut clip, tr("Clip"))
+                    .on_hover_text(tr("Clip to layer below"))
                     .changed()
                 {
                     self.commit_pending_undo();
                     self.doc.layers[sel_idx].clip_to_below = clip;
-                    self.push_history_entry("Toggle Clipping Mask");
+                    self.push_history_entry(tr("Toggle Clipping Mask"));
                 }
             });
 
             let op_res = widgets::darkroom_slider(
                 ui,
-                "Opacity",
+                tr("Opacity"),
                 &mut opacity_pct,
                 0.0..=100.0,
                 100.0,
@@ -2967,7 +2990,7 @@ impl ComposeWorkspaceState {
                 TrackStyle::Neutral,
             );
             if op_res.changed {
-                self.stage_pending_undo("Layer Opacity", None);
+                self.stage_pending_undo(tr("Layer Opacity"), None);
                 self.doc.layers[sel_idx].opacity = (opacity_pct / 100.0).clamp(0.0, 1.0);
                 self.mark_doc_dirty();
             }
@@ -2977,7 +3000,7 @@ impl ComposeWorkspaceState {
 
             let fill_res = widgets::darkroom_slider(
                 ui,
-                "Fill",
+                tr("Fill"),
                 &mut fill_pct,
                 0.0..=100.0,
                 100.0,
@@ -2986,7 +3009,7 @@ impl ComposeWorkspaceState {
                 TrackStyle::Neutral,
             );
             if fill_res.changed {
-                self.stage_pending_undo("Layer Fill", None);
+                self.stage_pending_undo(tr("Layer Fill"), None);
                 self.doc.layers[sel_idx].fill_opacity = (fill_pct / 100.0).clamp(0.0, 1.0);
                 self.mark_doc_dirty();
             }
@@ -3008,76 +3031,76 @@ impl ComposeWorkspaceState {
             );
             let in_group = self.doc.layers[sel_idx].parent_group_id.is_some();
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 if ui
-                    .add_enabled(can_up, egui::Button::new("Up").small())
-                    .on_hover_text("Move Layer Up")
+                    .add_enabled(can_up, egui::Button::new(tr("Up")).small())
+                    .on_hover_text(tr("Move Layer Up"))
                     .clicked()
                 {
                     self.move_selected_layer(1);
                 }
                 if ui
-                    .add_enabled(can_dn, egui::Button::new("Dn").small())
-                    .on_hover_text("Move Layer Down")
+                    .add_enabled(can_dn, egui::Button::new(tr("Dn")).small())
+                    .on_hover_text(tr("Move Layer Down"))
                     .clicked()
                 {
                     self.move_selected_layer(-1);
                 }
                 if ui
-                    .small_button("Dup")
-                    .on_hover_text("Duplicate Layer")
+                    .small_button(tr("Dup"))
+                    .on_hover_text(tr("Duplicate Layer"))
                     .clicked()
                 {
                     self.duplicate_selected_layer();
                 }
                 if ui
-                    .add_enabled(can_merge, egui::Button::new("Mrg").small())
-                    .on_hover_text("Merge Down")
+                    .add_enabled(can_merge, egui::Button::new(tr("Mrg")).small())
+                    .on_hover_text(tr("Merge Down"))
                     .clicked()
                 {
                     self.merge_selected_layer_down();
                 }
                 if ui
-                    .add_enabled(can_del, egui::Button::new("Del").small())
-                    .on_hover_text("Delete Layer")
+                    .add_enabled(can_del, egui::Button::new(tr("Del")).small())
+                    .on_hover_text(tr("Delete Layer"))
                     .clicked()
                 {
                     self.delete_selected_layer();
                 }
-                let more_btn = ui.small_button("Ops");
+                let more_btn = ui.small_button(tr("Ops"));
                 egui::Popup::menu(&more_btn).show(|ui| {
-                    if ui.button("Flatten Image").clicked() {
+                    if ui.button(tr("Flatten Image")).clicked() {
                         self.flatten_image();
                         ui.close();
                     }
-                    if ui.button("Stamp Visible (Ctrl+Alt+Shift+E)").clicked() {
+                    if ui.button(tr("Stamp Visible (Ctrl+Alt+Shift+E)")).clicked() {
                         self.stamp_visible();
                         ui.close();
                     }
-                    if ui.button("Rasterize Layer").clicked() {
+                    if ui.button(tr("Rasterize Layer")).clicked() {
                         self.rasterize_selected_layer();
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Freq Sep (Frequency Separation)").clicked() {
+                    if ui.button(tr("Freq Sep (Frequency Separation)")).clicked() {
                         self.apply_frequency_separation();
                         ui.close();
                     }
-                    if ui.button("Layer via Copy (Ctrl+J)").clicked() {
+                    if ui.button(tr("Layer via Copy (Ctrl+J)")).clicked() {
                         self.layer_via_copy();
                         ui.close();
                     }
-                    if ui.button("Layer via Cut (Ctrl+Shift+J)").clicked() {
+                    if ui.button(tr("Layer via Cut (Ctrl+Shift+J)")).clicked() {
                         self.layer_via_cut();
                         ui.close();
                     }
                     ui.separator();
-                    if !is_group && ui.button("Into Group").clicked() {
+                    if !is_group && ui.button(tr("Into Group")).clicked() {
                         self.move_selected_into_group();
                         ui.close();
                     }
-                    if in_group && ui.button("Out of Group").clicked() {
+                    if in_group && ui.button(tr("Out of Group")).clicked() {
                         self.move_selected_out_of_group();
                         ui.close();
                     }
@@ -3193,7 +3216,7 @@ impl ComposeWorkspaceState {
                                                 .frame(false)
                                                 .min_size(vec2(13.0, 18.0)),
                                             )
-                                            .on_hover_text("Toggle Visibility")
+                                            .on_hover_text(tr("Toggle Visibility"))
                                             .clicked()
                                         {
                                             toggle_vis = Some(idx);
@@ -3211,7 +3234,7 @@ impl ComposeWorkspaceState {
                                                 .frame(false)
                                                 .min_size(vec2(10.0, 18.0)),
                                             )
-                                            .on_hover_text("Toggle Lock")
+                                            .on_hover_text(tr("Toggle Lock"))
                                             .clicked()
                                         {
                                             toggle_lock = Some(idx);
@@ -3231,7 +3254,7 @@ impl ComposeWorkspaceState {
                                                     .frame(false)
                                                     .min_size(vec2(20.0, 18.0)),
                                                 )
-                                                .on_hover_text("Expand / Collapse Group")
+                                                .on_hover_text(tr("Expand / Collapse Group"))
                                                 .clicked()
                                             {
                                                 toggle_group_expand = Some(idx);
@@ -3306,9 +3329,9 @@ impl ComposeWorkspaceState {
                                                             )
                                                             .frame(false),
                                                         )
-                                                        .on_hover_text(
+                                                        .on_hover_text(tr(
                                                             "Layer Mask (click to paint mask)",
-                                                        )
+                                                        ))
                                                         .clicked()
                                                 {
                                                     select_id = Some(layer.id.clone());
@@ -3323,12 +3346,12 @@ impl ComposeWorkspaceState {
                         if let Some(idx) = toggle_vis {
                             self.commit_pending_undo();
                             self.doc.layers[idx].visible = !self.doc.layers[idx].visible;
-                            self.push_history_entry("Toggle Visibility");
+                            self.push_history_entry(tr("Toggle Visibility"));
                         }
                         if let Some(idx) = toggle_lock {
                             self.commit_pending_undo();
                             self.doc.layers[idx].locked = !self.doc.layers[idx].locked;
-                            self.push_history_entry("Toggle Lock");
+                            self.push_history_entry(tr("Toggle Lock"));
                         }
                         if let Some(idx) = toggle_group_expand
                             && let ComposeLayerKind::Group { expanded, .. } =
@@ -3510,7 +3533,11 @@ impl ComposeWorkspaceState {
         // Editable layer name
         let mut name_buf = self.doc.layers[sel_idx].name.clone();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Name").size(10.5).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(tr("Name"))
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut name_buf)
                     .desired_width(ui.available_width())
@@ -3537,8 +3564,8 @@ impl ComposeWorkspaceState {
         let mut edited_kind: Option<ComposeLayerKind> = match &self.doc.layers[sel_idx].kind {
             ComposeLayerKind::SmartRawBase => {
                 ui.label(
-                    RichText::new(format!(
-                        "RAW Base {}x{} | {} retouch stroke(s)",
+                    RichText::new(tr_format!(
+                        "RAW Base {0}x{1} | {2} retouch stroke(s)",
                         self.base_width,
                         self.base_height,
                         self.doc.retouch_strokes.len()
@@ -3546,11 +3573,11 @@ impl ComposeWorkspaceState {
                     .size(10.5)
                     .color(theme::TEXT_MUTED),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(
                             !self.doc.retouch_strokes.is_empty(),
-                            egui::Button::new("Clear Strokes").small(),
+                            egui::Button::new(tr("Clear Strokes")).small(),
                         )
                         .clicked()
                     {
@@ -3559,7 +3586,7 @@ impl ComposeWorkspaceState {
                     if ui
                         .add_enabled(
                             !self.doc.liquify.is_identity(),
-                            egui::Button::new("Reset Liquify").small(),
+                            egui::Button::new(tr("Reset Liquify")).small(),
                         )
                         .clicked()
                     {
@@ -3574,7 +3601,7 @@ impl ComposeWorkspaceState {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
                 ui.label(
-                    RichText::new(format!("File: {fname}"))
+                    RichText::new(tr_format!("File: {0}", fname))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -3582,38 +3609,38 @@ impl ComposeWorkspaceState {
             }
             ComposeLayerKind::PixelLayer { width, height, .. } => {
                 ui.label(
-                    RichText::new(format!("Pixel Layer {width}x{height}"))
+                    RichText::new(tr_format!("Pixel Layer {0}x{1}", width, height))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
                 let fg = self.fg_color;
                 let bg = self.bg_color;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if ui
-                        .small_button("Fill FG")
-                        .on_hover_text("Fill selection/layer with Foreground color")
+                        .small_button(tr("Fill FG"))
+                        .on_hover_text(tr("Fill selection/layer with Foreground color"))
                         .clicked()
                     {
-                        do_fill_rgba = Some(("Fill FG", fg));
+                        do_fill_rgba = Some((tr("Fill FG"), fg));
                     }
                     if ui
-                        .small_button("Fill BG")
-                        .on_hover_text("Fill selection/layer with Background color")
+                        .small_button(tr("Fill BG"))
+                        .on_hover_text(tr("Fill selection/layer with Background color"))
                         .clicked()
                     {
-                        do_fill_rgba = Some(("Fill BG", bg));
+                        do_fill_rgba = Some((tr("Fill BG"), bg));
                     }
                     if ui
-                        .small_button("50% Gray")
-                        .on_hover_text("Fill selection/layer with 50% neutral gray")
+                        .small_button(tr("50% Gray"))
+                        .on_hover_text(tr("Fill selection/layer with 50% neutral gray"))
                         .clicked()
                     {
-                        do_fill_rgba = Some(("Fill 50% Gray", [0.5, 0.5, 0.5, 1.0]));
+                        do_fill_rgba = Some((tr("Fill 50% Gray"), [0.5, 0.5, 0.5, 1.0]));
                     }
                     if ui
-                        .small_button("Clear")
-                        .on_hover_text("Clear selection/layer to transparent")
+                        .small_button(tr("Clear"))
+                        .on_hover_text(tr("Clear selection/layer to transparent"))
                         .clicked()
                     {
                         do_clear_pixels = true;
@@ -3629,7 +3656,7 @@ impl ComposeWorkspaceState {
                 ComposeLayerKind::SolidFill { color_rgba } => {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Fill Color")
+                            RichText::new(tr("Fill Color"))
                                 .size(10.5)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -3646,23 +3673,27 @@ impl ComposeWorkspaceState {
                     radial,
                 } => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Start").size(10.5).color(theme::TEXT_MUTED));
+                        ui.label(
+                            RichText::new(tr("Start"))
+                                .size(10.5)
+                                .color(theme::TEXT_MUTED),
+                        );
                         slider_changed |=
                             ui.color_edit_button_rgba_unmultiplied(start_rgba).changed();
-                        ui.label(RichText::new("End").size(10.5).color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("End")).size(10.5).color(theme::TEXT_MUTED));
                         slider_changed |=
                             ui.color_edit_button_rgba_unmultiplied(end_rgba).changed();
-                        if ui.checkbox(radial, "Radial").changed() {
-                            discrete_action = Some("Toggle Radial Gradient");
+                        if ui.checkbox(radial, tr("Radial")).changed() {
+                            discrete_action = Some(tr("Toggle Radial Gradient"));
                         }
                     });
                     let [sx, sy] = start_uv;
                     let [ex, ey] = end_uv;
                     for (lbl, val, def) in [
-                        ("Start X", sx, 0.5),
-                        ("Start Y", sy, 0.0),
-                        ("End X", ex, 0.5),
-                        ("End Y", ey, 1.0),
+                        (tr("Start X"), sx, 0.5),
+                        (tr("Start Y"), sy, 0.0),
+                        (tr("End X"), ex, 0.5),
+                        (tr("End Y"), ey, 1.0),
                     ] {
                         let r = widgets::darkroom_slider(
                             ui,
@@ -3719,20 +3750,22 @@ impl ComposeWorkspaceState {
                 } => {
                     ui.horizontal(|ui| {
                         if ui
-                            .checkbox(pass_through, "Pass Through")
-                            .on_hover_text("When off, isolates group blend/adjustments")
+                            .checkbox(pass_through, tr("Pass Through"))
+                            .on_hover_text(tr("When off, isolates group blend/adjustments"))
                             .changed()
                         {
-                            discrete_action = Some("Group Pass Through");
+                            discrete_action = Some(tr("Group Pass Through"));
                         }
-                        if ui.checkbox(expanded, "Expanded").changed() {
+                        if ui.checkbox(expanded, tr("Expanded")).changed() {
                             group_expanded_changed = true;
                         }
                     });
                     ui.label(
-                        RichText::new("Use Ops -> Into Group / Out of Group to organize layers.")
-                            .size(10.0)
-                            .color(theme::TEXT_MUTED),
+                        RichText::new(tr(
+                            "Use Ops -> Into Group / Out of Group to organize layers.",
+                        ))
+                        .size(10.0)
+                        .color(theme::TEXT_MUTED),
                     );
                 }
                 ComposeLayerKind::SmartRawBase
@@ -3752,13 +3785,13 @@ impl ComposeWorkspaceState {
         if clear_retouch_strokes {
             self.commit_pending_undo();
             self.doc.retouch_strokes.clear();
-            self.push_history_entry("Clear Retouch Strokes");
+            self.push_history_entry(tr("Clear Retouch Strokes"));
             return;
         }
         if reset_liquify {
             self.commit_pending_undo();
             self.doc.liquify.reset();
-            self.push_history_entry("Reset Liquify");
+            self.push_history_entry(tr("Reset Liquify"));
             return;
         }
 
@@ -3769,7 +3802,7 @@ impl ComposeWorkspaceState {
             }
             self.commit_pending_undo();
         } else if slider_changed {
-            self.stage_pending_undo("Edit Layer Properties", None);
+            self.stage_pending_undo(tr("Edit Layer Properties"), None);
             if let Some(next_kind) = edited_kind {
                 self.doc.layers[sel_idx].kind = next_kind;
             }
@@ -3796,17 +3829,17 @@ impl ComposeWorkspaceState {
         let layer_id = self.doc.layers[sel_idx].id.clone();
 
         // AI Mask request buttons
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for (kind, short) in [
-                (ComposeAiMaskKind::Subject, "AI Subj"),
-                (ComposeAiMaskKind::Sky, "AI Sky"),
-                (ComposeAiMaskKind::PeopleFace, "AI Ppl"),
-                (ComposeAiMaskKind::Depth, "AI Dpth"),
+                (ComposeAiMaskKind::Subject, tr("AI Subj")),
+                (ComposeAiMaskKind::Sky, tr("AI Sky")),
+                (ComposeAiMaskKind::PeopleFace, tr("AI Ppl")),
+                (ComposeAiMaskKind::Depth, tr("AI Dpth")),
             ] {
                 if ui
                     .small_button(short)
-                    .on_hover_text(format!("Generate {} Mask for layer", kind.label()))
+                    .on_hover_text(tr_format!("Generate {0} Mask for layer", tr(kind.label())))
                     .clicked()
                 {
                     out.request_ai_mask_for_layer = Some((layer_id.clone(), kind));
@@ -3814,12 +3847,12 @@ impl ComposeWorkspaceState {
             }
         });
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
                 .add_enabled(
                     self.selection.is_some(),
-                    egui::Button::new("From Sel").small(),
+                    egui::Button::new(tr("From Sel")).small(),
                 )
                 .clicked()
                 && let Some(sel) = &self.selection
@@ -3827,27 +3860,27 @@ impl ComposeWorkspaceState {
                 let mask = sel.to_layer_mask();
                 self.commit_pending_undo();
                 self.doc.layers[sel_idx].mask = Some(mask);
-                self.push_history_entry("Mask from Selection");
+                self.push_history_entry(tr("Mask from Selection"));
             }
             if ui
-                .small_button("Add White")
-                .on_hover_text("Create reveal-all mask")
+                .small_button(tr("Add White"))
+                .on_hover_text(tr("Create reveal-all mask"))
                 .clicked()
             {
                 let (mw, mh) = self.default_mask_dims();
                 self.commit_pending_undo();
                 self.doc.layers[sel_idx].mask = Some(ComposeLayerMask::solid(mw, mh, 255));
-                self.push_history_entry("Add Reveal Mask");
+                self.push_history_entry(tr("Add Reveal Mask"));
             }
             if ui
-                .small_button("Add Black")
-                .on_hover_text("Create hide-all mask")
+                .small_button(tr("Add Black"))
+                .on_hover_text(tr("Create hide-all mask"))
                 .clicked()
             {
                 let (mw, mh) = self.default_mask_dims();
                 self.commit_pending_undo();
                 self.doc.layers[sel_idx].mask = Some(ComposeLayerMask::solid(mw, mh, 0));
-                self.push_history_entry("Add Hide Mask");
+                self.push_history_entry(tr("Add Hide Mask"));
             }
         });
 
@@ -3862,9 +3895,9 @@ impl ComposeWorkspaceState {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let paint_btn = egui::Button::new(
                     RichText::new(if self.edit_mask_mode {
-                        "Painting"
+                        tr("Painting")
                     } else {
-                        "Paint Mask"
+                        tr("Paint Mask")
                     })
                     .size(10.0)
                     .color(if self.edit_mask_mode {
@@ -3893,18 +3926,18 @@ impl ComposeWorkspaceState {
                 }
 
                 if let Some(mask) = &mut self.doc.layers[sel_idx].mask
-                    && ui.checkbox(&mut mask.inverted, "Inv").changed()
+                    && ui.checkbox(&mut mask.inverted, tr("Inv")).changed()
                 {
                     invert_toggled = true;
                 }
                 if ui
-                    .checkbox(&mut self.doc.layers[sel_idx].mask_linked, "Link")
-                    .on_hover_text("Link Mask to Layer Transform")
+                    .checkbox(&mut self.doc.layers[sel_idx].mask_linked, tr("Link"))
+                    .on_hover_text(tr("Link Mask to Layer Transform"))
                     .changed()
                 {
                     link_toggled = true;
                 }
-                if ui.small_button("Del").clicked() {
+                if ui.small_button(tr("Del")).clicked() {
                     delete_mask = true;
                 }
             });
@@ -3917,7 +3950,7 @@ impl ComposeWorkspaceState {
             if self.doc.layers[sel_idx].mask.is_some() {
                 fth_res = widgets::darkroom_slider(
                     ui,
-                    "Feather",
+                    tr("Feather"),
                     &mut feather_px,
                     0.0..=64.0,
                     0.0,
@@ -3931,13 +3964,13 @@ impl ComposeWorkspaceState {
                 self.commit_pending_undo();
                 self.doc.layers[sel_idx].mask = None;
                 self.edit_mask_mode = false;
-                self.push_history_entry("Delete Mask");
+                self.push_history_entry(tr("Delete Mask"));
             } else if invert_toggled {
-                self.push_history_entry("Invert Mask");
+                self.push_history_entry(tr("Invert Mask"));
             } else if link_toggled {
-                self.push_history_entry("Toggle Link Mask");
+                self.push_history_entry(tr("Toggle Link Mask"));
             } else if fth_res.changed {
-                self.stage_pending_undo("Mask Feather", None);
+                self.stage_pending_undo(tr("Mask Feather"), None);
                 if let Some(mask) = &mut self.doc.layers[sel_idx].mask {
                     mask.feather_px = feather_px;
                 }
@@ -3960,7 +3993,7 @@ impl ComposeWorkspaceState {
         // 1. Drop Shadow
         ui.horizontal(|ui| {
             toggled |= ui
-                .checkbox(&mut eff.drop_shadow.enabled, "Drop Shadow")
+                .checkbox(&mut eff.drop_shadow.enabled, tr("Drop Shadow"))
                 .changed();
             if eff.drop_shadow.enabled {
                 changed |= ui
@@ -3972,7 +4005,7 @@ impl ComposeWorkspaceState {
             let mut op = eff.drop_shadow.opacity * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Opacity",
+                tr("Opacity"),
                 &mut op,
                 0.0..=100.0,
                 75.0,
@@ -3987,10 +4020,15 @@ impl ComposeWorkspaceState {
             committed |= r.committed;
             let [off_x, off_y] = &mut eff.drop_shadow.offset_px;
             for (lbl, v, range, def) in [
-                ("Blur", &mut eff.drop_shadow.blur_px, 0.0..=64.0, 8.0),
-                ("Spread", &mut eff.drop_shadow.spread_px, 0.0..=32.0, 0.0),
-                ("Off X", off_x, -64.0..=64.0, 4.0),
-                ("Off Y", off_y, -64.0..=64.0, 4.0),
+                (tr("Blur"), &mut eff.drop_shadow.blur_px, 0.0..=64.0, 8.0),
+                (
+                    tr("Spread"),
+                    &mut eff.drop_shadow.spread_px,
+                    0.0..=32.0,
+                    0.0,
+                ),
+                (tr("Off X"), off_x, -64.0..=64.0, 4.0),
+                (tr("Off Y"), off_y, -64.0..=64.0, 4.0),
             ] {
                 let r =
                     widgets::darkroom_slider(ui, lbl, v, range, def, 1, "px", TrackStyle::Neutral);
@@ -4002,7 +4040,7 @@ impl ComposeWorkspaceState {
         // 2. Outer Glow
         ui.horizontal(|ui| {
             toggled |= ui
-                .checkbox(&mut eff.outer_glow.enabled, "Outer Glow")
+                .checkbox(&mut eff.outer_glow.enabled, tr("Outer Glow"))
                 .changed();
             if eff.outer_glow.enabled {
                 changed |= ui
@@ -4014,7 +4052,7 @@ impl ComposeWorkspaceState {
             let mut op = eff.outer_glow.opacity * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Opacity",
+                tr("Opacity"),
                 &mut op,
                 0.0..=100.0,
                 75.0,
@@ -4029,7 +4067,7 @@ impl ComposeWorkspaceState {
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Blur",
+                tr("Blur"),
                 &mut eff.outer_glow.blur_px,
                 0.0..=64.0,
                 12.0,
@@ -4041,7 +4079,7 @@ impl ComposeWorkspaceState {
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Spread",
+                tr("Spread"),
                 &mut eff.outer_glow.spread_px,
                 0.0..=32.0,
                 0.0,
@@ -4056,7 +4094,7 @@ impl ComposeWorkspaceState {
         // 3. Inner Glow
         ui.horizontal(|ui| {
             toggled |= ui
-                .checkbox(&mut eff.inner_glow.enabled, "Inner Glow")
+                .checkbox(&mut eff.inner_glow.enabled, tr("Inner Glow"))
                 .changed();
             if eff.inner_glow.enabled {
                 changed |= ui
@@ -4068,7 +4106,7 @@ impl ComposeWorkspaceState {
             let mut op = eff.inner_glow.opacity * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Opacity",
+                tr("Opacity"),
                 &mut op,
                 0.0..=100.0,
                 50.0,
@@ -4083,7 +4121,7 @@ impl ComposeWorkspaceState {
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Blur",
+                tr("Blur"),
                 &mut eff.inner_glow.blur_px,
                 0.0..=64.0,
                 10.0,
@@ -4097,7 +4135,7 @@ impl ComposeWorkspaceState {
 
         // 4. Stroke
         ui.horizontal(|ui| {
-            toggled |= ui.checkbox(&mut eff.stroke.enabled, "Stroke").changed();
+            toggled |= ui.checkbox(&mut eff.stroke.enabled, tr("Stroke")).changed();
             if eff.stroke.enabled {
                 changed |= ui
                     .color_edit_button_rgba_unmultiplied(&mut eff.stroke.color_rgba)
@@ -4108,7 +4146,7 @@ impl ComposeWorkspaceState {
             let mut op = eff.stroke.opacity * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Opacity",
+                tr("Opacity"),
                 &mut op,
                 0.0..=100.0,
                 100.0,
@@ -4123,7 +4161,7 @@ impl ComposeWorkspaceState {
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Width",
+                tr("Width"),
                 &mut eff.stroke.width_px,
                 0.5..=32.0,
                 2.0,
@@ -4138,7 +4176,7 @@ impl ComposeWorkspaceState {
         // 5. Color Overlay
         ui.horizontal(|ui| {
             toggled |= ui
-                .checkbox(&mut eff.color_overlay.enabled, "Color Overlay")
+                .checkbox(&mut eff.color_overlay.enabled, tr("Color Overlay"))
                 .changed();
             if eff.color_overlay.enabled {
                 changed |= ui
@@ -4150,7 +4188,7 @@ impl ComposeWorkspaceState {
             let mut op = eff.color_overlay.opacity * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Opacity",
+                tr("Opacity"),
                 &mut op,
                 0.0..=100.0,
                 50.0,
@@ -4166,11 +4204,11 @@ impl ComposeWorkspaceState {
         }
 
         if toggled {
-            self.stage_pending_undo("Toggle Layer Effect", None);
+            self.stage_pending_undo(tr("Toggle Layer Effect"), None);
             self.doc.layers[sel_idx].effects = eff;
             self.commit_pending_undo();
         } else if changed {
-            self.stage_pending_undo("Layer Effects", None);
+            self.stage_pending_undo(tr("Layer Effects"), None);
             self.doc.layers[sel_idx].effects = eff;
             self.mark_doc_dirty();
             if committed {
@@ -4188,14 +4226,18 @@ impl ComposeWorkspaceState {
         let mut reset_clicked = false;
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Channel").size(10.5).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(tr("Channel"))
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
             egui::ComboBox::from_id_salt("rawr_compose_blendif_ch")
-                .selected_text(bif.channel.label())
+                .selected_text(tr(bif.channel.label()))
                 .width(76.0)
                 .show_ui(ui, |ui| {
                     for ch in BlendIfChannel::ALL {
                         if ui
-                            .selectable_value(&mut bif.channel, ch, ch.label())
+                            .selectable_value(&mut bif.channel, ch, tr(ch.label()))
                             .changed()
                         {
                             changed = true;
@@ -4203,7 +4245,7 @@ impl ComposeWorkspaceState {
                         }
                     }
                 });
-            if ui.small_button("Reset").clicked() {
+            if ui.small_button(tr("Reset")).clicked() {
                 bif = BlendIfSettings::default();
                 reset_clicked = true;
             }
@@ -4247,26 +4289,38 @@ impl ComposeWorkspaceState {
             };
 
         ui.label(
-            RichText::new("This Layer")
+            RichText::new(tr("This Layer"))
                 .size(10.0)
                 .color(theme::TEXT_MUTED),
         );
-        edit_split(ui, "Blk Lo", "Blk Hi", &mut bif.this_black, 0.0);
-        edit_split(ui, "Wht Lo", "Wht Hi", &mut bif.this_white, 1.0);
+        edit_split(ui, tr("Blk Lo"), tr("Blk Hi"), &mut bif.this_black, 0.0);
+        edit_split(ui, tr("Wht Lo"), tr("Wht Hi"), &mut bif.this_white, 1.0);
         ui.label(
-            RichText::new("Underlying Layer")
+            RichText::new(tr("Underlying Layer"))
                 .size(10.0)
                 .color(theme::TEXT_MUTED),
         );
-        edit_split(ui, "Blk Lo", "Blk Hi", &mut bif.underlying_black, 0.0);
-        edit_split(ui, "Wht Lo", "Wht Hi", &mut bif.underlying_white, 1.0);
+        edit_split(
+            ui,
+            tr("Blk Lo"),
+            tr("Blk Hi"),
+            &mut bif.underlying_black,
+            0.0,
+        );
+        edit_split(
+            ui,
+            tr("Wht Lo"),
+            tr("Wht Hi"),
+            &mut bif.underlying_white,
+            1.0,
+        );
 
         if reset_clicked {
-            self.stage_pending_undo("Reset Blend-If", None);
+            self.stage_pending_undo(tr("Reset Blend-If"), None);
             self.doc.layers[sel_idx].blend_if = bif;
             self.commit_pending_undo();
         } else if changed {
-            self.stage_pending_undo("Blend-If", None);
+            self.stage_pending_undo(tr("Blend-If"), None);
             self.doc.layers[sel_idx].blend_if = bif;
             self.mark_doc_dirty();
             if committed {
@@ -4287,20 +4341,20 @@ impl ComposeWorkspaceState {
         let [sx, sy] = &mut xform.scale;
         let [kx, ky] = &mut xform.skew;
         for (lbl, v, range, def, dec, unit) in [
-            ("Offset X", ox, -1.0..=1.0, 0.0, 2, ""),
-            ("Offset Y", oy, -1.0..=1.0, 0.0, 2, ""),
-            ("Scale X", sx, 0.05..=4.0, 1.0, 2, "x"),
-            ("Scale Y", sy, 0.05..=4.0, 1.0, 2, "x"),
+            (tr("Offset X"), ox, -1.0..=1.0, 0.0, 2, ""),
+            (tr("Offset Y"), oy, -1.0..=1.0, 0.0, 2, ""),
+            (tr("Scale X"), sx, 0.05..=4.0, 1.0, 2, "x"),
+            (tr("Scale Y"), sy, 0.05..=4.0, 1.0, 2, "x"),
             (
-                "Rotate",
+                tr("Rotate"),
                 &mut xform.rotation_deg,
                 -180.0..=180.0,
                 0.0,
                 1,
                 "d",
             ),
-            ("Skew X", kx, -1.0..=1.0, 0.0, 2, ""),
-            ("Skew Y", ky, -1.0..=1.0, 0.0, 2, ""),
+            (tr("Skew X"), kx, -1.0..=1.0, 0.0, 2, ""),
+            (tr("Skew Y"), ky, -1.0..=1.0, 0.0, 2, ""),
         ] {
             let r =
                 widgets::darkroom_slider(ui, lbl, v, range, def, dec, unit, TrackStyle::Neutral);
@@ -4309,15 +4363,15 @@ impl ComposeWorkspaceState {
         }
 
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut xform.flip_h, "Flip H").changed() {
-                discrete = Some("Flip Horizontal");
+            if ui.checkbox(&mut xform.flip_h, tr("Flip H")).changed() {
+                discrete = Some(tr("Flip Horizontal"));
             }
-            if ui.checkbox(&mut xform.flip_v, "Flip V").changed() {
-                discrete = Some("Flip Vertical");
+            if ui.checkbox(&mut xform.flip_v, tr("Flip V")).changed() {
+                discrete = Some(tr("Flip Vertical"));
             }
-            if ui.small_button("Reset").clicked() {
+            if ui.small_button(tr("Reset")).clicked() {
                 xform = LayerTransform::default();
-                discrete = Some("Reset Transform");
+                discrete = Some(tr("Reset Transform"));
             }
         });
 
@@ -4326,7 +4380,7 @@ impl ComposeWorkspaceState {
             self.doc.layers[sel_idx].transform = xform;
             self.commit_pending_undo();
         } else if changed {
-            self.stage_pending_undo("Transform Layer", None);
+            self.stage_pending_undo(tr("Transform Layer"), None);
             self.doc.layers[sel_idx].transform = xform;
             self.mark_doc_dirty();
             if committed {
@@ -4339,31 +4393,31 @@ impl ComposeWorkspaceState {
 
     fn render_smart_filters_section(&mut self, ui: &mut Ui, sel_idx: usize) {
         let mut add_filter: Option<SmartFilter> = None;
-        let add_btn = ui.small_button("+ Filter");
+        let add_btn = ui.small_button(tr("+ Filter"));
         egui::Popup::menu(&add_btn).show(|ui| {
-            if ui.button("Gaussian Blur").clicked() {
+            if ui.button(tr("Gaussian Blur")).clicked() {
                 add_filter = Some(SmartFilter::GaussianBlur { radius_px: 4.0 });
                 ui.close();
             }
-            if ui.button("Motion Blur").clicked() {
+            if ui.button(tr("Motion Blur")).clicked() {
                 add_filter = Some(SmartFilter::MotionBlur {
                     radius_px: 8.0,
                     angle_deg: 0.0,
                 });
                 ui.close();
             }
-            if ui.button("Radial Blur").clicked() {
+            if ui.button(tr("Radial Blur")).clicked() {
                 add_filter = Some(SmartFilter::RadialBlur {
                     strength: 0.2,
                     center_uv: [0.5, 0.5],
                 });
                 ui.close();
             }
-            if ui.button("High Pass").clicked() {
+            if ui.button(tr("High Pass")).clicked() {
                 add_filter = Some(SmartFilter::HighPass { radius_px: 3.0 });
                 ui.close();
             }
-            if ui.button("Unsharp Mask").clicked() {
+            if ui.button(tr("Unsharp Mask")).clicked() {
                 add_filter = Some(SmartFilter::UnsharpMask {
                     amount: 1.0,
                     radius_px: 2.0,
@@ -4371,7 +4425,7 @@ impl ComposeWorkspaceState {
                 });
                 ui.close();
             }
-            if ui.button("Surface Blur").clicked() {
+            if ui.button(tr("Surface Blur")).clicked() {
                 add_filter = Some(SmartFilter::SurfaceBlur {
                     radius_px: 4.0,
                     threshold: 0.08,
@@ -4381,7 +4435,7 @@ impl ComposeWorkspaceState {
         });
 
         if let Some(filter) = add_filter {
-            let lbl = format!("Add Filter: {}", filter.label());
+            let lbl = tr_format!("Add Filter: {0}", tr(filter.label()));
             self.commit_pending_undo();
             self.doc.layers[sel_idx].filters.push(filter);
             self.push_history_entry(lbl);
@@ -4405,7 +4459,7 @@ impl ComposeWorkspaceState {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(filter.label())
+                            RichText::new(tr(filter.label()))
                                 .size(10.5)
                                 .strong()
                                 .color(theme::TEXT_PRIMARY),
@@ -4421,7 +4475,7 @@ impl ComposeWorkspaceState {
                         SmartFilter::GaussianBlur { radius_px } => {
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Radius",
+                                tr("Radius"),
                                 radius_px,
                                 0.0..=64.0,
                                 4.0,
@@ -4438,7 +4492,7 @@ impl ComposeWorkspaceState {
                         } => {
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Length",
+                                tr("Length"),
                                 radius_px,
                                 0.0..=64.0,
                                 8.0,
@@ -4450,7 +4504,7 @@ impl ComposeWorkspaceState {
                             committed |= r.committed;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Angle",
+                                tr("Angle"),
                                 angle_deg,
                                 -180.0..=180.0,
                                 0.0,
@@ -4467,7 +4521,7 @@ impl ComposeWorkspaceState {
                         } => {
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Amount",
+                                tr("Amount"),
                                 strength,
                                 0.0..=1.0,
                                 0.2,
@@ -4479,7 +4533,7 @@ impl ComposeWorkspaceState {
                             committed |= r.committed;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Center X",
+                                tr("Center X"),
                                 &mut center_uv[0],
                                 0.0..=1.0,
                                 0.5,
@@ -4491,7 +4545,7 @@ impl ComposeWorkspaceState {
                             committed |= r.committed;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Center Y",
+                                tr("Center Y"),
                                 &mut center_uv[1],
                                 0.0..=1.0,
                                 0.5,
@@ -4505,7 +4559,7 @@ impl ComposeWorkspaceState {
                         SmartFilter::HighPass { radius_px } => {
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Radius",
+                                tr("Radius"),
                                 radius_px,
                                 0.5..=32.0,
                                 3.0,
@@ -4523,7 +4577,7 @@ impl ComposeWorkspaceState {
                         } => {
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Amount",
+                                tr("Amount"),
                                 amount,
                                 0.0..=4.0,
                                 1.0,
@@ -4535,7 +4589,7 @@ impl ComposeWorkspaceState {
                             committed |= r.committed;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Radius",
+                                tr("Radius"),
                                 radius_px,
                                 0.5..=24.0,
                                 2.0,
@@ -4547,7 +4601,7 @@ impl ComposeWorkspaceState {
                             committed |= r.committed;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Thresh",
+                                tr("Thresh"),
                                 threshold,
                                 0.0..=0.5,
                                 0.02,
@@ -4564,7 +4618,7 @@ impl ComposeWorkspaceState {
                         } => {
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Radius",
+                                tr("Radius"),
                                 radius_px,
                                 1.0..=24.0,
                                 4.0,
@@ -4576,7 +4630,7 @@ impl ComposeWorkspaceState {
                             committed |= r.committed;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Thresh",
+                                tr("Thresh"),
                                 threshold,
                                 0.01..=0.5,
                                 0.08,
@@ -4594,9 +4648,9 @@ impl ComposeWorkspaceState {
         if let Some(fi) = remove_idx {
             self.commit_pending_undo();
             self.doc.layers[sel_idx].filters.remove(fi);
-            self.push_history_entry("Remove Smart Filter");
+            self.push_history_entry(tr("Remove Smart Filter"));
         } else if changed {
-            self.stage_pending_undo("Edit Smart Filter", None);
+            self.stage_pending_undo(tr("Edit Smart Filter"), None);
             self.doc.layers[sel_idx].filters = filters;
             self.mark_doc_dirty();
             if committed {
@@ -4611,13 +4665,13 @@ impl ComposeWorkspaceState {
         // AI Select -> Selection buttons
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            if ui.small_button("AI Subject Sel").clicked() {
+            if ui.small_button(tr("AI Subject Sel")).clicked() {
                 out.request_ai_selection = Some(ComposeAiMaskKind::Subject);
             }
-            if ui.small_button("AI Sky Sel").clicked() {
+            if ui.small_button(tr("AI Sky Sel")).clicked() {
                 out.request_ai_selection = Some(ComposeAiMaskKind::Sky);
             }
-            if ui.small_button("AI Face Sel").clicked() {
+            if ui.small_button(tr("AI Face Sel")).clicked() {
                 out.request_ai_selection = Some(ComposeAiMaskKind::PeopleFace);
             }
         });
@@ -4625,17 +4679,19 @@ impl ComposeWorkspaceState {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
-                .small_button("Color Range")
-                .on_hover_text("Activate Color Range selection mode (click canvas to sample)")
+                .small_button(tr("Color Range"))
+                .on_hover_text(tr(
+                    "Activate Color Range selection mode (click canvas to sample)",
+                ))
                 .clicked()
             {
                 self.active_tool = ComposeTool::MagicWand;
                 self.color_range_mode = true;
             }
             let qm_lbl = if self.quick_mask_mode {
-                "Exit Quick Mask"
+                tr("Exit Quick Mask")
             } else {
-                "Quick Mask"
+                tr("Quick Mask")
             };
             if ui.small_button(qm_lbl).clicked() {
                 self.quick_mask_mode = !self.quick_mask_mode;
@@ -4646,7 +4702,7 @@ impl ComposeWorkspaceState {
         let mut refine_changed = false;
         refine_changed |= widgets::darkroom_slider(
             ui,
-            "Smooth",
+            tr("Smooth"),
             &mut self.selection_smooth_px,
             0.0..=20.0,
             0.0,
@@ -4657,7 +4713,7 @@ impl ComposeWorkspaceState {
         .changed;
         refine_changed |= widgets::darkroom_slider(
             ui,
-            "Feather",
+            tr("Feather"),
             &mut self.selection_feather_px,
             0.0..=40.0,
             0.0,
@@ -4668,7 +4724,7 @@ impl ComposeWorkspaceState {
         .changed;
         refine_changed |= widgets::darkroom_slider(
             ui,
-            "Contrast",
+            tr("Contrast"),
             &mut self.selection_contrast,
             -1.0..=1.0,
             0.0,
@@ -4680,7 +4736,7 @@ impl ComposeWorkspaceState {
         let mut shift_f = self.selection_expand_px as f32;
         if widgets::darkroom_slider(
             ui,
-            "Shift Edge",
+            tr("Shift Edge"),
             &mut shift_f,
             -24.0..=24.0,
             0.0,
@@ -4699,7 +4755,7 @@ impl ComposeWorkspaceState {
 
         widgets::darkroom_slider(
             ui,
-            "Decontam",
+            tr("Decontam"),
             &mut self.selection_decontaminate_amt,
             0.0..=1.0,
             0.6,
@@ -4712,15 +4768,17 @@ impl ComposeWorkspaceState {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
-                .add_enabled(has_sel, egui::Button::new("Decontaminate").small())
-                .on_hover_text("Remove background color halo on selected PixelLayer edges")
+                .add_enabled(has_sel, egui::Button::new(tr("Decontaminate")).small())
+                .on_hover_text(tr(
+                    "Remove background color halo on selected PixelLayer edges",
+                ))
                 .clicked()
             {
                 self.decontaminate_selected_layer_edges();
             }
             if ui
-                .add_enabled(has_sel, egui::Button::new("CA Fill").small())
-                .on_hover_text("Content-Aware Fill inside active selection")
+                .add_enabled(has_sel, egui::Button::new(tr("CA Fill")).small())
+                .on_hover_text(tr("Content-Aware Fill inside active selection"))
                 .clicked()
             {
                 out.request_content_aware_fill = true;
@@ -4729,21 +4787,21 @@ impl ComposeWorkspaceState {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
-                .small_button("Via Copy")
-                .on_hover_text("Layer via Copy (Ctrl+J)")
+                .small_button(tr("Via Copy"))
+                .on_hover_text(tr("Layer via Copy (Ctrl+J)"))
                 .clicked()
             {
                 self.layer_via_copy();
             }
             if ui
-                .add_enabled(has_sel, egui::Button::new("Via Cut").small())
-                .on_hover_text("Layer via Cut (Ctrl+Shift+J)")
+                .add_enabled(has_sel, egui::Button::new(tr("Via Cut")).small())
+                .on_hover_text(tr("Layer via Cut (Ctrl+Shift+J)"))
                 .clicked()
             {
                 self.layer_via_cut();
             }
             if ui
-                .add_enabled(has_sel, egui::Button::new("To Mask").small())
+                .add_enabled(has_sel, egui::Button::new(tr("To Mask")).small())
                 .clicked()
                 && let Some(sel) = &self.selection
                 && let Some(idx) = self.selected_layer_index()
@@ -4751,21 +4809,21 @@ impl ComposeWorkspaceState {
                 let mask = sel.to_layer_mask();
                 self.commit_pending_undo();
                 self.doc.layers[idx].mask = Some(mask);
-                self.push_history_entry("Selection to Mask");
+                self.push_history_entry(tr("Selection to Mask"));
             }
         });
 
         ui.add_space(4.0);
         ui.separator();
         ui.label(
-            RichText::new("Frequency Separation")
+            RichText::new(tr("Frequency Separation"))
                 .size(10.0)
                 .strong()
                 .color(theme::TEXT_MUTED),
         );
         widgets::darkroom_slider(
             ui,
-            "FS Radius",
+            tr("FS Radius"),
             &mut self.freq_sep_radius_px,
             0.5..=24.0,
             4.0,
@@ -4774,12 +4832,12 @@ impl ComposeWorkspaceState {
             TrackStyle::Neutral,
         );
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.freq_sep_surface_blur, "Surface Blur");
+            ui.checkbox(&mut self.freq_sep_surface_blur, tr("Surface Blur"));
             if ui
-                .small_button("Freq Sep")
-                .on_hover_text(
+                .small_button(tr("Freq Sep"))
+                .on_hover_text(tr(
                     "Split composite into Low-Freq Color + High-Freq LinearLight Texture",
-                )
+                ))
                 .clicked()
             {
                 self.apply_frequency_separation();
@@ -4863,7 +4921,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("pix");
         let layer = make_layer(
             id.clone(),
-            "Pixel Layer".to_owned(),
+            tr("Pixel Layer").to_owned(),
             ComposeLayerKind::PixelLayer {
                 width: w,
                 height: h,
@@ -4872,7 +4930,7 @@ impl ComposeWorkspaceState {
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Add Pixel Layer");
+        self.push_history_entry(tr("Add Pixel Layer"));
     }
 
     pub fn add_group_layer(&mut self) {
@@ -4880,7 +4938,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("grp");
         let layer = make_layer(
             id.clone(),
-            "Group".to_owned(),
+            tr("Group").to_owned(),
             ComposeLayerKind::Group {
                 pass_through: true,
                 expanded: true,
@@ -4888,7 +4946,7 @@ impl ComposeWorkspaceState {
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Add Group");
+        self.push_history_entry(tr("Add Group"));
     }
 
     pub fn add_solid_fill_layer(&mut self) {
@@ -4896,14 +4954,14 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("solid");
         let layer = make_layer(
             id.clone(),
-            "Solid Fill".to_owned(),
+            tr("Solid Fill").to_owned(),
             ComposeLayerKind::SolidFill {
                 color_rgba: self.fg_color,
             },
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Add Solid Fill");
+        self.push_history_entry(tr("Add Solid Fill"));
     }
 
     pub fn add_gradient_fill_layer(&mut self) {
@@ -4911,7 +4969,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("grad");
         let mut layer = make_layer(
             id.clone(),
-            "Gradient Fill".to_owned(),
+            tr("Gradient Fill").to_owned(),
             ComposeLayerKind::GradientFill {
                 start_rgba: [self.fg_color[0], self.fg_color[1], self.fg_color[2], 1.0],
                 end_rgba: [0.0, 0.0, 0.0, 0.0],
@@ -4923,17 +4981,17 @@ impl ComposeWorkspaceState {
         layer.opacity = 0.75;
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Add Gradient Fill");
+        self.push_history_entry(tr("Add Gradient Fill"));
     }
 
     pub fn add_adjustment_layer(&mut self, adj: ComposeAdjustment) {
         self.commit_pending_undo();
         let id = self.alloc_layer_id("adj");
-        let name = adj.label().to_owned();
+        let name = tr(adj.label()).to_owned();
         let layer = make_layer(id.clone(), name.clone(), ComposeLayerKind::Adjustment(adj));
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry(format!("Add {name}"));
+        self.push_history_entry(tr_format!("Add {0}", name));
     }
 
     pub fn add_text_layer(&mut self, offset_uv: [f32; 2]) {
@@ -4941,7 +4999,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("txt");
         let mut layer = make_layer(
             id.clone(),
-            "Text".to_owned(),
+            tr("Text").to_owned(),
             ComposeLayerKind::Text(TextLayerSpec {
                 text: "RAWr Studio".to_owned(),
                 color_rgba: self.fg_color,
@@ -4952,7 +5010,7 @@ impl ComposeWorkspaceState {
         layer.transform.offset_uv = offset_uv;
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Add Text Layer");
+        self.push_history_entry(tr("Add Text Layer"));
     }
 
     pub fn add_shape_layer(&mut self, kind_idx: usize, transform: LayerTransform) {
@@ -4977,7 +5035,7 @@ impl ComposeWorkspaceState {
     ) {
         self.commit_pending_undo();
         let id = self.alloc_layer_id("shp");
-        let label = shape_kind.label().to_owned();
+        let label = tr(shape_kind.label()).to_owned();
         let mut layer = make_layer(
             id.clone(),
             label.clone(),
@@ -4991,7 +5049,7 @@ impl ComposeWorkspaceState {
         layer.transform = transform;
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry(format!("Add {label}"));
+        self.push_history_entry(tr_format!("Add {0}", label));
     }
 
     pub fn move_selected_layer(&mut self, delta: isize) {
@@ -5004,7 +5062,7 @@ impl ComposeWorkspaceState {
         }
         self.commit_pending_undo();
         self.doc.layers.swap(idx, target as usize);
-        self.push_history_entry("Reorder Layer");
+        self.push_history_entry(tr("Reorder Layer"));
     }
 
     pub fn duplicate_selected_layer(&mut self) {
@@ -5015,11 +5073,11 @@ impl ComposeWorkspaceState {
         let mut copy = self.doc.layers[idx].clone();
         let id = self.alloc_layer_id("dup");
         copy.id = id.clone();
-        copy.name = format!("{} Copy", copy.name);
+        copy.name = tr_format!("{0} Copy", copy.name);
         copy.locked = false;
         self.doc.layers.insert(idx + 1, copy);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Duplicate Layer");
+        self.push_history_entry(tr("Duplicate Layer"));
     }
 
     pub fn delete_selected_layer(&mut self) {
@@ -5040,7 +5098,7 @@ impl ComposeWorkspaceState {
         self.doc.layers.remove(idx);
         let next_idx = idx.saturating_sub(1).min(self.doc.layers.len() - 1);
         self.selected_layer_id = Some(self.doc.layers[next_idx].id.clone());
-        self.push_history_entry("Delete Layer");
+        self.push_history_entry(tr("Delete Layer"));
     }
 
     fn move_selected_into_group(&mut self) {
@@ -5074,7 +5132,7 @@ impl ComposeWorkspaceState {
                 let new_gid = self.alloc_layer_id("grp");
                 let grp = make_layer(
                     new_gid.clone(),
-                    "Group".to_owned(),
+                    tr("Group").to_owned(),
                     ComposeLayerKind::Group {
                         pass_through: true,
                         expanded: true,
@@ -5097,7 +5155,7 @@ impl ComposeWorkspaceState {
                 .unwrap_or(self.doc.layers.len());
             self.doc.layers.insert(insert_at, moved);
         }
-        self.push_history_entry("Move Layer Into Group");
+        self.push_history_entry(tr("Move Layer Into Group"));
     }
 
     fn move_selected_out_of_group(&mut self) {
@@ -5109,7 +5167,7 @@ impl ComposeWorkspaceState {
         }
         self.commit_pending_undo();
         self.doc.layers[idx].parent_group_id = None;
-        self.push_history_entry("Remove Layer From Group");
+        self.push_history_entry(tr("Remove Layer From Group"));
     }
 
     /// Safely merges the selected layer down onto the layer immediately below it.
@@ -5127,11 +5185,11 @@ impl ComposeWorkspaceState {
             ComposeLayerKind::Adjustment(_) | ComposeLayerKind::Group { .. }
         ) {
             self.status_note =
-                Some("Cannot merge down onto an Adjustment or Group layer".to_owned());
+                Some(tr("Cannot merge down onto an Adjustment or Group layer").to_owned());
             return;
         }
         if matches!(above.kind, ComposeLayerKind::Group { .. }) {
-            self.status_note = Some("Cannot merge a Group layer directly down".to_owned());
+            self.status_note = Some(tr("Cannot merge a Group layer directly down").to_owned());
             return;
         }
 
@@ -5184,7 +5242,7 @@ impl ComposeWorkspaceState {
         let merged_id = self.alloc_layer_id("mrg");
         let mut merged = make_layer(
             merged_id.clone(),
-            format!("{} (Merged)", below.name),
+            tr_format!("{0} (Merged)", below.name),
             ComposeLayerKind::PixelLayer {
                 width: self.base_width,
                 height: self.base_height,
@@ -5210,8 +5268,8 @@ impl ComposeWorkspaceState {
         self.doc.layers.remove(idx);
         self.doc.layers[idx - 1] = merged;
         self.selected_layer_id = Some(merged_id);
-        self.push_history_entry("Merge Down");
-        self.status_note = Some("Merged layer down".to_owned());
+        self.push_history_entry(tr("Merge Down"));
+        self.status_note = Some(tr("Merged layer down").to_owned());
     }
 
     /// Flattens the entire visible stack into a single editable `PixelLayer`.
@@ -5230,7 +5288,7 @@ impl ComposeWorkspaceState {
         let flat_id = self.alloc_layer_id("flat");
         let flat = make_layer(
             flat_id.clone(),
-            "Flattened".to_owned(),
+            tr("Flattened").to_owned(),
             ComposeLayerKind::PixelLayer {
                 width: rendered.width,
                 height: rendered.height,
@@ -5241,8 +5299,8 @@ impl ComposeWorkspaceState {
         self.doc.liquify.reset();
         self.doc.retouch_strokes.clear();
         self.selected_layer_id = Some(flat_id);
-        self.push_history_entry("Flatten Image");
-        self.status_note = Some("Flattened all layers".to_owned());
+        self.push_history_entry(tr("Flatten Image"));
+        self.status_note = Some(tr("Flattened all layers").to_owned());
     }
 
     /// Stamps the current visible composite into a new top `PixelLayer` (`Ctrl+Alt+Shift+E`).
@@ -5261,7 +5319,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("stamp");
         let stamped = make_layer(
             id.clone(),
-            "Stamped Visible".to_owned(),
+            tr("Stamped Visible").to_owned(),
             ComposeLayerKind::PixelLayer {
                 width: rendered.width,
                 height: rendered.height,
@@ -5270,8 +5328,8 @@ impl ComposeWorkspaceState {
         );
         self.doc.layers.push(stamped);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Stamp Visible");
-        self.status_note = Some("Stamped visible composite to new layer".to_owned());
+        self.push_history_entry(tr("Stamp Visible"));
+        self.status_note = Some(tr("Stamped visible composite to new layer").to_owned());
     }
 
     /// Rasterizes a procedural/vector layer (`Text`, `Shape`, `SolidFill`, `GradientFill`,
@@ -5292,7 +5350,10 @@ impl ComposeWorkspaceState {
             | ComposeLayerKind::ImageFile { .. }
             | ComposeLayerKind::SkyReplacement(_) => {}
             _ => {
-                self.status_note = Some(format!("Cannot rasterize {} layer", layer.kind.label()));
+                self.status_note = Some(tr_format!(
+                    "Cannot rasterize {0} layer",
+                    tr(layer.kind.label())
+                ));
                 return;
             }
         }
@@ -5337,8 +5398,8 @@ impl ComposeWorkspaceState {
             target.liquify = None;
             target.name.clone()
         };
-        self.push_history_entry(format!("Rasterize: {target_name}"));
-        self.status_note = Some(format!("Rasterized '{target_name}'"));
+        self.push_history_entry(tr_format!("Rasterize: {0}", target_name));
+        self.status_note = Some(tr_format!("Rasterized '{0}'", target_name));
     }
 
     /// One-click Frequency Separation: splits current composite into Low-Freq Color and
@@ -5374,8 +5435,8 @@ impl ComposeWorkspaceState {
         self.doc.layers.insert(insert_at, low);
         self.doc.layers.insert(insert_at + 1, high);
         self.selected_layer_id = Some(high_id);
-        self.push_history_entry("Frequency Separation");
-        self.status_note = Some("Created Low + High Frequency Separation layers".to_owned());
+        self.push_history_entry(tr("Frequency Separation"));
+        self.status_note = Some(tr("Created Low + High Frequency Separation layers").to_owned());
     }
 
     /// Creates a new `PixelLayer` containing only the selected region (`Ctrl+J`), or
@@ -5411,7 +5472,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("copy");
         let layer = make_layer(
             id.clone(),
-            "Layer via Copy".to_owned(),
+            tr("Layer via Copy").to_owned(),
             ComposeLayerKind::PixelLayer {
                 width: w,
                 height: h,
@@ -5420,14 +5481,14 @@ impl ComposeWorkspaceState {
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Layer via Copy");
-        self.status_note = Some("Created Layer via Copy".to_owned());
+        self.push_history_entry(tr("Layer via Copy"));
+        self.status_note = Some(tr("Created Layer via Copy").to_owned());
     }
 
     /// Moves the selected pixels into a new `PixelLayer` and clears them from the active layer (`Ctrl+Shift+J`).
     pub fn layer_via_cut(&mut self) {
         let Some(sel) = self.selection.clone() else {
-            self.status_note = Some("Make a selection first for Layer via Cut".to_owned());
+            self.status_note = Some(tr("Make a selection first for Layer via Cut").to_owned());
             return;
         };
         let Some(idx) = self.selected_layer_index() else {
@@ -5483,7 +5544,7 @@ impl ComposeWorkspaceState {
         let id = self.alloc_layer_id("cut");
         let layer = make_layer(
             id.clone(),
-            "Layer via Cut".to_owned(),
+            tr("Layer via Cut").to_owned(),
             ComposeLayerKind::PixelLayer {
                 width: w,
                 height: h,
@@ -5494,8 +5555,8 @@ impl ComposeWorkspaceState {
             .layers
             .insert((idx + 1).min(self.doc.layers.len()), layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Layer via Cut");
-        self.status_note = Some("Created Layer via Cut".to_owned());
+        self.push_history_entry(tr("Layer via Cut"));
+        self.status_note = Some(tr("Created Layer via Cut").to_owned());
     }
 
     fn fill_selected_pixel_layer(&mut self, color_rgba: [f32; 4], label: &str) {
@@ -5503,7 +5564,7 @@ impl ComposeWorkspaceState {
             return;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return;
         }
         self.commit_pending_undo();
@@ -5534,7 +5595,7 @@ impl ComposeWorkspaceState {
             return;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return;
         }
         let sel_clone = self.selection.clone();
@@ -5568,7 +5629,7 @@ impl ComposeWorkspaceState {
                         alpha.fill(0);
                     }
                 }
-                self.push_history_entry("Clear Mask");
+                self.push_history_entry(tr("Clear Mask"));
             }
             return;
         }
@@ -5596,11 +5657,11 @@ impl ComposeWorkspaceState {
                 );
             }
             self.invalidate_layer_thumb(&layer_id);
-            self.push_history_entry("Clear Pixels");
+            self.push_history_entry(tr("Clear Pixels"));
         } else if let Some(ref sel) = sel_clone {
             self.commit_pending_undo();
             self.subtract_selection_from_layer_mask(idx, sel);
-            self.push_history_entry("Clear Selection via Mask");
+            self.push_history_entry(tr("Clear Selection via Mask"));
         }
     }
 
@@ -5642,7 +5703,7 @@ impl ComposeWorkspaceState {
             return;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return;
         }
         let amt = self.selection_decontaminate_amt;
@@ -5673,11 +5734,12 @@ impl ComposeWorkspaceState {
                 );
             }
             self.invalidate_layer_thumb(&layer_id);
-            self.push_history_entry("Decontaminate Edges");
-            self.status_note = Some("Decontaminated fringe colors on Pixel Layer".to_owned());
+            self.push_history_entry(tr("Decontaminate Edges"));
+            self.status_note = Some(tr("Decontaminated fringe colors on Pixel Layer").to_owned());
         } else {
-            self.status_note =
-                Some("Decontaminate requires a Pixel Layer (use Rasterize or Via Copy)".to_owned());
+            self.status_note = Some(
+                tr("Decontaminate requires a Pixel Layer (use Rasterize or Via Copy)").to_owned(),
+            );
         }
     }
 
@@ -5687,9 +5749,12 @@ impl ComposeWorkspaceState {
         let cand =
             SelectionState::from_color_range(&src, bw, bh, target_rgb, self.color_range_fuzziness);
         self.apply_selection_candidate(cand);
-        self.status_note = Some(format!(
-            "Color Range RGB({},{},{}) fuzz {:.2}",
-            target_rgb[0], target_rgb[1], target_rgb[2], self.color_range_fuzziness
+        self.status_note = Some(tr_format!(
+            "Color Range RGB({0},{1},{2}) fuzz {3}",
+            target_rgb[0],
+            target_rgb[1],
+            target_rgb[2],
+            format_args!("{:.2}", self.color_range_fuzziness)
         ));
     }
 
@@ -5704,7 +5769,7 @@ impl ComposeWorkspaceState {
         } else {
             self.doc.liquify.clear_freeze();
         }
-        self.push_history_entry("Clear Liquify Freeze");
+        self.push_history_entry(tr("Clear Liquify Freeze"));
     }
 
     fn reset_active_liquify(&mut self) {
@@ -5716,7 +5781,7 @@ impl ComposeWorkspaceState {
         } else {
             self.doc.liquify.reset();
         }
-        self.push_history_entry("Reset Liquify");
+        self.push_history_entry(tr("Reset Liquify"));
     }
 
     fn convert_pen_path_to_shape(&mut self) {
@@ -5728,7 +5793,7 @@ impl ComposeWorkspaceState {
             VectorShapeKind::CustomPath(path),
             LayerTransform::default(),
         );
-        self.status_note = Some("Created Vector Path Shape layer".to_owned());
+        self.status_note = Some(tr("Created Vector Path Shape layer").to_owned());
     }
 
     fn convert_pen_path_to_selection(&mut self) {
@@ -5739,7 +5804,7 @@ impl ComposeWorkspaceState {
         let (bw, bh) = self.base_dims();
         let cand = SelectionState::from_lasso(bw, bh, &poly);
         self.apply_selection_candidate(cand);
-        self.status_note = Some("Converted Pen path to selection".to_owned());
+        self.status_note = Some(tr("Converted Pen path to selection").to_owned());
     }
 
     fn convert_pen_path_to_mask(&mut self) {
@@ -5754,8 +5819,8 @@ impl ComposeWorkspaceState {
         let sel = SelectionState::from_lasso(mw, mh, &poly);
         self.commit_pending_undo();
         self.doc.layers[idx].mask = Some(sel.to_layer_mask());
-        self.push_history_entry("Pen Path to Mask");
-        self.status_note = Some("Applied Pen path as layer mask".to_owned());
+        self.push_history_entry(tr("Pen Path to Mask"));
+        self.status_note = Some(tr("Applied Pen path as layer mask").to_owned());
     }
 
     fn apply_crop_draft(&mut self) {
@@ -5772,8 +5837,8 @@ impl ComposeWorkspaceState {
         }
         self.active_tool = ComposeTool::MoveTransform;
         self.quick_mask_dirty = true;
-        self.push_history_entry("Apply Canvas Crop");
-        self.status_note = Some("Applied canvas crop".to_owned());
+        self.push_history_entry(tr("Apply Canvas Crop"));
+        self.status_note = Some(tr("Applied canvas crop").to_owned());
     }
 
     fn reset_crop(&mut self) {
@@ -5782,8 +5847,8 @@ impl ComposeWorkspaceState {
         self.doc.canvas.straighten_deg = 0.0;
         self.crop_draft_uv = [0.0, 0.0, 1.0, 1.0];
         self.quick_mask_dirty = true;
-        self.push_history_entry("Reset Canvas Crop");
-        self.status_note = Some("Reset canvas crop & straighten".to_owned());
+        self.push_history_entry(tr("Reset Canvas Crop"));
+        self.status_note = Some(tr("Reset canvas crop & straighten").to_owned());
     }
 
     fn crop_target_aspect(&self) -> Option<f32> {
@@ -5855,7 +5920,7 @@ impl ComposeWorkspaceState {
             painter.text(
                 full_avail.center(),
                 Align2::CENTER_CENTER,
-                "Open a photo in Library or Develop to launch Compose Studio",
+                tr("Open a photo in Library or Develop to launch Compose Studio"),
                 FontId::proportional(13.0),
                 theme::TEXT_MUTED,
             );
@@ -5905,14 +5970,14 @@ impl ComposeWorkspaceState {
                 let u = self.pointer_screen_to_base_uv(pos, img_rect)[0];
                 self.commit_pending_undo();
                 self.doc.canvas.guides_v.push(u);
-                self.push_history_entry("Add Vertical Guide");
+                self.push_history_entry(tr("Add Vertical Guide"));
                 return;
             }
             if left_ruler.contains(pos) {
                 let v = self.pointer_screen_to_base_uv(pos, img_rect)[1];
                 self.commit_pending_undo();
                 self.doc.canvas.guides_h.push(v);
-                self.push_history_entry("Add Horizontal Guide");
+                self.push_history_entry(tr("Add Horizontal Guide"));
                 return;
             }
         }
@@ -5958,13 +6023,13 @@ impl ComposeWorkspaceState {
         let true_pct = (img_rect.width() / cw.max(1) as f32) * 100.0;
         let hud_text = self.status_note.clone().unwrap_or_else(|| {
             let mode_tag = if self.show_before_raw {
-                "BEFORE RAW"
+                tr("BEFORE RAW")
             } else if self.quick_mask_mode {
-                "QUICK MASK"
+                tr("QUICK MASK")
             } else if self.edit_mask_mode {
-                "EDIT MASK"
+                tr("EDIT MASK")
             } else {
-                self.active_tool.label()
+                tr(self.active_tool.label())
             };
             format!("{mode_tag} | {cw}x{ch} | {true_pct:.0}%")
         });
@@ -6132,9 +6197,9 @@ impl ComposeWorkspaceState {
                     };
                     self.apply_selection_candidate(cand);
                     self.status_note = Some(if self.marquee_ellipse {
-                        "Elliptical Marquee selection updated".to_owned()
+                        tr("Elliptical Marquee selection updated").to_owned()
                     } else {
-                        "Rectangular Marquee selection updated".to_owned()
+                        tr("Rectangular Marquee selection updated").to_owned()
                     });
                 }
             }
@@ -6159,7 +6224,7 @@ impl ComposeWorkspaceState {
                     let candidate = SelectionState::from_lasso(bw, bh, &self.active_lasso);
                     self.active_lasso.clear();
                     self.apply_selection_candidate(candidate);
-                    self.status_note = Some("Lasso selection updated".to_owned());
+                    self.status_note = Some(tr("Lasso selection updated").to_owned());
                 } else if drag_stopped {
                     self.active_lasso.clear();
                 }
@@ -6171,7 +6236,7 @@ impl ComposeWorkspaceState {
                     let poly = std::mem::take(&mut self.active_poly_lasso);
                     let cand = SelectionState::from_lasso(bw, bh, &poly);
                     self.apply_selection_candidate(cand);
-                    self.status_note = Some("Polygonal Lasso selection updated".to_owned());
+                    self.status_note = Some(tr("Polygonal Lasso selection updated").to_owned());
                 } else if primary_clicked && let (Some(pos), Some(uv)) = (pointer_pos, pointer_uv) {
                     let close_on_first = self.active_poly_lasso.len() >= 3
                         && self
@@ -6183,7 +6248,7 @@ impl ComposeWorkspaceState {
                         let poly = std::mem::take(&mut self.active_poly_lasso);
                         let cand = SelectionState::from_lasso(bw, bh, &poly);
                         self.apply_selection_candidate(cand);
-                        self.status_note = Some("Polygonal Lasso selection updated".to_owned());
+                        self.status_note = Some(tr("Polygonal Lasso selection updated").to_owned());
                     } else {
                         self.active_poly_lasso.push(uv);
                     }
@@ -6208,7 +6273,7 @@ impl ComposeWorkspaceState {
                             self.wand_contiguous,
                         );
                         self.apply_selection_candidate(candidate);
-                        self.status_note = Some("Magic Wand selection updated".to_owned());
+                        self.status_note = Some(tr("Magic Wand selection updated").to_owned());
                     }
                 }
             }
@@ -6229,7 +6294,7 @@ impl ComposeWorkspaceState {
                     && let Some(uv) = pointer_uv
                 {
                     let pre_doc = self.doc.clone();
-                    self.stage_pending_undo("Liquify Warp", Some(pre_doc));
+                    self.stage_pending_undo(tr("Liquify Warp"), Some(pre_doc));
                     self.active_stroke_prev_uv = Some(uv);
                     if primary_clicked {
                         self.apply_liquify_segment(uv, uv);
@@ -6250,13 +6315,13 @@ impl ComposeWorkspaceState {
             ComposeTool::PaintBrush | ComposeTool::Eraser => {
                 let is_eraser = self.active_tool == ComposeTool::Eraser;
                 let lbl = if self.quick_mask_mode {
-                    "Quick Mask Paint"
+                    tr("Quick Mask Paint")
                 } else if self.edit_mask_mode {
-                    "Mask Brush"
+                    tr("Mask Brush")
                 } else if is_eraser {
-                    "Eraser Stroke"
+                    tr("Eraser Stroke")
                 } else {
-                    "Paint Stroke"
+                    tr("Paint Stroke")
                 };
                 if (drag_started || primary_clicked)
                     && let Some(uv) = pointer_uv
@@ -6292,7 +6357,7 @@ impl ComposeWorkspaceState {
                     self.gradient_drag_current_uv = Some(uv);
                     if !self.quick_mask_mode {
                         let pre_doc = self.doc.clone();
-                        self.stage_pending_undo("Gradient", Some(pre_doc));
+                        self.stage_pending_undo(tr("Gradient"), Some(pre_doc));
                     }
                 }
                 if dragged && let (Some(a), Some(b)) = (self.gradient_drag_start_uv, pointer_uv) {
@@ -6345,10 +6410,10 @@ impl ComposeWorkspaceState {
                     && let Some(uv) = pointer_uv
                 {
                     self.clone_source_uv = Some(uv);
-                    self.status_note = Some(format!(
-                        "Sample source set at ({:.0}%, {:.0}%)",
-                        uv[0] * 100.0,
-                        uv[1] * 100.0
+                    self.status_note = Some(tr_format!(
+                        "Sample source set at ({0}%, {1}%)",
+                        format_args!("{:.0}", uv[0] * 100.0),
+                        format_args!("{:.0}", uv[1] * 100.0)
                     ));
                     return;
                 }
@@ -6357,11 +6422,15 @@ impl ComposeWorkspaceState {
                 {
                     let Some(src_uv) = self.clone_source_uv else {
                         self.status_note =
-                            Some("Alt-click on canvas to set sample source".to_owned());
+                            Some(tr("Alt-click on canvas to set sample source").to_owned());
                         return;
                     };
                     let pre_doc = self.doc.clone();
-                    let lbl = if is_heal { "Heal Brush" } else { "Clone Stamp" };
+                    let lbl = if is_heal {
+                        tr("Heal Brush")
+                    } else {
+                        tr("Clone Stamp")
+                    };
                     self.stage_pending_undo(lbl, Some(pre_doc));
                     self.active_stroke_prev_uv = Some(uv);
                     let kind = if is_heal {
@@ -6396,7 +6465,7 @@ impl ComposeWorkspaceState {
                     && let Some(uv) = pointer_uv
                 {
                     let pre_doc = self.doc.clone();
-                    self.stage_pending_undo(self.dodge_mode.label(), Some(pre_doc));
+                    self.stage_pending_undo(tr(self.dodge_mode.label()), Some(pre_doc));
                     self.active_stroke_prev_uv = Some(uv);
                     let kind = self.current_dodge_burn_kind();
                     self.begin_or_apply_retouch_stroke(kind, uv);
@@ -6479,12 +6548,12 @@ impl ComposeWorkspaceState {
                             };
                             self.doc.retouch_strokes.push(stroke);
                             let label = if self.patch_move_mode {
-                                "Content-Aware Move"
+                                tr("Content-Aware Move")
                             } else {
-                                "Patch Transfer"
+                                tr("Patch Transfer")
                             };
                             self.push_history_entry(label);
-                            self.status_note = Some(format!("Applied {label}"));
+                            self.status_note = Some(tr_format!("Applied {0}", label));
                         }
                     }
                 }
@@ -6501,7 +6570,7 @@ impl ComposeWorkspaceState {
                     if close_on_first {
                         self.active_pen_path.closed = true;
                         self.pen_dragging_handle = false;
-                        self.status_note = Some("Closed Pen Bezier path".to_owned());
+                        self.status_note = Some(tr("Closed Pen Bezier path").to_owned());
                     } else if !self.active_pen_path.closed {
                         self.active_pen_path.anchors.push(BezierAnchor::corner(uv));
                         self.pen_dragging_handle = true;
@@ -6518,7 +6587,7 @@ impl ComposeWorkspaceState {
                             <= 10.0;
                     if close_on_first {
                         self.active_pen_path.closed = true;
-                        self.status_note = Some("Closed Pen Bezier path".to_owned());
+                        self.status_note = Some(tr("Closed Pen Bezier path").to_owned());
                     } else if !self.active_pen_path.closed {
                         self.active_pen_path.anchors.push(BezierAnchor::corner(uv));
                     }
@@ -6546,7 +6615,7 @@ impl ComposeWorkspaceState {
                     {
                         self.commit_pending_undo();
                         self.doc.layers[idx].transform.offset_uv = offset;
-                        self.push_history_entry("Move Text Layer");
+                        self.push_history_entry(tr("Move Text Layer"));
                     } else {
                         self.add_text_layer(offset);
                     }
@@ -6614,8 +6683,8 @@ impl ComposeWorkspaceState {
                     };
                     if let Some(rgba) = sampled {
                         self.fg_color = rgba;
-                        self.status_note = Some(format!(
-                            "Sampled RGB({},{},{})",
+                        self.status_note = Some(tr_format!(
+                            "Sampled RGB({0},{1},{2})",
                             f32_to_u8(rgba[0]),
                             f32_to_u8(rgba[1]),
                             f32_to_u8(rgba[2])
@@ -6650,7 +6719,7 @@ impl ComposeWorkspaceState {
             let corners = self.transform_screen_corners_for_view(&xf, img_rect);
             let handle = hit_test_transform_handle_corners(&corners, pos);
             let pre_doc = self.doc.clone();
-            self.stage_pending_undo("Transform Layer", Some(pre_doc));
+            self.stage_pending_undo(tr("Transform Layer"), Some(pre_doc));
             self.active_transform_handle = Some(handle);
             self.active_transform_origin_uv = Some(uv);
             self.active_transform_start = xf;
@@ -6881,7 +6950,7 @@ impl ComposeWorkspaceState {
             return;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return;
         }
 
@@ -6893,7 +6962,8 @@ impl ComposeWorkspaceState {
                 ComposeLayerKind::PixelLayer { .. } | ComposeLayerKind::ImageFile { .. }
             );
         if !can_liquify {
-            self.status_note = Some("Liquify works on RAW Base, Pixel, or Image layers".to_owned());
+            self.status_note =
+                Some(tr("Liquify works on RAW Base, Pixel, or Image layers").to_owned());
             return;
         }
 
@@ -6976,7 +7046,7 @@ impl ComposeWorkspaceState {
             return false;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return false;
         }
         if matches!(
@@ -6987,8 +7057,9 @@ impl ComposeWorkspaceState {
         ) {
             true
         } else {
-            self.status_note =
-                Some("Retouch requires RAW Base, Pixel, or Image layer (or Rasterize)".to_owned());
+            self.status_note = Some(
+                tr("Retouch requires RAW Base, Pixel, or Image layer (or Rasterize)").to_owned(),
+            );
             false
         }
     }
@@ -7075,7 +7146,7 @@ impl ComposeWorkspaceState {
                 None,
             );
             self.recompute_refined_selection();
-            self.status_note = Some("Painted Quick Mask gradient".to_owned());
+            self.status_note = Some(tr("Painted Quick Mask gradient").to_owned());
             return;
         }
 
@@ -7094,7 +7165,7 @@ impl ComposeWorkspaceState {
                 paint_gradient_r8(mask.alpha_mut(), mw, mh, a, b, self.gradient_radial, sel);
             }
             self.commit_pending_undo();
-            self.status_note = Some("Applied gradient to layer mask".to_owned());
+            self.status_note = Some(tr("Applied gradient to layer mask").to_owned());
             return;
         }
 
@@ -7107,7 +7178,7 @@ impl ComposeWorkspaceState {
             )
         {
             self.commit_pending_undo();
-            self.status_note = Some("Updated Gradient Fill layer".to_owned());
+            self.status_note = Some(tr("Updated Gradient Fill layer").to_owned());
             return;
         }
 
@@ -7122,7 +7193,7 @@ impl ComposeWorkspaceState {
         };
         let layer = make_layer(
             id.clone(),
-            "Gradient Fill".to_owned(),
+            tr("Gradient Fill").to_owned(),
             ComposeLayerKind::GradientFill {
                 start_rgba: self.fg_color,
                 end_rgba,
@@ -7133,7 +7204,7 @@ impl ComposeWorkspaceState {
         );
         self.insert_layer_above_selected(layer);
         self.selected_layer_id = Some(id);
-        self.push_history_entry("Add Gradient Fill");
+        self.push_history_entry(tr("Add Gradient Fill"));
     }
 
     fn apply_paint_bucket(&mut self, uv: [f32; 2]) {
@@ -7141,7 +7212,7 @@ impl ComposeWorkspaceState {
             return;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return;
         }
         let xform = self.doc.layers[idx].transform;
@@ -7187,11 +7258,11 @@ impl ComposeWorkspaceState {
                 );
             }
             self.invalidate_layer_thumb(&layer_id);
-            self.push_history_entry("Paint Bucket Fill");
-            self.status_note = Some("Applied Paint Bucket flood fill".to_owned());
+            self.push_history_entry(tr("Paint Bucket Fill"));
+            self.status_note = Some(tr("Applied Paint Bucket flood fill").to_owned());
         } else {
             self.status_note = Some(
-                "Paint Bucket requires a Pixel Layer (add Pixel Layer or Rasterize)".to_owned(),
+                tr("Paint Bucket requires a Pixel Layer (add Pixel Layer or Rasterize)").to_owned(),
             );
         }
     }
@@ -7230,7 +7301,7 @@ impl ComposeWorkspaceState {
             return;
         };
         if self.doc.layers[idx].locked {
-            self.status_note = Some("Selected layer is locked".to_owned());
+            self.status_note = Some(tr("Selected layer is locked").to_owned());
             return;
         }
 
@@ -7324,8 +7395,9 @@ impl ComposeWorkspaceState {
             {
                 self.pending_undo = None;
             }
-            self.status_note =
-                Some("Retouch requires RAW Base, Pixel, or Image layer (or Rasterize)".to_owned());
+            self.status_note = Some(
+                tr("Retouch requires RAW Base, Pixel, or Image layer (or Rasterize)").to_owned(),
+            );
             return;
         }
         if self.active_stroke_id.is_none() {
@@ -8319,7 +8391,7 @@ fn render_adjustment_editor(
         } => {
             let r = widgets::darkroom_slider(
                 ui,
-                "Bright",
+                tr("Bright"),
                 brightness,
                 -1.0..=1.0,
                 0.0,
@@ -8331,7 +8403,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Contrast",
+                tr("Contrast"),
                 contrast,
                 -1.0..=1.5,
                 0.0,
@@ -8349,7 +8421,7 @@ fn render_adjustment_editor(
         } => {
             let r = widgets::darkroom_slider(
                 ui,
-                "Hue",
+                tr("Hue"),
                 hue_deg,
                 -180.0..=180.0,
                 0.0,
@@ -8361,7 +8433,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Sat",
+                tr("Sat"),
                 saturation,
                 -1.0..=1.5,
                 0.0,
@@ -8373,7 +8445,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Light",
+                tr("Light"),
                 lightness,
                 -1.0..=1.0,
                 0.0,
@@ -8390,7 +8462,11 @@ fn render_adjustment_editor(
             highlights_rgb,
         } => {
             ui.horizontal(|ui| {
-                for (i, lbl) in [(0, "Shadows"), (1, "Midtones"), (2, "Highlights")] {
+                for (i, lbl) in [
+                    (0, tr("Shadows")),
+                    (1, tr("Midtones")),
+                    (2, tr("Highlights")),
+                ] {
                     ui.selectable_value(cb_zone, i, lbl);
                 }
             });
@@ -8401,7 +8477,7 @@ fn render_adjustment_editor(
             };
             let r = widgets::darkroom_slider(
                 ui,
-                "Cyan/Red",
+                tr("Cyan/Red"),
                 &mut target[0],
                 -1.0..=1.0,
                 0.0,
@@ -8416,7 +8492,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Mag/Grn",
+                tr("Mag/Grn"),
                 &mut target[1],
                 -1.0..=1.0,
                 0.0,
@@ -8431,7 +8507,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Yel/Blu",
+                tr("Yel/Blu"),
                 &mut target[2],
                 -1.0..=1.0,
                 0.0,
@@ -8453,11 +8529,11 @@ fn render_adjustment_editor(
             white_out,
         } => {
             for (lbl, v, range, def) in [
-                ("Black In", black_in, 0.0..=0.95, 0.0),
-                ("Gamma", gamma, 0.2..=4.0, 1.0),
-                ("White In", white_in, 0.05..=1.0, 1.0),
-                ("Black Out", black_out, 0.0..=0.95, 0.0),
-                ("White Out", white_out, 0.05..=1.0, 1.0),
+                (tr("Black In"), black_in, 0.0..=0.95, 0.0),
+                (tr("Gamma"), gamma, 0.2..=4.0, 1.0),
+                (tr("White In"), white_in, 0.05..=1.0, 1.0),
+                (tr("Black Out"), black_out, 0.0..=0.95, 0.0),
+                (tr("White Out"), white_out, 0.05..=1.0, 1.0),
             ] {
                 let r =
                     widgets::darkroom_slider(ui, lbl, v, range, def, 2, "", TrackStyle::Neutral);
@@ -8472,9 +8548,9 @@ fn render_adjustment_editor(
         } => {
             let [wr, wg, wb] = weights_rgb;
             for (lbl, v, def) in [
-                ("Red", wr, 0.299),
-                ("Green", wg, 0.587),
-                ("Blue", wb, 0.114),
+                (tr("Red"), wr, 0.299),
+                (tr("Green"), wg, 0.587),
+                (tr("Blue"), wb, 0.114),
             ] {
                 let r = widgets::darkroom_slider(
                     ui,
@@ -8490,12 +8566,16 @@ fn render_adjustment_editor(
                 committed |= r.committed;
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Tint").size(10.5).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(tr("Color"))
+                        .size(10.5)
+                        .color(theme::TEXT_MUTED),
+                );
                 changed |= ui.color_edit_button_rgb(tint_rgb).changed();
             });
             let r = widgets::darkroom_slider(
                 ui,
-                "Tint Amt",
+                tr("Amount"),
                 tint_amount,
                 0.0..=1.0,
                 0.0,
@@ -8508,7 +8588,7 @@ fn render_adjustment_editor(
         }
         ComposeAdjustment::Invert => {
             ui.label(
-                RichText::new("Inverts RGB channels of composited layers below.")
+                RichText::new(tr("Inverts RGB channels of composited layers below."))
                     .size(10.5)
                     .color(theme::TEXT_MUTED),
             );
@@ -8656,22 +8736,22 @@ fn render_adjustment_editor(
             // Curve presets
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if ui.small_button("Linear").clicked() {
+                if ui.small_button(tr("Linear")).clicked() {
                     *pts = vec![[0.0, 0.0], [1.0, 1.0]];
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("S-Curve").clicked() {
+                if ui.small_button(tr("S-Curve")).clicked() {
                     *pts = vec![[0.0, 0.0], [0.25, 0.19], [0.75, 0.81], [1.0, 1.0]];
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Fade").clicked() {
+                if ui.small_button(tr("Fade")).clicked() {
                     *pts = vec![[0.0, 0.10], [0.25, 0.28], [0.75, 0.78], [1.0, 0.94]];
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Hi-Con").clicked() {
+                if ui.small_button(tr("Hi-Con")).clicked() {
                     *pts = vec![[0.0, 0.0], [0.22, 0.12], [0.78, 0.88], [1.0, 1.0]];
                     changed = true;
                     committed = true;
@@ -8685,7 +8765,7 @@ fn render_adjustment_editor(
         } => {
             let r = widgets::darkroom_slider(
                 ui,
-                "Exposure",
+                tr("Exposure"),
                 exposure_ev,
                 -5.0..=5.0,
                 0.0,
@@ -8697,7 +8777,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Offset",
+                tr("Offset"),
                 offset,
                 -0.5..=0.5,
                 0.0,
@@ -8709,7 +8789,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Gamma",
+                tr("Gamma"),
                 gamma,
                 0.1..=4.0,
                 1.0,
@@ -8726,7 +8806,7 @@ fn render_adjustment_editor(
         } => {
             let r = widgets::darkroom_slider(
                 ui,
-                "Vibrance",
+                tr("Vibrance"),
                 vibrance,
                 -1.0..=1.0,
                 0.0,
@@ -8738,7 +8818,7 @@ fn render_adjustment_editor(
             committed |= r.committed;
             let r = widgets::darkroom_slider(
                 ui,
-                "Saturation",
+                tr("Saturation"),
                 saturation,
                 -1.0..=1.0,
                 0.0,
@@ -8758,7 +8838,7 @@ fn render_adjustment_editor(
             // Presets
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if ui.small_button("Sepia").clicked() {
+                if ui.small_button(tr("Sepia")).clicked() {
                     *stops = vec![
                         GradientStop {
                             pos: 0.0,
@@ -8776,7 +8856,7 @@ fn render_adjustment_editor(
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Cyan/Org").clicked() {
+                if ui.small_button(tr("Cyan/Org")).clicked() {
                     *stops = vec![
                         GradientStop {
                             pos: 0.0,
@@ -8794,7 +8874,7 @@ fn render_adjustment_editor(
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Noir").clicked() {
+                if ui.small_button(tr("Noir")).clicked() {
                     *stops = vec![
                         GradientStop {
                             pos: 0.0,
@@ -8808,7 +8888,7 @@ fn render_adjustment_editor(
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("+ Stop").clicked() {
+                if ui.small_button(tr("+ Stop")).clicked() {
                     stops.push(GradientStop {
                         pos: 0.5,
                         rgba: [0.5, 0.5, 0.5, 1.0],
@@ -8861,13 +8941,13 @@ fn render_adjustment_editor(
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "No .cube LUT loaded".to_owned());
+                .unwrap_or_else(|| tr("No .cube LUT loaded").to_owned());
             ui.label(RichText::new(fname).size(10.5).color(theme::TEXT_MUTED));
             ui.horizontal(|ui| {
-                if ui.small_button("Load .cube LUT...").clicked() {
+                if ui.small_button(tr("Load .cube LUT...")).clicked() {
                     out.pick_lut_for_layer = Some(layer_id.to_owned());
                 }
-                if lut_path.is_some() && ui.small_button("Clear").clicked() {
+                if lut_path.is_some() && ui.small_button(tr("Clear")).clicked() {
                     *lut_path = None;
                     changed = true;
                     committed = true;
@@ -8876,7 +8956,7 @@ fn render_adjustment_editor(
             let mut pct = *intensity * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Intensity",
+                tr("Intensity"),
                 &mut pct,
                 0.0..=100.0,
                 100.0,
@@ -8897,11 +8977,11 @@ fn render_adjustment_editor(
             blue_out,
         } => {
             ui.horizontal(|ui| {
-                if ui.checkbox(monochrome, "Monochrome").changed() {
+                if ui.checkbox(monochrome, tr("Monochrome")).changed() {
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Reset").clicked() {
+                if ui.small_button(tr("Reset")).clicked() {
                     *monochrome = false;
                     *red_out = [1.0, 0.0, 0.0];
                     *green_out = [0.0, 1.0, 0.0];
@@ -8912,7 +8992,7 @@ fn render_adjustment_editor(
             });
             if !*monochrome {
                 ui.horizontal(|ui| {
-                    for (i, lbl) in [(0, "Out Red"), (1, "Out Grn"), (2, "Out Blu")] {
+                    for (i, lbl) in [(0, tr("Out Red")), (1, tr("Out Grn")), (2, tr("Out Blu"))] {
                         ui.selectable_value(cm_tab, i, lbl);
                     }
                 });
@@ -8926,9 +9006,9 @@ fn render_adjustment_editor(
             };
             let [vr, vg, vb] = vec_out;
             for (lbl, v, def) in [
-                ("Red", vr, defs[0]),
-                ("Green", vg, defs[1]),
-                ("Blue", vb, defs[2]),
+                (tr("Red"), vr, defs[0]),
+                (tr("Green"), vg, defs[1]),
+                (tr("Blue"), vb, defs[2]),
             ] {
                 let r = widgets::darkroom_slider(
                     ui,
@@ -8951,26 +9031,33 @@ fn render_adjustment_editor(
         } => {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if ui.small_button("Warm 85").clicked() {
+                if ui.small_button(tr("Warm 85")).clicked() {
                     *color_rgb = [0.93, 0.54, 0.0];
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Cool 80").clicked() {
+                if ui.small_button(tr("Cool 80")).clicked() {
                     *color_rgb = [0.0, 0.43, 1.0];
                     changed = true;
                     committed = true;
                 }
-                if ui.small_button("Sepia").clicked() {
+                if ui.small_button(tr("Sepia")).clicked() {
                     *color_rgb = [0.67, 0.48, 0.20];
                     changed = true;
                     committed = true;
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Color").size(10.5).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(tr("Color"))
+                        .size(10.5)
+                        .color(theme::TEXT_MUTED),
+                );
                 changed |= ui.color_edit_button_rgb(color_rgb).changed();
-                if ui.checkbox(preserve_luminosity, "Preserve Luma").changed() {
+                if ui
+                    .checkbox(preserve_luminosity, tr("Preserve Luma"))
+                    .changed()
+                {
                     changed = true;
                     committed = true;
                 }
@@ -8978,7 +9065,7 @@ fn render_adjustment_editor(
             let mut pct = *density * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Density",
+                tr("Density"),
                 &mut pct,
                 0.0..=100.0,
                 25.0,
@@ -8996,7 +9083,7 @@ fn render_adjustment_editor(
             let mut lv = f32::from(*level);
             let r = widgets::darkroom_slider(
                 ui,
-                "Level",
+                tr("Level"),
                 &mut lv,
                 0.0..=255.0,
                 128.0,
@@ -9014,7 +9101,7 @@ fn render_adjustment_editor(
             let mut lv = f32::from(*levels);
             let r = widgets::darkroom_slider(
                 ui,
-                "Levels",
+                tr("Levels"),
                 &mut lv,
                 2.0..=32.0,
                 4.0,
@@ -9095,19 +9182,23 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
     // Real Font Family / Bold / Italic controls
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new("Font").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Font"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         let cur_family = if spec.font_family.is_empty() {
             "Sans"
         } else {
             spec.font_family.as_str()
         };
         egui::ComboBox::from_id_salt("rawr_compose_font_family")
-            .selected_text(cur_family)
+            .selected_text(tr(cur_family))
             .width(66.0)
             .show_ui(ui, |ui| {
                 for fam in ["Sans", "Serif", "Mono"] {
                     if ui
-                        .selectable_label(spec.font_family.eq_ignore_ascii_case(fam), fam)
+                        .selectable_label(spec.font_family.eq_ignore_ascii_case(fam), tr(fam))
                         .clicked()
                     {
                         spec.font_family = fam.to_owned();
@@ -9116,11 +9207,11 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
                     }
                 }
             });
-        if ui.checkbox(&mut spec.bold, "Bold").changed() {
+        if ui.checkbox(&mut spec.bold, tr("Bold")).changed() {
             changed = true;
             committed = true;
         }
-        if ui.checkbox(&mut spec.italic, "Italic").changed() {
+        if ui.checkbox(&mut spec.italic, tr("Italic")).changed() {
             changed = true;
             committed = true;
         }
@@ -9128,7 +9219,7 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
 
     let r = widgets::darkroom_slider(
         ui,
-        "Size",
+        tr("Size"),
         &mut spec.font_size_px,
         8.0..=260.0,
         48.0,
@@ -9140,7 +9231,7 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
     committed |= r.committed;
     let r = widgets::darkroom_slider(
         ui,
-        "Tracking",
+        tr("Tracking"),
         &mut spec.letter_spacing,
         -8.0..=32.0,
         0.0,
@@ -9152,10 +9243,14 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
     committed |= r.committed;
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Align").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Align"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         for align in TextAlign::ALL {
             if ui
-                .selectable_label(spec.align == align, align.label())
+                .selectable_label(spec.align == align, tr(align.label()))
                 .clicked()
             {
                 spec.align = align;
@@ -9166,15 +9261,27 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
     });
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Fill").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Fill"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         changed |= ui
             .color_edit_button_rgba_unmultiplied(&mut spec.color_rgba)
             .changed();
-        ui.label(RichText::new("Stroke").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Stroke"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         changed |= ui
             .color_edit_button_rgba_unmultiplied(&mut spec.stroke_color_rgba)
             .changed();
-        ui.label(RichText::new("Shdw").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Shdw"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         changed |= ui
             .color_edit_button_rgba_unmultiplied(&mut spec.shadow_color_rgba)
             .changed();
@@ -9182,7 +9289,7 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
 
     let r = widgets::darkroom_slider(
         ui,
-        "Stroke W",
+        tr("Stroke W"),
         &mut spec.stroke_width_px,
         0.0..=24.0,
         0.0,
@@ -9194,7 +9301,7 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
     committed |= r.committed;
     let r = widgets::darkroom_slider(
         ui,
-        "Shdw X",
+        tr("Shdw X"),
         &mut spec.shadow_offset_px[0],
         -32.0..=32.0,
         0.0,
@@ -9206,7 +9313,7 @@ fn render_text_editor(ui: &mut Ui, spec: &mut TextLayerSpec) -> (bool, bool) {
     committed |= r.committed;
     let r = widgets::darkroom_slider(
         ui,
-        "Shdw Y",
+        tr("Shdw Y"),
         &mut spec.shadow_offset_px[1],
         -32.0..=32.0,
         0.0,
@@ -9233,11 +9340,11 @@ fn render_shape_editor(
     if let VectorShapeKind::CustomPath(path) = kind {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("Bezier Path ({} anchors)", path.anchors.len()))
+                RichText::new(tr_format!("Bezier Path ({0} anchors)", path.anchors.len()))
                     .size(10.5)
                     .color(theme::TEXT_MUTED),
             );
-            if ui.checkbox(&mut path.closed, "Closed").changed() {
+            if ui.checkbox(&mut path.closed, tr("Closed")).changed() {
                 changed = true;
                 committed = true;
             }
@@ -9249,9 +9356,13 @@ fn render_shape_editor(
             VectorShapeKind::Line { .. } => 2,
             VectorShapeKind::CustomPath(_) => 3,
         };
-        let labels = ["Rectangle", "Ellipse", "Line"];
+        let labels = [tr("Rectangle"), tr("Ellipse"), tr("Line")];
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Shape").size(10.5).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new(tr("Shape"))
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
             egui::ComboBox::from_id_salt("rawr_compose_prop_shape")
                 .selected_text(labels[kind_idx.min(2)])
                 .width(120.0)
@@ -9280,7 +9391,7 @@ fn render_shape_editor(
             VectorShapeKind::Rectangle { corner_radius_uv } => {
                 let r = widgets::darkroom_slider(
                     ui,
-                    "Corner",
+                    tr("Corner"),
                     corner_radius_uv,
                     0.0..=0.5,
                     0.04,
@@ -9294,7 +9405,7 @@ fn render_shape_editor(
             VectorShapeKind::Line { thickness_px, .. } => {
                 let r = widgets::darkroom_slider(
                     ui,
-                    "Thick",
+                    tr("Thick"),
                     thickness_px,
                     1.0..=40.0,
                     4.0,
@@ -9310,16 +9421,24 @@ fn render_shape_editor(
     }
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Fill").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Fill"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         changed |= ui.color_edit_button_rgba_unmultiplied(fill_rgba).changed();
-        ui.label(RichText::new("Stroke").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new(tr("Stroke"))
+                .size(10.5)
+                .color(theme::TEXT_MUTED),
+        );
         changed |= ui
             .color_edit_button_rgba_unmultiplied(stroke_rgba)
             .changed();
     });
     let r = widgets::darkroom_slider(
         ui,
-        "Stroke W",
+        tr("Stroke W"),
         stroke_width_px,
         0.0..=32.0,
         3.0,
@@ -9343,14 +9462,14 @@ fn render_sky_editor(
     let mut committed = false;
 
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Sky").size(10.5).color(theme::TEXT_MUTED));
+        ui.label(RichText::new(tr("Sky")).size(10.5).color(theme::TEXT_MUTED));
         egui::ComboBox::from_id_salt("rawr_compose_sky_preset")
-            .selected_text(spec.builtin_sky.label())
+            .selected_text(tr(spec.builtin_sky.label()))
             .width(120.0)
             .show_ui(ui, |ui| {
                 for preset in BuiltinSkyPreset::ALL {
                     if ui
-                        .selectable_value(&mut spec.builtin_sky, preset, preset.label())
+                        .selectable_value(&mut spec.builtin_sky, preset, tr(preset.label()))
                         .changed()
                     {
                         changed = true;
@@ -9359,8 +9478,8 @@ fn render_sky_editor(
                 }
             });
         if ui
-            .small_button("AI Sky")
-            .on_hover_text("Generate AI Sky mask & apply selected preset")
+            .small_button(tr("AI Sky"))
+            .on_hover_text(tr("Generate AI Sky mask & apply selected preset"))
             .clicked()
         {
             out.request_ai_sky_replacement = Some(spec.builtin_sky);
@@ -9369,13 +9488,13 @@ fn render_sky_editor(
 
     ui.horizontal(|ui| {
         if ui
-            .small_button("Load Sky Image...")
-            .on_hover_text("Pick a custom sky image file")
+            .small_button(tr("Load Sky Image..."))
+            .on_hover_text(tr("Pick a custom sky image file"))
             .clicked()
         {
             out.pick_custom_sky_for_layer = Some(layer_id.to_owned());
         }
-        if spec.custom_sky_path.is_some() && ui.small_button("Clear").clicked() {
+        if spec.custom_sky_path.is_some() && ui.small_button(tr("Clear")).clicked() {
             spec.custom_sky_path = None;
             changed = true;
             committed = true;
@@ -9388,17 +9507,17 @@ fn render_sky_editor(
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| custom.display().to_string());
         ui.label(
-            RichText::new(format!("Custom: {fname}"))
+            RichText::new(tr_format!("Custom: {0}", fname))
                 .size(10.0)
                 .color(theme::TEXT_MUTED),
         );
     }
 
     for (lbl, v, range, def) in [
-        ("Horizon", &mut spec.horizon_shift_uv, -0.45..=0.45, 0.0),
-        ("Edge Fade", &mut spec.edge_fade, 0.0..=1.0, 0.25),
-        ("FG Match", &mut spec.foreground_match, 0.0..=1.0, 0.5),
-        ("Bright", &mut spec.brightness, -0.5..=0.5, 0.0),
+        (tr("Horizon"), &mut spec.horizon_shift_uv, -0.45..=0.45, 0.0),
+        (tr("Edge Fade"), &mut spec.edge_fade, 0.0..=1.0, 0.25),
+        (tr("FG Match"), &mut spec.foreground_match, 0.0..=1.0, 0.5),
+        (tr("Bright"), &mut spec.brightness, -0.5..=0.5, 0.0),
     ] {
         let r = widgets::darkroom_slider(ui, lbl, v, range, def, 2, "", TrackStyle::Neutral);
         changed |= r.changed;
@@ -9406,7 +9525,7 @@ fn render_sky_editor(
     }
     let r = widgets::darkroom_slider(
         ui,
-        "Temp",
+        tr("Temp"),
         &mut spec.temperature_shift,
         -1.0..=1.0,
         0.0,
@@ -9420,7 +9539,7 @@ fn render_sky_editor(
     changed |= r.changed;
     committed |= r.committed;
     if ui
-        .checkbox(&mut spec.flip_horizontal, "Flip Horizontal")
+        .checkbox(&mut spec.flip_horizontal, tr("Flip Horizontal"))
         .changed()
     {
         changed = true;

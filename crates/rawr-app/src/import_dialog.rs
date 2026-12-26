@@ -5,6 +5,7 @@
 //! copy/move/add-in-place ingest with date-based folder organization, template renaming,
 //! and automatic preset / album / keyword / rating / flag application.
 
+use crate::i18n::tr;
 use crate::library_view::ThumbnailTextureStore;
 use crate::theme;
 use crate::widgets::paint_five_point_star;
@@ -298,7 +299,8 @@ impl ImportDialogState {
             (body_max_h - 46.0).max(280.0)
         };
 
-        egui::Window::new("Import Photos")
+        egui::Window::new(tr("Import Photos"))
+            .id(egui::Id::unique("rawr_import_modal"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
@@ -318,16 +320,16 @@ impl ImportDialogState {
                         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                if ui.button("Choose Source / SD Card...").clicked()
+                                if ui.button(tr("Choose Source / SD Card...")).clicked()
                                     && let Some(folder) = rfd::FileDialog::new()
-                                        .set_title("Choose Source Folder or SD Card")
+                                        .set_title(tr("Choose Source Folder or SD Card"))
                                         .pick_folder()
                                 {
                                     trigger_scan_dir = Some(folder);
                                 }
 
                                 let src_display = if self.options.source_dir.as_os_str().is_empty() {
-                                    "No source selected".to_owned()
+                                    tr("No source selected").to_owned()
                                 } else {
                                     self.options.source_dir.display().to_string()
                                 };
@@ -359,7 +361,7 @@ impl ImportDialogState {
                                 if ui
                                     .checkbox(
                                         &mut self.options.include_subfolders,
-                                        "Include Subfolders",
+                                        tr("Include Subfolders"),
                                     )
                                     .changed()
                                     && !self.options.source_dir.as_os_str().is_empty()
@@ -370,7 +372,7 @@ impl ImportDialogState {
                                 let can_rescan =
                                     !self.options.source_dir.as_os_str().is_empty() && !self.scanning;
                                 if ui
-                                    .add_enabled(can_rescan, egui::Button::new("Rescan"))
+                                    .add_enabled(can_rescan, egui::Button::new(tr("Rescan")))
                                     .clicked()
                                 {
                                     trigger_scan_dir = Some(self.options.source_dir.clone());
@@ -378,9 +380,9 @@ impl ImportDialogState {
 
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     for (mode, label) in [
-                                        (IngestMode::AddInPlace, "Add in Place"),
-                                        (IngestMode::Move, "Move"),
-                                        (IngestMode::Copy, "Copy"),
+                                        (IngestMode::AddInPlace, tr("Add in Place")),
+                                        (IngestMode::Move, tr("Move")),
+                                        (IngestMode::Copy, tr("Copy")),
                                     ] {
                                         let selected = self.options.mode == mode;
                                         if ui
@@ -422,7 +424,7 @@ impl ImportDialogState {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 if ui
-                                    .add_enabled(total_found > 0, egui::Button::new("Check All").small())
+                                    .add_enabled(total_found > 0, egui::Button::new(tr("Check All")).small())
                                     .clicked()
                                 {
                                     for c in &mut self.candidates {
@@ -432,7 +434,7 @@ impl ImportDialogState {
                                 if ui
                                     .add_enabled(
                                         total_found > 0,
-                                        egui::Button::new("Uncheck All").small(),
+                                        egui::Button::new(tr("Uncheck All")).small(),
                                     )
                                     .clicked()
                                 {
@@ -441,8 +443,8 @@ impl ImportDialogState {
                                     }
                                 }
                                 if ui
-                                    .add_enabled(total_found > 0, egui::Button::new("New Only").small())
-                                    .on_hover_text("Select only photos not suspected as duplicates")
+                                    .add_enabled(total_found > 0, egui::Button::new(tr("New Only")).small())
+                                    .on_hover_text(tr("Select only photos not suspected as duplicates"))
                                     .clicked()
                                 {
                                     for c in &mut self.candidates {
@@ -452,14 +454,14 @@ impl ImportDialogState {
 
                                 ui.checkbox(
                                     &mut self.options.skip_duplicates,
-                                    "Skip Suspected Duplicates",
+                                    tr("Skip Suspected Duplicates"),
                                 );
 
                                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                     let badge_text = if dup_count > 0 {
-                                        format!("{selected_eff} of {total_found} selected ({dup_count} dup)")
+                                        tr_format!("{0} of {1} selected ({2} dup)", selected_eff, total_found, dup_count)
                                     } else {
-                                        format!("{selected_eff} of {total_found} selected")
+                                        tr_format!("{0} of {1} selected", selected_eff, total_found)
                                     };
                                     egui::Frame::new()
                                         .fill(theme::BG_CONTROL)
@@ -499,7 +501,7 @@ impl ImportDialogState {
                                                 ui.spinner();
                                                 ui.add_space(8.0);
                                                 ui.label(
-                                                    RichText::new("Scanning source folder...")
+                                                    RichText::new(tr("Scanning source folder..."))
                                                         .size(12.5)
                                                         .color(theme::TEXT_PRIMARY),
                                                 );
@@ -513,7 +515,7 @@ impl ImportDialogState {
                                         |ui| {
                                             ui.vertical_centered(|ui| {
                                                 ui.label(
-                                                    RichText::new("Select an SD card or folder to import")
+                                                    RichText::new(tr("Select an SD card or folder to import"))
                                                         .strong()
                                                         .size(13.5)
                                                         .color(theme::TEXT_PRIMARY),
@@ -521,7 +523,7 @@ impl ImportDialogState {
                                                 ui.add_space(6.0);
                                                 ui.label(
                                                     RichText::new(
-                                                        "RAW, DNG, JPEG, TIFF, and PNG photos will appear here for visual selection.",
+                                                        tr("RAW, DNG, JPEG, TIFF, and PNG photos will appear here for visual selection."),
                                                     )
                                                     .size(11.0)
                                                     .color(theme::TEXT_MUTED),
@@ -530,11 +532,11 @@ impl ImportDialogState {
                                                 if ui
                                                     .add_enabled(
                                                         !running,
-                                                        egui::Button::new("  Choose Source / SD Card...  "),
+                                                        egui::Button::new(tr("  Choose Source / SD Card...  ")),
                                                     )
                                                     .clicked()
                                                     && let Some(folder) = rfd::FileDialog::new()
-                                                        .set_title("Choose Source Folder or SD Card")
+                                                        .set_title(tr("Choose Source Folder or SD Card"))
                                                         .pick_folder()
                                                 {
                                                     trigger_scan_dir = Some(folder);
@@ -549,7 +551,7 @@ impl ImportDialogState {
                                         |ui| {
                                             ui.vertical_centered(|ui| {
                                                 ui.label(
-                                                    RichText::new("No supported photos found")
+                                                    RichText::new(tr("No supported photos found"))
                                                         .strong()
                                                         .size(13.0)
                                                         .color(theme::TEXT_PRIMARY),
@@ -557,7 +559,7 @@ impl ImportDialogState {
                                                 ui.add_space(4.0);
                                                 ui.label(
                                                     RichText::new(
-                                                        "Try enabling \"Include Subfolders\" or choosing another source directory.",
+                                                        tr("Try enabling \"Include Subfolders\" or choosing another source directory."),
                                                     )
                                                     .size(11.0)
                                                     .color(theme::TEXT_MUTED),
@@ -661,19 +663,19 @@ impl ImportDialogState {
                     if !running {
                         if needs_dest {
                             ui.label(
-                                RichText::new("Choose a destination folder for Copy / Move.")
+                                RichText::new(tr("Choose a destination folder for Copy / Move."))
                                     .size(11.0)
                                     .color(COLOR_WARNING),
                             );
                         } else if self.scanning {
                             ui.label(
-                                RichText::new("Scanning source directory...")
+                                RichText::new(tr("Scanning source directory..."))
                                     .size(11.0)
                                     .color(theme::TEXT_MUTED),
                             );
                         } else if import_count == 0 && !self.candidates.is_empty() {
                             ui.label(
-                                RichText::new("Select at least one photo to import.")
+                                RichText::new(tr("Select at least one photo to import."))
                                     .size(11.0)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -685,7 +687,7 @@ impl ImportDialogState {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Cancel Import")
+                                        RichText::new(tr("Cancel Import"))
                                             .strong()
                                             .color(Color32::WHITE),
                                     )
@@ -697,9 +699,9 @@ impl ImportDialogState {
                             }
                         } else {
                             let import_label = if import_count == 1 {
-                                "  Import 1 Photo  ".to_owned()
+                                tr("  Import 1 Photo  ").to_owned()
                             } else {
-                                format!("  Import {import_count} Photos  ")
+                                tr_format!("  Import {0} Photos  ", import_count)
                             };
                             let import_btn = egui::Button::new(
                                 RichText::new(import_label).strong().color(Color32::WHITE),
@@ -708,7 +710,7 @@ impl ImportDialogState {
                             if ui.add_enabled(can_import, import_btn).clicked() {
                                 trigger_import = true;
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(tr("Close")).clicked() {
                                 close = true;
                             }
                         }
@@ -739,9 +741,9 @@ impl ImportDialogState {
 
         // 1. Destination (Copy / Move modes)
         if self.options.mode != IngestMode::AddInPlace {
-            section_label(ui, "DESTINATION");
+            section_label(ui, tr("DESTINATION"));
             let dest_display = if self.options.dest_dir.as_os_str().is_empty() {
-                "Not selected".to_owned()
+                tr("Not selected").to_owned()
             } else {
                 self.options.dest_dir.display().to_string()
             };
@@ -770,9 +772,9 @@ impl ImportDialogState {
                         .on_hover_text(&dest_display);
                     });
 
-                if ui.button("Choose Folder...").clicked()
+                if ui.button(tr("Choose Folder...")).clicked()
                     && let Some(folder) = rfd::FileDialog::new()
-                        .set_title("Choose Import Destination Folder")
+                        .set_title(tr("Choose Import Destination Folder"))
                         .pick_folder()
                 {
                     self.options.dest_dir = folder;
@@ -784,7 +786,7 @@ impl ImportDialogState {
 
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Organize")
+                RichText::new(tr("Organize"))
                     .size(11.0)
                     .color(theme::TEXT_MUTED),
             );
@@ -802,9 +804,9 @@ impl ImportDialogState {
                 });
             ui.add_space(10.0);
         } else {
-            section_label(ui, "DESTINATION");
+            section_label(ui, tr("DESTINATION"));
             ui.label(
-                RichText::new("Photos will be indexed in their current location without copying or moving files.")
+                RichText::new(tr("Photos will be indexed in their current location without copying or moving files."))
                     .size(11.0)
                     .color(theme::TEXT_MUTED),
             );
@@ -812,13 +814,13 @@ impl ImportDialogState {
         }
 
         // 2. File Renaming
-        section_label(ui, "FILE RENAMING");
+        section_label(ui, tr("FILE RENAMING"));
         let rename_allowed = self.options.mode != IngestMode::AddInPlace;
         ui.add_enabled_ui(rename_allowed, |ui| {
-            ui.checkbox(&mut self.rename_enabled, "Rename on import");
+            ui.checkbox(&mut self.rename_enabled, tr("Rename on import"));
             if !rename_allowed {
                 ui.label(
-                    RichText::new("Available in Copy or Move mode.")
+                    RichText::new(tr("Available in Copy or Move mode."))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -845,7 +847,7 @@ impl ImportDialogState {
                 ui.add_space(2.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(format!("Example: {preview}"))
+                        RichText::new(tr_format!("Example: {0}", preview))
                             .monospace()
                             .size(10.5)
                             .color(theme::TEXT_PRIMARY),
@@ -854,7 +856,7 @@ impl ImportDialogState {
                 )
                 .on_hover_text(&preview);
                 ui.label(
-                    RichText::new("Tokens: {orig}  {date}  {camera}  {seq:04}")
+                    RichText::new(tr("Tokens: {orig}  {date}  {camera}  {seq:04}"))
                         .size(10.0)
                         .color(theme::TEXT_MUTED),
                 );
@@ -864,11 +866,11 @@ impl ImportDialogState {
         ui.add_space(10.0);
 
         // 3. Apply During Import
-        section_label(ui, "APPLY DURING IMPORT");
+        section_label(ui, tr("APPLY DURING IMPORT"));
 
         // Develop Preset
         ui.label(
-            RichText::new("Develop Preset")
+            RichText::new(tr("Develop Preset"))
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
@@ -876,14 +878,14 @@ impl ImportDialogState {
             .selected_preset_id
             .as_deref()
             .and_then(|id| presets.iter().find(|p| p.id == id))
-            .map_or("None".to_owned(), |p| {
+            .map_or(tr("None").to_owned(), |p| {
                 format!("{} ({})", p.name, p.category)
             });
         egui::ComboBox::from_id_salt("rawr_import_preset_combo")
             .width(field_w)
             .selected_text(selected_preset_label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.selected_preset_id, None, "None");
+                ui.selectable_value(&mut self.selected_preset_id, None, tr("None"));
                 for preset in presets {
                     ui.selectable_value(
                         &mut self.selected_preset_id,
@@ -897,7 +899,7 @@ impl ImportDialogState {
 
         // Add to Album
         ui.label(
-            RichText::new("Add to Album")
+            RichText::new(tr("Add to Album"))
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
@@ -905,12 +907,12 @@ impl ImportDialogState {
             .options
             .target_album_id
             .and_then(|id| albums.iter().find(|a| a.id == id))
-            .map_or("None".to_owned(), |a| a.name.clone());
+            .map_or(tr("None").to_owned(), |a| a.name.clone());
         egui::ComboBox::from_id_salt("rawr_import_album_combo")
             .width(field_w)
             .selected_text(selected_album_label)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.options.target_album_id, None, "None");
+                ui.selectable_value(&mut self.options.target_album_id, None, tr("None"));
                 for album in albums {
                     ui.selectable_value(
                         &mut self.options.target_album_id,
@@ -924,13 +926,13 @@ impl ImportDialogState {
 
         // Keywords
         ui.label(
-            RichText::new("Keywords (comma-separated)")
+            RichText::new(tr("Keywords (comma-separated)"))
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
         ui.add(
             egui::TextEdit::singleline(&mut self.keywords_input)
-                .hint_text("travel, studio, client")
+                .hint_text(tr("travel, studio, client"))
                 .desired_width(field_w),
         );
 
@@ -939,7 +941,7 @@ impl ImportDialogState {
         // Initial Rating (0-5 clickable stars)
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Initial Rating")
+                RichText::new(tr("Initial Rating"))
                     .size(11.0)
                     .color(theme::TEXT_MUTED),
             );
@@ -955,8 +957,9 @@ impl ImportDialogState {
                     lit,
                 );
                 if resp
-                    .on_hover_text(format!(
-                        "Set initial rating to {star} (click active to clear)"
+                    .on_hover_text(tr_format!(
+                        "Set initial rating to {0} (click active to clear)",
+                        star
                     ))
                     .clicked()
                 {
@@ -970,7 +973,7 @@ impl ImportDialogState {
             if self.options.initial_rating > 0
                 && ui
                     .small_button("x")
-                    .on_hover_text("Clear initial rating")
+                    .on_hover_text(tr("Clear initial rating"))
                     .clicked()
             {
                 self.options.initial_rating = 0;
@@ -982,23 +985,23 @@ impl ImportDialogState {
         // Initial Flag (Unflagged | Picked)
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Initial Flag")
+                RichText::new(tr("Initial Flag"))
                     .size(11.0)
                     .color(theme::TEXT_MUTED),
             );
             ui.add_space(8.0);
             let is_unflagged = self.options.initial_flag == PickFlag::Unflagged;
             if ui
-                .add(egui::Button::selectable(is_unflagged, "Unflagged"))
+                .add(egui::Button::selectable(is_unflagged, tr("Unflagged")))
                 .clicked()
             {
                 self.options.initial_flag = PickFlag::Unflagged;
             }
             let is_picked = self.options.initial_flag == PickFlag::Picked;
             let picked_text = if is_picked {
-                RichText::new("Picked").strong().color(COLOR_PICKED)
+                RichText::new(tr("Picked")).strong().color(COLOR_PICKED)
             } else {
-                RichText::new("Picked")
+                RichText::new(tr("Picked"))
             };
             if ui
                 .add(egui::Button::selectable(is_picked, picked_text))
@@ -1012,9 +1015,9 @@ impl ImportDialogState {
 
 fn folder_org_label(org: FolderOrganization) -> &'static str {
     match org {
-        FolderOrganization::Flat => "Flat",
-        FolderOrganization::ByDateYmd => "By Date (YYYY/YYYY-MM-DD)",
-        FolderOrganization::ByDateYm => "By Date (YYYY/YYYY-MM)",
+        FolderOrganization::Flat => tr("Flat"),
+        FolderOrganization::ByDateYmd => tr("By Date (YYYY/YYYY-MM-DD)"),
+        FolderOrganization::ByDateYm => tr("By Date (YYYY/YYYY-MM)"),
     }
 }
 
@@ -1124,7 +1127,7 @@ fn render_candidate_card(
         painter.text(
             badge_rect.center(),
             Align2::CENTER_CENTER,
-            "Duplicate",
+            tr("Duplicate"),
             FontId::proportional(9.5),
             Color32::WHITE,
         );
@@ -1166,10 +1169,7 @@ fn render_candidate_card(
     );
 
     if candidate.is_duplicate && skip_duplicates {
-        response.on_hover_text(format!(
-            "{} - suspected duplicate (will be skipped while \"Skip Suspected Duplicates\" is checked)",
-            candidate.file_name
-        ));
+        response.on_hover_text(tr_format!("{0} - suspected duplicate (will be skipped while \"Skip Suspected Duplicates\" is checked)", candidate.file_name));
     } else {
         response.on_hover_text(format!(
             "{}\n{} - {}",
@@ -1196,7 +1196,7 @@ fn render_ingest_progress(ui: &mut egui::Ui, running: bool, snap: &IngestProgres
 
             if running {
                 ui.label(
-                    RichText::new(format!("Importing: {}", snap.current_file))
+                    RichText::new(tr_format!("Importing: {0}", snap.current_file))
                         .size(11.0)
                         .color(theme::TEXT_PRIMARY),
                 );
@@ -1207,8 +1207,8 @@ fn render_ingest_progress(ui: &mut egui::Ui, running: bool, snap: &IngestProgres
                     COLOR_WARNING
                 };
                 ui.label(
-                    RichText::new(format!(
-                        "Completed: {} imported | {} skipped duplicate(s) | {} error(s)",
+                    RichText::new(tr_format!(
+                        "Completed: {0} imported | {1} skipped duplicate(s) | {2} error(s)",
                         snap.imported_paths.len(),
                         snap.skipped_duplicates,
                         snap.errors.len()

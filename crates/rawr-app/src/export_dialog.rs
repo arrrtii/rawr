@@ -6,6 +6,7 @@
 //! for 16-bit Lanczos3 resizing, output sharpening, `moxcms` ICC conversion, EXIF/XMP
 //! metadata embedding, and atomic writes.
 
+use crate::i18n::tr;
 use crate::theme;
 use egui::{Align, Align2, Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
 use rawr_color::OutputColorSpace;
@@ -160,6 +161,14 @@ pub struct ExportDialogState {
 impl Default for ExportDialogState {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+// Output sharpening targets a physical display. "Screen" is also a layer blend mode.
+fn sharpening_label(mode: OutputSharpening) -> &'static str {
+    match mode {
+        OutputSharpening::Screen => tr("Display"),
+        _ => tr(mode.label()),
     }
 }
 
@@ -401,7 +410,7 @@ impl ExportDialogState {
                                 Ok(initialized) => gpu = Some(initialized),
                                 Err(err) => {
                                     error!("Headless GPU initialization failed for export: {err}");
-                                    return Err(format!("GPU initialization failed: {err}"));
+                                    return Err(tr_format!("GPU initialization failed: {0}", err));
                                 }
                             }
                         }
@@ -531,22 +540,26 @@ impl ExportDialogState {
         let (label, dot_color, progress_frac, hover_text) = if let Some(active) = running {
             let pct = (active.fraction() * 100.0).round() as u32;
             let text = if queued_extra > 0 {
-                format!(
-                    "Export {}/{} ({pct}%) Q+{queued_extra}",
-                    active.completed, active.total
+                tr_format!(
+                    "Export {0}/{1} ({2}%) Q+{3}",
+                    active.completed,
+                    active.total,
+                    pct,
+                    queued_extra
                 )
             } else {
-                format!("Export {}/{} ({pct}%)", active.completed, active.total)
+                tr_format!("Export {0}/{1} ({2}%)", active.completed, active.total, pct)
             };
             let hover = if active.current_file.is_empty() {
-                format!(
-                    "{} - Initializing export worker (click to open Export Queue)",
+                tr_format!(
+                    "{0} - Initializing export worker (click to open Export Queue)",
                     active.label
                 )
             } else {
-                format!(
-                    "{} - Processing {} (click to open Export Queue)",
-                    active.label, active.current_file
+                tr_format!(
+                    "{0} - Processing {1} (click to open Export Queue)",
+                    active.label,
+                    active.current_file
                 )
             };
             (
@@ -566,33 +579,38 @@ impl ExportDialogState {
 
             if total_errors > 0 {
                 (
-                    format!("Export {total_errors} err"),
+                    tr_format!("Export {0} err", total_errors),
                     Color32::from_rgb(234, 179, 8),
                     None,
-                    format!(
-                        "{total_succeeded} exported, {total_errors} error(s) (click to inspect)"
+                    tr_format!(
+                        "{0} exported, {1} error(s) (click to inspect)",
+                        total_succeeded,
+                        total_errors
                     ),
                 )
             } else if total_succeeded > 0 {
                 (
-                    format!("Exported {total_succeeded}"),
+                    tr_format!("Exported {0}", total_succeeded),
                     Color32::from_rgb(34, 197, 94),
                     None,
-                    format!("{total_succeeded} photo(s) exported (click to open Export Queue)"),
+                    tr_format!(
+                        "{0} photo(s) exported (click to open Export Queue)",
+                        total_succeeded
+                    ),
                 )
             } else if any_cancelled {
                 (
-                    "Export cancelled".to_owned(),
+                    tr("Export cancelled").to_owned(),
                     theme::TEXT_MUTED,
                     None,
-                    "Export cancelled (click to open Export Queue)".to_owned(),
+                    tr("Export cancelled (click to open Export Queue)").to_owned(),
                 )
             } else {
                 (
-                    "Export Queue".to_owned(),
+                    tr("Export Queue").to_owned(),
                     theme::TEXT_MUTED,
                     None,
-                    "Open background Export Queue".to_owned(),
+                    tr("Open background Export Queue").to_owned(),
                 )
             }
         };
@@ -692,7 +710,7 @@ impl ExportDialogState {
             .fill(theme::BG_PANEL)
             .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
-        egui::Window::new("Export Queue")
+        egui::Window::new(tr("Export Queue"))
             .open(&mut popover_open)
             .anchor(Align2::RIGHT_TOP, Vec2::new(-12.0, 40.0))
             .collapsible(false)
@@ -705,26 +723,26 @@ impl ExportDialogState {
 
                 ui.horizontal(|ui| {
                     let summary = if running_count > 0 && queued_count > 0 {
-                        format!("{running_count} running, {queued_count} queued")
+                        tr_format!("{0} running, {1} queued", running_count, queued_count)
                     } else if running_count > 0 {
-                        format!("{running_count} running")
+                        tr_format!("{0} running", running_count)
                     } else if queued_count > 0 {
-                        format!("{queued_count} queued")
+                        tr_format!("{0} queued", queued_count)
                     } else if finished_count > 0 {
-                        format!("{finished_count} finished")
+                        tr_format!("{0} finished", finished_count)
                     } else {
-                        "Queue idle".to_owned()
+                        tr("Queue idle").to_owned()
                     };
                     ui.label(RichText::new(summary).size(11.0).color(theme::TEXT_MUTED));
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("New Export...").clicked() {
+                        if ui.small_button(tr("New Export...")).clicked() {
                             open_new_export = true;
                         }
                         if ui
                             .add_enabled(
                                 finished_count > 0,
-                                egui::Button::new("Clear Finished").small(),
+                                egui::Button::new(tr("Clear Finished")).small(),
                             )
                             .clicked()
                         {
@@ -739,9 +757,9 @@ impl ExportDialogState {
 
                 if batches.is_empty() {
                     ui.label(
-                        RichText::new(
+                        RichText::new(tr(
                             "No export batches yet. Click New Export... to queue a batch.",
-                        )
+                        ))
                         .size(11.5)
                         .color(theme::TEXT_MUTED),
                     );
@@ -796,23 +814,23 @@ impl ExportDialogState {
                                             |ui| {
                                                 let (badge_text, badge_color) = match batch.state {
                                                     ExportBatchState::Running => (
-                                                        batch.state.label().to_owned(),
+                                                        tr(batch.state.label()).to_owned(),
                                                         Color32::from_rgb(130, 170, 255),
                                                     ),
                                                     ExportBatchState::Queued => (
-                                                        batch.state.label().to_owned(),
+                                                        tr(batch.state.label()).to_owned(),
                                                         theme::TEXT_MUTED,
                                                     ),
                                                     ExportBatchState::Completed => (
-                                                        batch.state.label().to_owned(),
+                                                        tr(batch.state.label()).to_owned(),
                                                         Color32::from_rgb(34, 197, 94),
                                                     ),
                                                     ExportBatchState::CompletedWithErrors => (
-                                                        format!("{} err", batch.errors.len()),
+                                                        tr_format!("{0} err", batch.errors.len()),
                                                         Color32::from_rgb(234, 179, 8),
                                                     ),
                                                     ExportBatchState::Cancelled => (
-                                                        batch.state.label().to_owned(),
+                                                        tr(batch.state.label()).to_owned(),
                                                         theme::TEXT_MUTED,
                                                     ),
                                                 };
@@ -845,32 +863,37 @@ impl ExportDialogState {
                                     let subtitle = match batch.state {
                                         ExportBatchState::Running => {
                                             if batch.current_file.is_empty() {
-                                                "Initializing GPU...".to_owned()
+                                                tr("Initializing GPU...").to_owned()
                                             } else {
-                                                format!("Processing: {}", batch.current_file)
+                                                tr_format!("Processing: {0}", batch.current_file)
                                             }
                                         }
                                         ExportBatchState::Queued => {
-                                            format!("Waiting in queue ({} photo(s))", batch.total)
+                                            tr_format!(
+                                                "Waiting in queue ({0} photo(s))",
+                                                batch.total
+                                            )
                                         }
                                         ExportBatchState::Completed => {
-                                            format!(
-                                                "Exported {}/{} photo(s)",
-                                                batch.succeeded, batch.total
+                                            tr_format!(
+                                                "Exported {0}/{1} photo(s)",
+                                                batch.succeeded,
+                                                batch.total
                                             )
                                         }
                                         ExportBatchState::CompletedWithErrors => {
-                                            format!(
-                                                "Exported {}/{} ({} error(s))",
+                                            tr_format!(
+                                                "Exported {0}/{1} ({2} error(s))",
                                                 batch.succeeded,
                                                 batch.total,
                                                 batch.errors.len()
                                             )
                                         }
                                         ExportBatchState::Cancelled => {
-                                            format!(
-                                                "Cancelled ({}/{} exported)",
-                                                batch.succeeded, batch.total
+                                            tr_format!(
+                                                "Cancelled ({0}/{1} exported)",
+                                                batch.succeeded,
+                                                batch.total
                                             )
                                         }
                                     };
@@ -899,8 +922,8 @@ impl ExportDialogState {
                                         }
                                         if batch.errors.len() > 3 {
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "... and {} more error(s)",
+                                                RichText::new(tr_format!(
+                                                    "... and {0} more error(s)",
                                                     batch.errors.len() - 3
                                                 ))
                                                 .size(10.0)
@@ -930,15 +953,17 @@ impl ExportDialogState {
                                             |ui| {
                                                 if batch.state.is_active()
                                                     && ui
-                                                        .small_button("Cancel")
-                                                        .on_hover_text("Cancel this export batch")
+                                                        .small_button(tr("Cancel"))
+                                                        .on_hover_text(tr(
+                                                            "Cancel this export batch",
+                                                        ))
                                                         .clicked()
                                                 {
                                                     cancel_ids.push(batch.id);
                                                 }
                                                 if !batch.output_dir.as_os_str().is_empty()
                                                     && ui
-                                                        .small_button("Open Folder")
+                                                        .small_button(tr("Open Folder"))
                                                         .on_hover_text(
                                                             batch.output_dir.display().to_string(),
                                                         )
@@ -1018,7 +1043,7 @@ impl ExportDialogState {
 
         let body_max_h = (ctx.content_rect().height() - 290.0).clamp(220.0, 560.0);
 
-        egui::Window::new("Export Photos")
+        egui::Window::new(tr("Export Photos"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
@@ -1039,12 +1064,12 @@ impl ExportDialogState {
                         ui.set_width(500.0);
                         {
                             // --- Export Preset ---
-                            section_label(ui, "EXPORT PRESET");
+                            section_label(ui, tr("EXPORT PRESET"));
                             let active_preset_name = self
                                 .active_preset_id
                                 .as_deref()
                                 .and_then(|id| self.export_presets.iter().find(|p| p.id == id))
-                                .map_or("Custom / Select Preset...", |p| p.name.as_str())
+                                .map_or(tr("Custom / Select Preset..."), |p| p.name.as_str())
                                 .to_owned();
                             let active_user_preset_id =
                                 self.active_preset_id.as_deref().and_then(|id| {
@@ -1081,8 +1106,8 @@ impl ExportDialogState {
                                     });
 
                                 if ui
-                                    .button("+ Save...")
-                                    .on_hover_text("Save current export settings as a named preset")
+                                    .button(tr("+ Save..."))
+                                    .on_hover_text(tr("Save current export settings as a named preset"))
                                     .clicked()
                                 {
                                     self.show_save_preset_row = !self.show_save_preset_row;
@@ -1096,7 +1121,7 @@ impl ExportDialogState {
                                         active_user_preset_id.is_some(),
                                         egui::Button::new("x"),
                                     )
-                                    .on_hover_text("Delete selected user export preset")
+                                    .on_hover_text(tr("Delete selected user export preset"))
                                     .clicked()
                                     && let Some(id) = active_user_preset_id
                                 {
@@ -1111,9 +1136,7 @@ impl ExportDialogState {
                                                 preset_id = %id,
                                                 "Failed to delete export preset: {err}"
                                             );
-                                            self.last_preset_error = Some(format!(
-                                                "Failed to delete export preset: {err}"
-                                            ));
+                                            self.last_preset_error = Some(tr_format!("Failed to delete export preset: {0}", err));
                                         }
                                     }
                                 }
@@ -1131,7 +1154,7 @@ impl ExportDialogState {
                                 ui.horizontal(|ui| {
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut self.new_preset_name)
-                                            .hint_text("Preset name...")
+                                            .hint_text(tr("Preset name..."))
                                             .desired_width(348.0),
                                     );
                                     let can_save = !self.new_preset_name.trim().is_empty();
@@ -1142,12 +1165,12 @@ impl ExportDialogState {
                                         commit_save = true;
                                     }
                                     if ui
-                                        .add_enabled(can_save, egui::Button::new("Save"))
+                                        .add_enabled(can_save, egui::Button::new(tr("Save")))
                                         .clicked()
                                     {
                                         commit_save = true;
                                     }
-                                    if ui.button("Cancel").clicked() {
+                                    if ui.button(tr("Cancel")).clicked() {
                                         cancel_save = true;
                                     }
                                 });
@@ -1172,9 +1195,7 @@ impl ExportDialogState {
                                             }
                                             Err(err) => {
                                                 error!("Failed to save export preset: {err}");
-                                                self.last_preset_error = Some(format!(
-                                                    "Failed to save export preset: {err}"
-                                                ));
+                                                self.last_preset_error = Some(tr_format!("Failed to save export preset: {0}", err));
                                             }
                                         }
                                     }
@@ -1192,7 +1213,7 @@ impl ExportDialogState {
                                             .size(10.5)
                                             .color(Color32::from_rgb(248, 113, 113)),
                                     );
-                                    if ui.small_button("Dismiss").clicked() {
+                                    if ui.small_button(tr("Dismiss")).clicked() {
                                         self.last_preset_error = None;
                                     }
                                 });
@@ -1200,14 +1221,14 @@ impl ExportDialogState {
                             ui.add_space(8.0);
 
                             // --- Scope ---
-                            section_label(ui, "EXPORT SCOPE");
+                            section_label(ui, tr("EXPORT SCOPE"));
                             ui.horizontal_wrapped(|ui| {
                                 if ui
                                     .add_enabled(
                                         !active_target_name.is_empty(),
                                         egui::Button::selectable(
                                             self.scope == ExportScope::Current,
-                                            "Current photo",
+                                            tr("Current photo"),
                                         ),
                                     )
                                     .on_hover_text(active_target_name)
@@ -1220,10 +1241,10 @@ impl ExportDialogState {
                                         selected_count > 1,
                                         egui::Button::selectable(
                                             self.scope == ExportScope::Selected,
-                                            format!("Selected Photos ({selected_count})"),
+                                            tr_format!("Selected Photos ({0})", selected_count),
                                         ),
                                     )
-                                    .on_hover_text("Export multi-selected photos")
+                                    .on_hover_text(tr("Export multi-selected photos"))
                                     .clicked()
                                 {
                                     self.scope = ExportScope::Selected;
@@ -1233,7 +1254,7 @@ impl ExportDialogState {
                                         filtered_count > 0,
                                         egui::Button::selectable(
                                             self.scope == ExportScope::AllFiltered,
-                                            format!("All Filtered Photos ({filtered_count})"),
+                                            tr_format!("All Filtered Photos ({0})", filtered_count),
                                         ),
                                     )
                                     .clicked()
@@ -1244,22 +1265,22 @@ impl ExportDialogState {
                             ui.add_space(8.0);
 
                             // --- File Format & Quality ---
-                            section_label(ui, "FILE FORMAT & COLOR MANAGEMENT");
+                            section_label(ui, tr("FILE FORMAT & COLOR MANAGEMENT"));
                             egui::Grid::new("rawr_export_format_grid")
                                 .num_columns(2)
                                 .spacing([12.0, 5.0])
                                 .min_col_width(130.0)
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("Format").color(theme::TEXT_MUTED));
+                                    ui.label(RichText::new(tr("Format")).color(theme::TEXT_MUTED));
                                     egui::ComboBox::from_id_salt("rawr_export_format")
                                         .width(290.0)
-                                        .selected_text(self.settings.format.label())
+                                        .selected_text(tr(self.settings.format.label()))
                                         .show_ui(ui, |ui| {
                                             for fmt in ExportFormat::ALL {
                                                 ui.selectable_value(
                                                     &mut self.settings.format,
                                                     fmt,
-                                                    fmt.label(),
+                                                    tr(fmt.label()),
                                                 );
                                             }
                                         });
@@ -1274,11 +1295,11 @@ impl ExportDialogState {
                                             | ExportFormat::AvifHdr10
                                     ) {
                                         let quality_label = match self.settings.format {
-                                            ExportFormat::Avif => "AVIF Quality",
-                                            ExportFormat::AvifHdr10 => "HDR AVIF Quality",
-                                            ExportFormat::WebP => "WebP Quality",
-                                            ExportFormat::JpegHdrGainMap => "HDR JPEG Quality",
-                                            _ => "JPEG Quality",
+                                            ExportFormat::Avif => tr("AVIF Quality"),
+                                            ExportFormat::AvifHdr10 => tr("HDR AVIF Quality"),
+                                            ExportFormat::WebP => tr("WebP Quality"),
+                                            ExportFormat::JpegHdrGainMap => tr("HDR JPEG Quality"),
+                                            _ => tr("JPEG Quality"),
                                         };
                                         ui.label(
                                             RichText::new(quality_label).color(theme::TEXT_MUTED),
@@ -1295,13 +1316,13 @@ impl ExportDialogState {
 
                                     let format_hint = match self.settings.format {
                                         ExportFormat::AvifHdr10 => Some(
-                                            "10-bit PQ Rec.2100 HDR AVIF (BT.2020 / SMPTE ST-2084)",
+                                            tr("10-bit PQ Rec.2100 HDR AVIF (BT.2020 / SMPTE ST-2084)"),
                                         ),
                                         ExportFormat::DngLinear => Some(
-                                            "16-bit uncompressed Linear Rec.2020 DNG 1.4 - standard camera RAW interchange",
+                                            tr("16-bit uncompressed Linear Rec.2020 DNG 1.4 - standard camera RAW interchange"),
                                         ),
                                         ExportFormat::Psd16 => Some(
-                                            "16-bit RGB PSD document with embedded ICC & XMP",
+                                            tr("16-bit RGB PSD document with embedded ICC & XMP"),
                                         ),
                                         _ => None,
                                     };
@@ -1319,16 +1340,16 @@ impl ExportDialogState {
                                         ui.end_row();
                                     }
 
-                                    ui.label(RichText::new("Color Space").color(theme::TEXT_MUTED));
+                                    ui.label(RichText::new(tr("Color Space")).color(theme::TEXT_MUTED));
                                     egui::ComboBox::from_id_salt("rawr_export_color_space")
                                         .width(290.0)
-                                        .selected_text(self.settings.color_space.label())
+                                        .selected_text(tr(self.settings.color_space.label()))
                                         .show_ui(ui, |ui| {
                                             for cs in OutputColorSpace::ALL {
                                                 ui.selectable_value(
                                                     &mut self.settings.color_space,
                                                     cs,
-                                                    cs.label(),
+                                                    tr(cs.label()),
                                                 );
                                             }
                                         });
@@ -1337,17 +1358,17 @@ impl ExportDialogState {
                                     ui.label("");
                                     ui.checkbox(
                                         &mut self.settings.embed_icc,
-                                        "Embed ICC color profile in exported file",
+                                        tr("Embed ICC color profile in exported file"),
                                     );
                                     ui.end_row();
 
                                     ui.label("");
                                     ui.checkbox(
                                         &mut self.include_compose_layers,
-                                        "Include Compose Layers (.rawrcomp)",
+                                        tr("Include Compose Layers (.rawrcomp)"),
                                     )
                                     .on_hover_text(
-                                        "When a .rawrcomp layer project exists next to a photo, composite all layers at full native resolution before export.",
+                                        tr("When a .rawrcomp layer project exists next to a photo, composite all layers at full native resolution before export."),
                                     );
                                     ui.end_row();
                                 });
@@ -1355,13 +1376,13 @@ impl ExportDialogState {
                             ui.add_space(8.0);
 
                             // --- Image Sizing, Sharpening & Metadata ---
-                            section_label(ui, "SIZING, SHARPENING & METADATA");
+                            section_label(ui, tr("SIZING, SHARPENING & METADATA"));
                             egui::Grid::new("rawr_export_sizing_grid")
                                 .num_columns(2)
                                 .spacing([12.0, 5.0])
                                 .min_col_width(130.0)
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("Resize Mode").color(theme::TEXT_MUTED));
+                                    ui.label(RichText::new(tr("Resize Mode")).color(theme::TEXT_MUTED));
                                     ui.vertical(|ui| {
                                         ui.horizontal(|ui| {
                                             let is_orig = matches!(
@@ -1381,18 +1402,18 @@ impl ExportDialogState {
                                                 ResizeMode::ScalePercent(_)
                                             );
 
-                                            if ui.selectable_label(is_orig, "Original").clicked()
+                                            if ui.selectable_label(is_orig, tr("Original")).clicked()
                                                 && !is_orig
                                             {
                                                 self.settings.resize = ResizeMode::Original;
                                             }
-                                            if ui.selectable_label(is_long, "Long Edge").clicked()
+                                            if ui.selectable_label(is_long, tr("Long Edge")).clicked()
                                                 && !is_long
                                             {
                                                 self.settings.resize = ResizeMode::LongEdge(2048);
                                             }
                                             if ui
-                                                .selectable_label(is_bounds, "Max Bounds")
+                                                .selectable_label(is_bounds, tr("Max Bounds"))
                                                 .clicked()
                                                 && !is_bounds
                                             {
@@ -1401,7 +1422,7 @@ impl ExportDialogState {
                                                     height: 2048,
                                                 };
                                             }
-                                            if ui.selectable_label(is_scale, "Scale %").clicked()
+                                            if ui.selectable_label(is_scale, tr("Scale %")).clicked()
                                                 && !is_scale
                                             {
                                                 self.settings.resize = ResizeMode::ScalePercent(50);
@@ -1413,7 +1434,7 @@ impl ExportDialogState {
                                             ResizeMode::LongEdge(edge) => {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Long Edge:")
+                                                        RichText::new(tr("Long Edge:"))
                                                             .size(11.5)
                                                             .color(theme::TEXT_MUTED),
                                                     );
@@ -1454,7 +1475,7 @@ impl ExportDialogState {
                                             ResizeMode::ScalePercent(pct) => {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Scale:")
+                                                        RichText::new(tr("Scale:"))
                                                             .size(11.5)
                                                             .color(theme::TEXT_MUTED),
                                                     );
@@ -1471,34 +1492,34 @@ impl ExportDialogState {
                                     ui.end_row();
 
                                     ui.label(
-                                        RichText::new("Output Sharpening").color(theme::TEXT_MUTED),
+                                        RichText::new(tr("Output Sharpening")).color(theme::TEXT_MUTED),
                                     );
                                     egui::ComboBox::from_id_salt("rawr_export_sharpening")
                                         .width(290.0)
-                                        .selected_text(self.settings.sharpening.label())
+                                        .selected_text(sharpening_label(self.settings.sharpening))
                                         .show_ui(ui, |ui| {
                                             for sh in OutputSharpening::ALL {
                                                 ui.selectable_value(
                                                     &mut self.settings.sharpening,
                                                     sh,
-                                                    sh.label(),
+                                                    sharpening_label(sh),
                                                 );
                                             }
                                         });
                                     ui.end_row();
 
                                     ui.label(
-                                        RichText::new("Metadata Policy").color(theme::TEXT_MUTED),
+                                        RichText::new(tr("Metadata Policy")).color(theme::TEXT_MUTED),
                                     );
                                     egui::ComboBox::from_id_salt("rawr_export_metadata")
                                         .width(290.0)
-                                        .selected_text(self.settings.metadata_policy.label())
+                                        .selected_text(tr(self.settings.metadata_policy.label()))
                                         .show_ui(ui, |ui| {
                                             for policy in MetadataPolicy::ALL {
                                                 ui.selectable_value(
                                                     &mut self.settings.metadata_policy,
                                                     policy,
-                                                    policy.label(),
+                                                    tr(policy.label()),
                                                 );
                                             }
                                         });
@@ -1508,20 +1529,20 @@ impl ExportDialogState {
                             ui.add_space(8.0);
 
                             // --- Watermark ---
-                            section_label(ui, "WATERMARK");
+                            section_label(ui, tr("WATERMARK"));
                             egui::Grid::new("rawr_export_watermark_grid")
                                 .num_columns(2)
                                 .spacing([12.0, 5.0])
                                 .min_col_width(130.0)
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("Mode").color(theme::TEXT_MUTED));
+                                    ui.label(RichText::new(tr("Mode")).color(theme::TEXT_MUTED));
                                     ui.horizontal(|ui| {
                                         for mode in WatermarkMode::ALL {
                                             let selected = self.settings.watermark.mode == mode;
                                             if ui
                                                 .add(egui::Button::selectable(
                                                     selected,
-                                                    mode.label(),
+                                                    tr(mode.label()),
                                                 ))
                                                 .clicked()
                                             {
@@ -1535,7 +1556,7 @@ impl ExportDialogState {
                                         WatermarkMode::None => {}
                                         WatermarkMode::Text => {
                                             ui.label(
-                                                RichText::new("Text").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Text")).color(theme::TEXT_MUTED),
                                             );
                                             ui.add(
                                                 egui::TextEdit::singleline(
@@ -1547,26 +1568,26 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Position").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Position")).color(theme::TEXT_MUTED),
                                             );
                                             egui::ComboBox::from_id_salt("rawr_export_wm_pos_text")
                                                 .width(290.0)
                                                 .selected_text(
-                                                    self.settings.watermark.position.label(),
+                                                    tr(self.settings.watermark.position.label()),
                                                 )
                                                 .show_ui(ui, |ui| {
                                                     for pos in WatermarkPosition::ALL {
                                                         ui.selectable_value(
                                                             &mut self.settings.watermark.position,
                                                             pos,
-                                                            pos.label(),
+                                                            tr(pos.label()),
                                                         );
                                                     }
                                                 });
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Opacity").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Opacity")).color(theme::TEXT_MUTED),
                                             );
                                             let mut opacity_pct = (self.settings.watermark.opacity
                                                 * 100.0)
@@ -1588,7 +1609,7 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Size").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Size")).color(theme::TEXT_MUTED),
                                             );
                                             self.settings.watermark.scale_percent = self
                                                 .settings
@@ -1606,7 +1627,7 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Margin").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Margin")).color(theme::TEXT_MUTED),
                                             );
                                             ui.add(
                                                 egui::Slider::new(
@@ -1619,14 +1640,14 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Appearance")
+                                                RichText::new(tr("Appearance"))
                                                     .color(theme::TEXT_MUTED),
                                             );
                                             ui.horizontal(|ui| {
                                                 if ui
                                                     .add(egui::Button::selectable(
                                                         self.settings.watermark.light_text,
-                                                        "Light Text",
+                                                        tr("Light Text"),
                                                     ))
                                                     .clicked()
                                                 {
@@ -1635,7 +1656,7 @@ impl ExportDialogState {
                                                 if ui
                                                     .add(egui::Button::selectable(
                                                         !self.settings.watermark.light_text,
-                                                        "Dark Text",
+                                                        tr("Dark Text"),
                                                     ))
                                                     .clicked()
                                                 {
@@ -1644,14 +1665,14 @@ impl ExportDialogState {
                                                 ui.add_space(6.0);
                                                 ui.checkbox(
                                                     &mut self.settings.watermark.drop_shadow,
-                                                    "Drop Shadow",
+                                                    tr("Drop Shadow"),
                                                 );
                                             });
                                             ui.end_row();
                                         }
                                         WatermarkMode::Image => {
                                             ui.label(
-                                                RichText::new("Logo File").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Logo File")).color(theme::TEXT_MUTED),
                                             );
                                             ui.horizontal(|ui| {
                                                 let logo_display = self
@@ -1661,7 +1682,7 @@ impl ExportDialogState {
                                                     .as_ref()
                                                     .filter(|p| !p.as_os_str().is_empty())
                                                     .map_or_else(
-                                                        || "No logo selected".to_owned(),
+                                                        || tr("No logo selected").to_owned(),
                                                         |p| p.display().to_string(),
                                                     );
                                                 let has_logo = self
@@ -1695,11 +1716,11 @@ impl ExportDialogState {
                                                         )
                                                         .on_hover_text(&logo_display);
                                                     });
-                                                if ui.button("Choose Logo...").clicked()
+                                                if ui.button(tr("Choose Logo...")).clicked()
                                                     && let Some(file) = rfd::FileDialog::new()
-                                                        .set_title("Choose Watermark Logo Image")
+                                                        .set_title(tr("Choose Watermark Logo Image"))
                                                         .add_filter(
-                                                            "Image",
+                                                            tr("Image"),
                                                             &["png", "webp", "jpg", "jpeg"],
                                                         )
                                                         .pick_file()
@@ -1710,26 +1731,26 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Position").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Position")).color(theme::TEXT_MUTED),
                                             );
                                             egui::ComboBox::from_id_salt("rawr_export_wm_pos_img")
                                                 .width(290.0)
                                                 .selected_text(
-                                                    self.settings.watermark.position.label(),
+                                                    tr(self.settings.watermark.position.label()),
                                                 )
                                                 .show_ui(ui, |ui| {
                                                     for pos in WatermarkPosition::ALL {
                                                         ui.selectable_value(
                                                             &mut self.settings.watermark.position,
                                                             pos,
-                                                            pos.label(),
+                                                            tr(pos.label()),
                                                         );
                                                     }
                                                 });
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Opacity").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Opacity")).color(theme::TEXT_MUTED),
                                             );
                                             let mut opacity_pct = (self.settings.watermark.opacity
                                                 * 100.0)
@@ -1751,7 +1772,7 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Scale").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Scale")).color(theme::TEXT_MUTED),
                                             );
                                             ui.add(
                                                 egui::Slider::new(
@@ -1764,7 +1785,7 @@ impl ExportDialogState {
                                             ui.end_row();
 
                                             ui.label(
-                                                RichText::new("Margin").color(theme::TEXT_MUTED),
+                                                RichText::new(tr("Margin")).color(theme::TEXT_MUTED),
                                             );
                                             ui.add(
                                                 egui::Slider::new(
@@ -1782,14 +1803,14 @@ impl ExportDialogState {
                             ui.add_space(8.0);
 
                             // --- Destination & Filename Template ---
-                            section_label(ui, "DESTINATION & NAMING");
+                            section_label(ui, tr("DESTINATION & NAMING"));
                             egui::Grid::new("rawr_export_dest_grid")
                                 .num_columns(2)
                                 .spacing([12.0, 5.0])
                                 .min_col_width(130.0)
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("Output Folder").color(theme::TEXT_MUTED),
+                                        RichText::new(tr("Output Folder")).color(theme::TEXT_MUTED),
                                     );
                                     ui.horizontal(|ui| {
                                         let dir_display =
@@ -1812,9 +1833,9 @@ impl ExportDialogState {
                                                 )
                                                 .on_hover_text(&dir_display);
                                             });
-                                        if ui.button("Choose Folder...").clicked()
+                                        if ui.button(tr("Choose Folder...")).clicked()
                                             && let Some(folder) = rfd::FileDialog::new()
-                                                .set_title("Choose Export Output Folder")
+                                                .set_title(tr("Choose Export Output Folder"))
                                                 .pick_folder()
                                         {
                                             self.settings.output_dir = folder;
@@ -1823,7 +1844,7 @@ impl ExportDialogState {
                                     ui.end_row();
 
                                     ui.label(
-                                        RichText::new("Filename Template").color(theme::TEXT_MUTED),
+                                        RichText::new(tr("Filename Template")).color(theme::TEXT_MUTED),
                                     );
                                     ui.vertical(|ui| {
                                         ui.add(
@@ -1850,7 +1871,7 @@ impl ExportDialogState {
                                         ui.set_max_width(300.);
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(format!("Preview: {preview_file}"))
+                                                RichText::new(tr_format!("Preview: {0}", preview_file))
                                                     .monospace()
                                                     .size(11.0)
                                                     .color(theme::TEXT_PRIMARY),
@@ -1859,7 +1880,7 @@ impl ExportDialogState {
                                         )
                                         .on_hover_text(preview_file);
                                         ui.label(
-                                            RichText::new("Tokens: {orig}  {seq:04}  {date}")
+                                            RichText::new(tr("Tokens: {orig}  {seq:04}  {date}"))
                                                 .size(10.0)
                                                 .color(theme::TEXT_MUTED),
                                         );
@@ -1886,9 +1907,9 @@ impl ExportDialogState {
 
                                     if running {
                                         let active_label = if snap.current_file.is_empty() {
-                                            "Initializing GPU...".to_owned()
+                                            tr("Initializing GPU...").to_owned()
                                         } else {
-                                            format!("Processing: {}", snap.current_file)
+                                            tr_format!("Processing: {0}", snap.current_file)
                                         };
                                         ui.horizontal(|ui| {
                                             ui.label(
@@ -1899,14 +1920,12 @@ impl ExportDialogState {
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(Align::Center),
                                                 |ui| {
-                                                    if ui.small_button("Export Queue").clicked() {
+                                                    if ui.small_button(tr("Export Queue")).clicked() {
                                                         self.set_queue_popover_open(true);
                                                     }
                                                     if queued_batches > 0 {
                                                         ui.label(
-                                                            RichText::new(format!(
-                                                                "Q+{queued_batches} queued"
-                                                            ))
+                                                            RichText::new(tr_format!("Q+{0} queued", queued_batches))
                                                             .size(10.5)
                                                             .color(theme::TEXT_MUTED),
                                                         );
@@ -1924,11 +1943,7 @@ impl ExportDialogState {
                                         };
                                         ui.horizontal(|ui| {
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "Completed: {ok_count}/{} exported ({} error(s))",
-                                                    snap.total,
-                                                    snap.errors.len()
-                                                ))
+                                                RichText::new(tr_format!("Completed: {0}/{1} exported ({2} error(s))", ok_count, snap.total, snap.errors.len()))
                                                 .strong()
                                                 .size(11.5)
                                                 .color(status_color),
@@ -1937,7 +1952,7 @@ impl ExportDialogState {
                                                 egui::Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     if ui
-                                                        .small_button("Open Output Folder")
+                                                        .small_button(tr("Open Output Folder"))
                                                         .on_hover_text(
                                                             last_finished_output_dir
                                                                 .display()
@@ -1997,7 +2012,7 @@ impl ExportDialogState {
                 ui.horizontal(|ui| {
                     if watermark_logo_missing {
                         ui.label(
-                            RichText::new("Choose a logo image for the watermark.")
+                            RichText::new(tr("Choose a logo image for the watermark."))
                                 .size(11.0)
                                 .color(Color32::from_rgb(234, 179, 8)),
                         );
@@ -2005,22 +2020,22 @@ impl ExportDialogState {
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if running {
                             let queue_btn = egui::Button::new(
-                                RichText::new("  Queue Export  ").strong().color(Color32::WHITE),
+                                RichText::new(tr("  Queue Export  ")).strong().color(Color32::WHITE),
                             )
                             .fill(theme::ACCENT_INDIGO);
                             if ui
                                 .add_enabled(can_export, queue_btn)
                                 .on_hover_text(
-                                    "Append a new batch to the background export queue",
+                                    tr("Append a new batch to the background export queue"),
                                 )
                                 .clicked()
                             {
                                 trigger_export = Some(self.scope);
                             }
                             if ui
-                                .button("Hide to Background")
+                                .button(tr("Hide to Background"))
                                 .on_hover_text(
-                                    "Close this dialog while exports continue running in the background",
+                                    tr("Close this dialog while exports continue running in the background"),
                                 )
                                 .clicked()
                             {
@@ -2029,26 +2044,26 @@ impl ExportDialogState {
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        RichText::new("Cancel Active")
+                                        RichText::new(tr("Cancel Active"))
                                             .strong()
                                             .color(Color32::WHITE),
                                     )
                                     .fill(Color32::from_rgb(185, 28, 28)),
                                 )
-                                .on_hover_text("Cancel the currently running export batch")
+                                .on_hover_text(tr("Cancel the currently running export batch"))
                                 .clicked()
                             {
                                 self.request_cancel();
                             }
                         } else {
                             let export_btn = egui::Button::new(
-                                RichText::new("  Export  ").strong().color(Color32::WHITE),
+                                RichText::new(tr("  Export  ")).strong().color(Color32::WHITE),
                             )
                             .fill(theme::ACCENT_INDIGO);
                             if ui.add_enabled(can_export, export_btn).clicked() {
                                 trigger_export = Some(self.scope);
                             }
-                            if ui.button("Close").clicked() {
+                            if ui.button(tr("Close")).clicked() {
                                 close = true;
                             }
                         }
@@ -2120,14 +2135,14 @@ fn execute_gpu_export_job(
             .map(Arc::new)
             .map_err(|e| e.to_string())
     } else {
-        Err("No source file path or in-memory image provided".to_owned())
+        Err(tr("No source file path or in-memory image provided").to_owned())
     };
 
     let decoded = match decoded {
         Ok(img) => img,
         Err(err) => {
             error!(file = %job.source_name, "Export decode failed: {err}");
-            return Err(format!("{}: decode failed ({err})", job.source_name));
+            return Err(tr_format!("{0}: decode failed ({1})", job.source_name, err));
         }
     };
 
@@ -2183,7 +2198,10 @@ fn execute_gpu_export_job(
         .render_decoded_to_rgba16_srgb(&gpu.device, &gpu.queue, &decoded, &export_recipe)
     else {
         error!(file = %job.source_name, "GPU export readback returned None");
-        return Err(format!("{}: GPU render readback failed", job.source_name));
+        return Err(tr_format!(
+            "{0}: GPU render readback failed",
+            job.source_name
+        ));
     };
 
     // 3b. Full-resolution .rawrcomp Compose layer compositing when enabled and present
@@ -2285,7 +2303,7 @@ fn run_export_queue_worker_with<F>(
             if batch.cancel_flag.load(Ordering::Acquire) {
                 if let Some(status) = q.batches.iter_mut().find(|b| b.id == batch.id) {
                     status.state = ExportBatchState::Cancelled;
-                    status.current_file = "Cancelled".to_owned();
+                    status.current_file = tr("Cancelled").to_owned();
                 }
                 prune_finished_batches_locked(&mut q, MAX_FINISHED_BATCH_HISTORY);
                 drop(q);
@@ -2326,10 +2344,10 @@ fn run_export_queue_worker_with<F>(
                 if let Ok(mut q) = queue.lock()
                     && let Some(status) = q.batches.iter_mut().find(|b| b.id == batch_id)
                 {
-                    status.current_file = "Cancelled".to_owned();
+                    status.current_file = tr("Cancelled").to_owned();
                 }
                 if let Ok(mut p) = progress.lock() {
-                    p.set_current("Cancelled");
+                    p.set_current(tr("Cancelled"));
                 }
                 batch_ctx.request_repaint();
                 break;
@@ -2381,7 +2399,7 @@ fn run_export_queue_worker_with<F>(
             if let Some(status) = q.batches.iter_mut().find(|b| b.id == batch_id) {
                 if was_cancelled || batch_cancel.load(Ordering::Acquire) {
                     status.state = ExportBatchState::Cancelled;
-                    status.current_file = "Cancelled".to_owned();
+                    status.current_file = tr("Cancelled").to_owned();
                 } else if !status.errors.is_empty() {
                     status.state = ExportBatchState::CompletedWithErrors;
                     q.has_unacknowledged_notice = true;
@@ -2418,7 +2436,7 @@ fn cancel_batch_locked(q: &mut ExportQueueShared, batch_id: u64) {
         ExportBatchState::Queued => {
             status.cancel_flag.store(true, Ordering::Release);
             status.state = ExportBatchState::Cancelled;
-            status.current_file = "Cancelled".to_owned();
+            status.current_file = tr("Cancelled").to_owned();
             q.pending.retain(|item| item.id != batch_id);
             prune_finished_batches_locked(q, MAX_FINISHED_BATCH_HISTORY);
         }
@@ -2450,10 +2468,10 @@ fn short_format_name(format: ExportFormat) -> &'static str {
         ExportFormat::Avif => "AVIF",
         ExportFormat::AvifHdr10 => "AVIF HDR10",
         ExportFormat::Png => "PNG",
-        ExportFormat::Tiff16 => "TIFF 16-bit",
+        ExportFormat::Tiff16 => tr("TIFF 16-bit"),
         ExportFormat::Tiff16Hdr => "TIFF HDR",
-        ExportFormat::Tiff8 => "TIFF 8-bit",
-        ExportFormat::Psd16 => "PSD 16-bit",
+        ExportFormat::Tiff8 => tr("TIFF 8-bit"),
+        ExportFormat::Psd16 => tr("PSD 16-bit"),
         ExportFormat::DngLinear => "Linear DNG",
         ExportFormat::WebP => "WebP",
     }
@@ -2481,7 +2499,7 @@ fn build_batch_label(
             short_format_name(settings.format)
         )
     } else {
-        format!("{} photos - {format_label}", jobs.len())
+        tr_format!("{0} photos - {1}", jobs.len(), format_label)
     }
 }
 
@@ -2610,6 +2628,19 @@ fn make_user_preset_id(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharpening_target_is_a_display_and_not_a_blend_mode() {
+        for (locale, target, blend) in [
+            ("zh-Hans", "屏幕", "滤色"),
+            ("zh-Hant", "螢幕", "濾色"),
+            ("de", "Bildschirm", "Negativ multiplizieren"),
+        ] {
+            crate::i18n::select(Some(locale));
+            assert_eq!(sharpening_label(OutputSharpening::Screen), target);
+            assert_eq!(tr("Screen"), blend);
+        }
+    }
 
     #[test]
     fn apply_preset_preserves_output_dir_and_user_preset_save_delete_roundtrip() {

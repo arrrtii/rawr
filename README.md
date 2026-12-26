@@ -1,100 +1,117 @@
-<img src="assets/icon.png" width="96" height="96" alt="RAWr logo">
+<h1 align="center">
+  <img src="assets/icon.png" width="88" height="88" alt=""><br>
+  RAWr
+</h1>
 
-# RAWr
+<p align="center">
+  <strong>A free, open-source RAW photo editor for Windows, macOS, and Linux.</strong><br>
+  Open a folder, develop your photos, and retouch in layers. No subscription or cloud upload required.
+</p>
 
-A fast, free, open-source photo editor and RAW developer for **Windows**, **macOS**, and **Linux**.
+<p align="center">
+  <a href="#download"><strong>Download RAWr</strong></a> ·
+  <a href="#quick-tour">Quick tour</a> ·
+  <a href="#formats-and-shortcuts">Formats and shortcuts</a> ·
+  <a href="CONTRIBUTING.md#building-from-source">Build from source</a>
+</p>
 
-Open your photo folders right away — no forced catalog imports, no subscriptions, and no cloud uploads. RAWr gives you complete RAW color grading, layers and retouching, local AI tools, HDR editing, print and book layouts, and color-managed export in one lightweight desktop app.
+![RAWr Develop showing autumn aspens below Mount Moran, with edit history, a color histogram, tone controls, and a filmstrip](assets/screenshots/develop.jpg)
 
----
+## Download
 
-## Highlights
+| Platform | Latest release | Installation |
+| --- | --- | --- |
+| Windows (x86-64) | [Windows ZIP](https://github.com/arrrtii/rawr/releases/latest/download/rawr-windows-x86_64.zip) | Extract the entire archive and run `rawr.exe`. |
+| macOS (Apple Silicon) | [Mac DMG](https://github.com/arrrtii/rawr/releases/latest/download/rawr-macos-arm64.dmg) · [Mac ZIP](https://github.com/arrrtii/rawr/releases/latest/download/rawr-macos-arm64.zip) | Open the disk image or extract the ZIP, then drag **RAWr** to **Applications**. |
+| Linux (x86-64) | [Linux tar.gz](https://github.com/arrrtii/rawr/releases/latest/download/rawr-linux-x86_64.tar.gz) | Extract the archive and run `./rawr` inside the extracted folder. |
 
-### Instant Folder-First Organization
-- **Browse Immediately**: Open any folder or individual photo right away without waiting for a slow catalog import.
-- **Cull & Organize Quickly**: Star ratings (`0`–`5`), Pick/Reject flags, color labels, Quick Collection (`B`), manual Albums, Smart Collections, photo stacks (including Auto-Stack by capture time), hierarchical keywords, metadata presets, Filter Lock, Painter tool, batch rename, Smart Previews, and an SD-Card Import Wizard (`Ctrl/Cmd+Shift+I`).
-- **Compare & Review**: Side-by-side **Compare** view and multi-photo **Survey** view for fast selects.
+[All releases](https://github.com/arrrtii/rawr/releases) · [SHA-256 checksums](https://github.com/arrrtii/rawr/releases/latest/download/SHA256SUMS.txt) · [Changelog](CHANGELOG.md)
 
-### Non-Destructive RAW Editing (Develop)
-- **Complete Tone & Color Controls**: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, White Balance (with eyedropper), Presence (Texture, Clarity, Dehaze, Vibrance, Saturation), interactive 5-zone Histogram dragging, and click-to-type numeric entry on every slider.
-- **Precision Color Tools**: Point & Parametric Tone Curves, 8-band HSL color mixer, Point Color targeted hue/saturation/luminance shifts, 3-Way Color Grading (Shadows, Midtones, Highlights), Camera Calibration, 12 built-in Camera Profiles, custom `.dcp` camera profiles, and `.cube` 3D LUTs.
-- **Optics & Geometry**: Automatic lens distortion, chromatic aberration, and vignetting corrections (with built-in lens database and `.lcp` support), Crop & Straighten, Auto & Guided Upright perspective correction, Lens Blur with depth bokeh, Snapshots, Virtual Copies, and Before/After views.
-- **Computational Merges**: Deghosted **HDR Merge**, **Panorama Stitch**, and **Focus Stacking** with automatic alignment and focus-breathing compensation.
+If you see display glitches, launch RAWr with `--safe-mode`.
 
-### Layers & Retouching Studio (Compose)
-- **Full Non-Destructive Layer Editing**: Layer Groups, 16 blend modes, Opacity & Fill, Clipping Masks, Layer Masks, Layer Styles (Stroke, Drop Shadow, Inner Shadow, Outer/Inner Glow, Color & Gradient Overlay), Blend-If tonal transparency, 15 Adjustment Layers (including Curves, Gradient Map, and 3D LUT), Smart Filters, Frequency Separation, Canvas Crop, and Rulers & Guides.
-- **19 Retouching & Selection Tools**: Move/Transform, Marquee, Lasso, Polygonal Lasso, Magic Wand & Color Range with Quick Mask and Refine Edge, Liquify Warp (Push, Bloat, Pucker, Twirl, Reconstruct, Freeze/Thaw), Paint Brush, Eraser, Gradient, Paint Bucket, Clone Stamp, Healing Brush, Dodge/Burn/Sponge/Blur/Sharpen/Smudge, Patch/Move, Pen Paths, Typography, Vector Shapes, and Eyedropper.
-- **AI Sky Replacement & Object Removal**: Replace skies with 5 built-in skies or your own photos with automatic foreground relighting, remove unwanted objects seamlessly with Content-Aware Fill, and attach AI selections directly to any layer.
-- **Multi-Layer PSD Support**: Save and reopen multi-layer `.psd` files with layer names, blend modes, opacity, clipping masks, layer masks, ICC color profiles, and metadata intact.
+## Quick tour
 
-### 100% Private, Offline AI Tools
-Every AI feature runs locally on your own computer — your photos never leave your drive.
-- **AI RAW Denoise & 2x Super Resolution**: Clean high-ISO RAW noise while preserving fine detail and highlights, or double photo resolution non-destructively.
-- **Smart Masking & Portrait Retouching**: One-click masks for **Subject**, **Sky**, **Background**, **Depth**, **Objects** (click `+`/`-` or brush to refine), **Landscape** (Architecture, Mountains, Vegetation, Water), and **People** (Entire Person, Face Skin, Body Skin, Eyebrows, Eyes, Eye Sclera, Iris & Pupil, Lips, Teeth, Hair, Facial Hair, Clothes, Under-Eyes) with per-person selection, live Feather/Expand refinement, and Invert.
-- **One-Click Portrait Suites**: Adaptive Portrait presets (`Enhance`, `Polished`, `Glamour`, `Sculpted`, `Gritty`) with live Amount scaling, natural Skin Smoothing, Auto Blemish removal, Reflection Removal, Background People Removal, and automatic local face grouping in the **People** module.
+RAWr follows your system language and falls back to English. To change it, click the language code in **Quick Start** or beside **RAWr** in the top bar. Choose from **50 locales**, including Russian, Ukrainian, Japanese, Korean, and both Simplified and Traditional Chinese. RAWr remembers your choice and switches immediately. Choose **System default** to follow your device again.
 
-### HDR, Color Management & Print
-- **True HDR Workflow**: Edit with a `+0..+4 EV` HDR histogram and headroom overlay, preview on Mac XDR displays, and export **UltraHDR JPEG**, **10-bit HDR AVIF**, or **16-bit HDR TIFF**.
-- **Accurate Color**: Automatic monitor ICC profile detection, **Soft Proofing (`S`)** with paper & ink simulation, live **Out-of-Gamut Warning (`Shift+S`)**, and ICC-embedded exports (`sRGB`, `Display P3`, `Adobe RGB`, `Rec.2020`, `ProPhoto RGB`).
+On your first launch, **Quick Start** lets you open a photo or folder, import from a card, or try a sample RAW. Press `Esc` to skip it. Reopen it from **More → Quick Start** on Windows and Linux or **Help → Quick Start** on macOS.
 
-### Studio Modules
-- **Map**: Interactive world map with location search, pin clustering, manual GPS tagging, and GPX tracklog sync.
-- **Print & Book**: Print layouts (PDF, TIFF, or system print dialog) with Crop to Fill, Identity Plates, and custom paper sizes, plus a multi-page Photo Book PDF builder.
-- **Slideshow, Video & Tethering**: Full-screen Slideshows with Ken Burns motion and MP4 export; Video playback with 3D LUT color grading; USB Camera Tethering with Live View and remote ISO / Shutter / Aperture control.
-- **Publish & Web Gallery**: Track changed photos in Publish Folders and export standalone HTML Web Galleries.
+Choose **AI Models** to review optional downloads and their estimated sizes. The recommended selection covers RAW denoise, subject masks, and sky masks. Change the selection and click **Download selected** to start. You can close Quick Start and keep editing while the files download. Installed models are skipped on retry.
 
-### Supported Formats
-- **Camera RAW**: Canon (`CR3`, `CR2`, `CRW`), Sony (`ARW`), Nikon (`NEF`, `NRW`), Fujifilm (`RAF`), Olympus (`ORF`), Panasonic (`RW2`), Pentax (`PEF`), Leica (`RWL`, `DNG`), Hasselblad (`3FR`, `FFF`), Phase One (`IIQ`), Samsung (`SRW`), Sigma (`X3F`), Adobe (`DNG`), plus `JPEG`, `PNG`, `TIFF`, and `WebP`.
-- **Exports**: `JPEG`, `UltraHDR JPEG`, `PNG`, `TIFF` (8-bit / 16-bit / HDR), `AVIF` (10-bit), `WebP`, `Linear DNG`, and `PSD` (16-bit & multi-layer), processed in a background Export Queue so you can keep editing.
-- **Sidecars & Presets**: Non-destructive sidecar files (including two-way `.xmp` compatibility) and import support for `.xmp`, `.lrtemplate`, and `.zip` preset packs.
+### Pick your favorites in Library
 
----
+Choose **File → Open Folder** to browse a shoot without importing it into a catalog. Press `P` to flag a pick or `1`–`5` to rate a photo. When several frames look alike, use **Compare** (`C`) for two shots or **Survey** (`N`) for a group.
 
-## Download & Install
+![Library with 12 Grand Teton thumbnails, star ratings, pick flags, two photo stacks, and the metadata inspector](assets/screenshots/library.jpg)
 
-Download the latest release for your operating system from the [Releases page](https://github.com/arrrtii/rawr/releases):
+### Compare edits in Develop
 
-- **Windows**: Download `rawr-windows-x86_64.zip`, extract the folder, and run `rawr.exe`.
-- **macOS (Apple Silicon)**: Download `rawr-macos-arm64.dmg`, open it, and drag **RAWr** to **Applications** (or download `rawr-macos-arm64.zip`).
-- **Linux**: Download `rawr-linux-x86_64.tar.gz`, extract it, and run `./rawr`.
+Select a photo and press `D`. To try the black-and-white edit below, press `V` and adjust **Contrast** and **Highlights**. Press `Y` and drag the divider across the peaks to compare the edit with the original.
 
-> **Optional tools**: For Video grading / Slideshow MP4 export, install `ffmpeg`. For USB Camera Tethering, install `gphoto2`.
+![Develop split view comparing pink sunrise light on the Teton Range with a black-and-white edit](assets/screenshots/before-after.jpg)
 
-> **Graphics compatibility**: If you ever experience display issues on an older graphics driver, launch RAWr with `--safe-mode`.
+Save a snapshot to revisit this version, or press `Ctrl+E` (`Cmd+E` on macOS) to export a copy.
 
----
+### Build a title card in Compose
 
-## Keyboard Shortcuts
+In **Compose**, choose **+ Add → Text** once for the title and again for the subtitle. Press `T` and click on the photo to position the selected text layer. Choose **Export PSD** to keep the layers or **Export Flat** for a JPEG, PNG, or TIFF.
 
-Press **`?`** inside RAWr at any time to view all shortcuts (`Ctrl` maps to `Cmd` on macOS).
+![Compose showing a Grand Teton National Park title over reflected peaks, with two text layers above Color Balance, Vibrance, and Curves](assets/screenshots/compose.jpg)
+
+**Your originals stay intact.** RAWr saves Develop edits beside each photo in `.rawr.json` and writes compatible settings to `.xmp`. Compose saves layers in `.rawrcomp`. Keep these sidecar files with your photos when moving or backing up a shoot.
+
+## More tools
+
+| Task | What you can do |
+| --- | --- |
+| Organize a shoot | Import from a memory card, stack bursts by capture time, and build Smart Collections from ratings and keywords. Group faces in **People** or sync a GPX track in **Map**. |
+| Refine light and color | Shape contrast with tone curves, isolate a hue with Point Color, or grade shadows, midtones, and highlights separately. Save alternate edits as virtual copies. |
+| Correct lens and perspective issues | Apply lens profiles to correct distortion and vignetting. Use Guided Upright to straighten converging lines. |
+| Use local AI | Select a subject or sky, retouch a portrait, denoise a RAW file, or double the resolution. Processing runs on your computer. You can download optional models on demand. |
+| Combine photos | Merge bracketed exposures for HDR, stitch a panorama, or use focus stacking to keep a close-up sharp from front to back. |
+| Retouch in layers | Use healing and clone brushes, frequency separation, blend modes, adjustment layers, and content-aware fill. |
+| Prepare for delivery | Soft proof with ICC profiles, check for out-of-gamut colors, and queue exports while you keep editing. Create prints, PDF photo books, slideshows, and web galleries. |
+
+Install `ffmpeg` and `ffprobe` to play and grade video or export slideshows as MP4. USB camera tethering uses `gphoto2`.
+
+## Formats and shortcuts
+
+| File type | Supported formats |
+| --- | --- |
+| Camera RAW | DNG, Canon CR2/CR3/CRW, Nikon NEF/NRW, Sony ARW, Fujifilm RAF, Olympus ORF, Panasonic RW2, Pentax PEF, Leica RWL, Hasselblad 3FR/FFF, Phase One IIQ, Samsung SRW, Sigma X3F. [All recognized RAW extensions](crates/rawr-decode/src/lib.rs#L33-L37) |
+| Standard photos | JPEG, PNG, TIFF, WebP |
+| Export | JPEG, Ultra HDR JPEG, PNG, WebP, 8-bit and 16-bit TIFF, HDR TIFF, AVIF, 10-bit HDR AVIF, linear DNG, 16-bit PSD, layered PSD |
+| Presets and profiles | `.xmp`, `.lrtemplate`, `.zip` preset packs, `.dcp` camera profiles, `.lcp` lens profiles, `.cube` LUTs |
+
+<details>
+<summary><strong>Keyboard shortcuts</strong></summary>
+
+Press `?` in RAWr for the full list. Use `Cmd` in place of `Ctrl` on macOS.
 
 | Shortcut | Action |
-| :--- | :--- |
-| `G` / `D` / `C` / `N` | Library Grid / Develop / Compare / Survey |
-| `1`–`5` (`0`) | Star Rating (`0` clears rating) |
-| `P` / `X` / `U` | Pick / Reject / Clear Flag |
-| `B` | Add or Remove from Quick Collection |
-| `R` / `Q` / `M` / `W` | Crop & Straighten / Heal & Clone / Gradient Mask / White Balance Eyedropper |
-| `S` / `Shift+S` | Soft Proofing / Out-of-Gamut Warning |
-| `I` / `J` / `O` | Photo Info Overlay / Clipping Warning / Mask Overlay |
-| `\` | Before / After View |
-| `F5`–`F8` | Toggle Top Bar / Filmstrip / Left Panel / Right Panel |
-| `Tab` / `Shift+Tab` | Toggle Side Panels / Solo Canvas |
-| `L` | Cycle Lights Out (Normal / Dim / Blackout) |
-| `Ctrl/Cmd+E` | Export Photos |
+| --- | --- |
+| `Ctrl+O` / `Ctrl+Shift+O` | Open a photo / folder |
+| `G` / `D` / `C` / `N` | Library grid / Develop / Compare / Survey |
+| `1`–`5` / `0` | Rate a photo / clear its rating |
+| `P` / `X` / `U` | Pick / reject / clear flag |
+| `B` | Add to or remove from Quick Collection |
+| `R` / `Q` / `W` | Crop and straighten / heal and clone / white balance eyedropper |
+| `K` / `M` / `Shift+M` | Brush / linear gradient / radial gradient mask |
+| `V` / `Y` / `\` | Toggle black and white / split comparison / full before and after |
+| `S` / `Shift+S` | Toggle soft proofing / gamut warning |
+| `I` / `J` / `O` | Toggle photo info / clipping warnings / mask overlay |
+| `F5`–`F8` | Toggle the top bar, filmstrip, left panel, or right panel |
+| `Tab` / `Shift+Tab` | Toggle side panels / all panels |
+| `L` | Cycle through Lights Out modes |
+| `Ctrl+E` | Export from Library or Develop |
 
----
+</details>
 
-## Contributing & Building from Source
+## Contributing
 
-Developers looking to build RAWr from source, explore the architecture, or contribute code and bug reports can find full instructions in [CONTRIBUTING.md](CONTRIBUTING.md).
+See the [contributing guide](CONTRIBUTING.md) for build instructions, the Rust workspace layout, and tests. The [translation guide](crates/rawr-app/locales/README.md) explains how to improve a translation or add a language. [Report a bug](https://github.com/arrrtii/rawr/issues) or [report a security issue privately](SECURITY.md).
 
----
+## License and credits
 
-## License & Attribution
+Copyright © 2026 Artur (@arrrtii). RAWr is licensed under the [GNU GPL v3.0 or later](LICENSE). Keep the [copyright and attribution notice](NOTICE) when redistributing RAWr and distribute derivative works under the same license.
 
-Copyright © 2026 **Artur (@arrrtii)**.
-
-RAWr is free software licensed under the **GNU General Public License v3.0 or later** (`GPL-3.0-or-later`). If you copy, fork, or redistribute RAWr, you must retain the copyright credit and attribution notice (see [LICENSE](LICENSE) and [NOTICE](NOTICE)) and release derivative works under the same license.
-
-Camera and lens calibration data is provided by the community-maintained **Lensfun** database (© Lensfun contributors, licensed under **CC-BY-SA-3.0**).
+Camera and lens calibration data © Lensfun contributors (CC BY-SA 3.0). The photographs in the screenshots come from the [National Park Service’s Grand Teton collection](https://www.nps.gov/grte/learn/photosmultimedia/photogallery.htm).

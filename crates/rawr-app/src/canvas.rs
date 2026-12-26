@@ -1,6 +1,7 @@
 //! Develop viewport and tools. Pointer positions are logical points, pan and zoom
 //! use physical pixels, and all persisted coordinates are normalized image UVs.
 use crate::develop_panel::{ActiveCanvasTool as Tool, MAX_SPOTS, TatTarget};
+use crate::i18n::tr;
 use crate::theme;
 use crate::widgets::SliderResult;
 use egui::{
@@ -914,7 +915,7 @@ impl Canvas {
                     &painter,
                     rect.left_top() + vec2(12., if self.hud { 80. } else { 12. }),
                     Align2::LEFT_TOP,
-                    "Before",
+                    tr("Before"),
                 );
             }
             if self.compare == CompareMode::Split {
@@ -922,7 +923,7 @@ impl Canvas {
                     &painter,
                     rect.right_top() + vec2(-12., if self.hud { 80. } else { 12. }),
                     Align2::RIGHT_TOP,
-                    "After",
+                    tr("After"),
                 );
             }
             if pointer
@@ -1023,90 +1024,87 @@ impl Canvas {
     ) {
         let (tool, hint, done_label): (String, String, &'static str) = match self.tool {
             Tool::Crop => (
-                "Crop".to_owned(),
+                tr("Crop").to_owned(),
                 if rect.width() > 420. {
-                    format!(
-                        "- {} - Shift+O guide - Enter apply",
-                        self.crop_guide.label()
-                    )
+                    format!("- {} - Shift+O", tr(self.crop_guide.label()))
                 } else {
-                    format!("- {}", self.crop_guide.label())
+                    format!("- {}", tr(self.crop_guide.label()))
                 },
-                "Done  Esc",
+                tr("Done  Esc"),
             ),
             Tool::WbEyedropper => (
-                "WB Eyedropper".to_owned(),
-                "- Click neutral gray - Esc done".to_owned(),
-                "Done",
+                tr("WB Eyedropper").to_owned(),
+                tr("- Click neutral gray - Esc done").to_owned(),
+                tr("Done"),
             ),
             Tool::TargetedAdjustment(target) => (
-                format!("Targeted {}", target.label()),
-                "- Drag up/down on photo - Esc done".to_owned(),
-                "Done",
+                tr_format!("Targeted {0}", tr(target.label())),
+                tr("- Drag up/down on photo - Esc done").to_owned(),
+                tr("Done"),
             ),
             Tool::PointColorPicker => (
-                "Point Color".to_owned(),
-                "- Click exact color to sample - Esc done".to_owned(),
-                "Done",
+                tr("Point Color").to_owned(),
+                tr("- Click exact color to sample - Esc done").to_owned(),
+                tr("Done"),
             ),
             Tool::LensBlurFocusPicker => (
-                "Lens Blur Focus".to_owned(),
-                "- Click subject to set focal plane - Esc done".to_owned(),
-                "Done",
+                tr("Lens Blur Focus").to_owned(),
+                tr("- Click subject to set focal plane - Esc done").to_owned(),
+                tr("Done"),
             ),
             Tool::GuidedUpright => (
-                format!(
-                    "Guided Upright ({}/{})",
+                tr_format!(
+                    "Guided Upright ({0}/{1})",
                     recipe.geometry.upright_guides.len(),
                     MAX_UPRIGHT_GUIDES
                 ),
-                "- Draw 2-4 lines".to_owned(),
-                "Done",
+                tr("- Draw 2-4 lines").to_owned(),
+                tr("Done"),
             ),
             Tool::RedEye { .. } => (
-                "Red-Eye".to_owned(),
-                "- Click pupil to darken - Esc done".to_owned(),
-                "Done",
+                tr("Red-Eye").to_owned(),
+                tr("- Click pupil to darken - Esc done").to_owned(),
+                tr("Done"),
             ),
             Tool::AiObjectBox => (
-                "AI Object Box".to_owned(),
-                "- Drag box or click +/- pts - Esc done".to_owned(),
-                "Done",
+                tr("AI Object Box").to_owned(),
+                tr("- Drag box or click +/- pts - Esc done").to_owned(),
+                tr("Done"),
             ),
             Tool::AiObjectBrush => (
-                "AI Object Brush".to_owned(),
-                "- Paint object, Alt/R-click = Exclude".to_owned(),
-                "Done",
+                tr("AI Object Brush").to_owned(),
+                tr("- Paint object, Alt/R-click = Exclude").to_owned(),
+                tr("Done"),
             ),
             Tool::AiObjectPoints => (
-                "AI Object Points".to_owned(),
-                "- Click + Add, Alt/R-click - Exclude".to_owned(),
-                "Done",
+                tr("AI Object Points").to_owned(),
+                tr("- Click + Add, Alt/R-click - Exclude").to_owned(),
+                tr("Done"),
             ),
             Tool::AiObjectRemoveBrush { .. } => (
-                "AI Remove".to_owned(),
-                "- Paint object to remove".to_owned(),
-                "Done",
+                tr("AI Remove").to_owned(),
+                tr("- Paint object to remove").to_owned(),
+                tr("Done"),
             ),
             Tool::MaskLinear(_) => (
-                "Linear".to_owned(),
-                "Drag from full effect to zero".to_owned(),
-                "Done  Esc",
+                tr("Linear").to_owned(),
+                tr("Drag from full effect to zero").to_owned(),
+                tr("Done  Esc"),
             ),
             Tool::MaskRadial(_) => (
-                "Radial".to_owned(),
-                "Drag out from the center".to_owned(),
-                "Done  Esc",
+                tr("Radial").to_owned(),
+                tr("Drag out from the center").to_owned(),
+                tr("Done  Esc"),
             ),
             Tool::MaskBrush { .. } => (
-                "Brush".to_owned(),
-                "Drag to paint the mask".to_owned(),
-                "Done  Esc",
+                tr("Brush").to_owned(),
+                tr("Drag to paint the mask").to_owned(),
+                tr("Done  Esc"),
             ),
             Tool::SpotHeal { is_heal, .. } => (
-                if is_heal { "Heal" } else { "Clone" }.to_owned(),
-                "Click to add - Drag to refine".to_owned(),
-                "Done  Esc",
+                if is_heal { tr("Heal") } else { tr("Clone") }.to_owned(),
+                tr("Click to add - Drag to refine").to_owned(),
+                tr("Done  Esc"),
             ),
             Tool::PanZoom => return,
         };
@@ -1142,8 +1140,8 @@ impl Canvas {
                     }
                     if self.tool == Tool::Crop
                         && ui
-                            .add(egui::Button::new("Guide").small().corner_radius(10))
-                            .on_hover_text("Cycle crop overlay guide (Shift+O)")
+                            .add(egui::Button::new(tr("Guide")).small().corner_radius(10))
+                            .on_hover_text(tr("Cycle crop overlay guide (Shift+O)"))
                             .clicked()
                     {
                         self.crop_guide = self.crop_guide.next();
@@ -1152,7 +1150,7 @@ impl Canvas {
                         if ui
                             .add_enabled(
                                 !recipe.geometry.upright_guides.is_empty(),
-                                egui::Button::new("Clear").small().corner_radius(10),
+                                egui::Button::new(tr("Clear")).small().corner_radius(10),
                             )
                             .clicked()
                         {
@@ -1164,13 +1162,13 @@ impl Canvas {
                             .add_enabled(
                                 recipe.geometry.upright_guides.len() >= 2,
                                 egui::Button::new(
-                                    egui::RichText::new("Solve").color(Color32::WHITE),
+                                    egui::RichText::new(tr("Solve")).color(Color32::WHITE),
                                 )
                                 .small()
                                 .fill(theme::ACCENT_INDIGO)
                                 .corner_radius(10),
                             )
-                            .on_hover_text("Solve perspective transform from drawn guide lines")
+                            .on_hover_text(tr("Solve perspective transform from drawn guide lines"))
                             .clicked()
                         {
                             self.pending_action = Some(CanvasAction::SolveGuidedUpright);
@@ -1181,7 +1179,7 @@ impl Canvas {
                         if ui
                             .add_enabled(
                                 has_strokes,
-                                egui::Button::new("Clear").small().corner_radius(10),
+                                egui::Button::new(tr("Clear")).small().corner_radius(10),
                             )
                             .clicked()
                         {
@@ -1191,13 +1189,13 @@ impl Canvas {
                             .add_enabled(
                                 has_strokes,
                                 egui::Button::new(
-                                    egui::RichText::new("Remove Object").color(Color32::WHITE),
+                                    egui::RichText::new(tr("Remove Object")).color(Color32::WHITE),
                                 )
                                 .small()
                                 .fill(theme::ACCENT_INDIGO)
                                 .corner_radius(10),
                             )
-                            .on_hover_text("Run AI content-aware removal over painted strokes")
+                            .on_hover_text(tr("Run AI content-aware removal over painted strokes"))
                             .clicked()
                         {
                             let strokes = std::mem::take(&mut self.remove_strokes);
@@ -1857,7 +1855,9 @@ fn paint_photo_info(painter: &Painter, rect: Rect, meta: &PhotoMetadata) {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let exposure = match (shutter, meta.aperture) {
-        (Some(shutter), Some(aperture)) => format!("{shutter} at f / {aperture:.1}"),
+        (Some(shutter), Some(aperture)) => {
+            tr_format!("{0} at f / {1}", shutter, format_args!("{:.1}", aperture))
+        }
         (Some(shutter), None) => shutter.to_owned(),
         (None, Some(aperture)) => format!("f / {aperture:.1}"),
         (None, None) => meta.display_name.clone(),

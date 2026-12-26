@@ -65,6 +65,7 @@ pub enum MacMenuCommand {
 
     // Help
     ToggleShortcuts = 501,
+    ShowQuickStart = 502,
 }
 
 impl MacMenuCommand {
@@ -120,6 +121,7 @@ impl MacMenuCommand {
             413 => Some(Self::DisplayIccStandard),
 
             501 => Some(Self::ToggleShortcuts),
+            502 => Some(Self::ShowQuickStart),
             _ => None,
         }
     }
@@ -305,7 +307,7 @@ mod imp {
 
     #[allow(unsafe_code)]
     fn new_menu(title: &str) -> Option<Retained<AnyObject>> {
-        let ns_title = NSString::from_str(title);
+        let ns_title = NSString::from_str(crate::i18n::tr(title));
         // SAFETY: Allocates and initializes an AppKit `NSMenu` on the main thread.
         unsafe {
             let alloc: Allocated<AnyObject> = msg_send![class!(NSMenu), alloc];
@@ -319,7 +321,7 @@ mod imp {
         action: Option<Sel>,
         key_equiv: &str,
     ) -> Option<Retained<AnyObject>> {
-        let ns_title = NSString::from_str(title);
+        let ns_title = NSString::from_str(crate::i18n::tr(title));
         let ns_key = NSString::from_str(key_equiv);
         // SAFETY: Allocates and initializes an AppKit `NSMenuItem` on the main thread.
         unsafe {
@@ -884,6 +886,14 @@ mod imp {
             add_command_item(
                 h_menu,
                 &target,
+                "Quick Start",
+                MacMenuCommand::ShowQuickStart,
+                "",
+                None,
+            );
+            add_command_item(
+                h_menu,
+                &target,
                 "Keyboard Shortcuts",
                 MacMenuCommand::ToggleShortcuts,
                 "/",
@@ -1149,6 +1159,7 @@ mod tests {
             MacMenuCommand::DisplayIccStandard,
             // Help
             MacMenuCommand::ToggleShortcuts,
+            MacMenuCommand::ShowQuickStart,
         ];
 
         let mut seen = HashSet::new();
@@ -1159,7 +1170,7 @@ mod tests {
         }
 
         for unknown in [
-            -1, 0, 10, 20, 100, 112, 200, 205, 300, 316, 400, 414, 500, 502,
+            -1, 0, 10, 20, 100, 112, 200, 205, 300, 316, 400, 414, 500, 503,
         ] {
             assert_eq!(MacMenuCommand::from_tag(unknown), None);
         }

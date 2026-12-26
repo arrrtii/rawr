@@ -14,6 +14,7 @@ use crate::develop_panel::{
 use crate::export_dialog::{
     ExportDialogState, ExportJobTarget, ExportScope, composite_rawrcomp_onto_rgba16_srgb,
 };
+use crate::i18n::{engine_label as display_engine, tr};
 use crate::import_dialog::{ImportCompletion, ImportDialogState};
 use crate::library_view::{
     self, LibraryAction, LibrarySidebarState, LibraryViewState, MetadataPanelState, PainterMode,
@@ -24,6 +25,7 @@ use crate::modules_view::{
     self, BookViewState, FaceClusterPreview, MapViewState, ModulesAction, PeopleViewState,
     PrintTemplate, PrintViewState, SlideshowState, TetherSessionState, VideoPlayerState,
 };
+use crate::quick_start::{self, Action as QuickStartAction};
 use crate::shortcuts_overlay::ShortcutsOverlayState;
 use crate::theme;
 use crate::web_gallery_dialog::{self, WebGalleryDialogState};
@@ -326,28 +328,31 @@ enum ModelDownloadMsg {
     Done(Result<PathBuf, AiError>),
 }
 
-#[derive(Clone, Copy)]
-enum ModelDownloadTarget {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ModelDownloadTarget {
     Catalog(AiModelKind, ModelTier),
     Denoise(DenoiseModelId),
+    Face(FaceModelId),
 }
 
 impl ModelDownloadTarget {
-    fn display_name(&self) -> String {
+    pub(crate) fn display_name(&self) -> String {
         match *self {
             Self::Catalog(kind, tier) => ModelManager::spec_for_tier(kind, tier).name,
             Self::Denoise(id) => ModelManager::denoise_spec(id)
                 .map(|s| s.name)
-                .unwrap_or_else(|| id.label().to_owned()),
+                .unwrap_or_else(|| tr(id.label()).to_owned()),
+            Self::Face(id) => ModelManager::face_spec(id).name,
         }
     }
 
-    fn approx_size_mb(&self) -> u32 {
+    pub(crate) fn approx_size_mb(&self) -> u32 {
         match *self {
             Self::Catalog(kind, tier) => ModelManager::spec_for_tier(kind, tier).approx_size_mb,
             Self::Denoise(id) => ModelManager::denoise_spec(id)
                 .map(|s| s.approx_size_mb)
                 .unwrap_or(20),
+            Self::Face(id) => ModelManager::face_spec(id).approx_size_mb,
         }
     }
 
@@ -357,6 +362,7 @@ impl ModelDownloadTarget {
             Self::Denoise(id) => ModelManager::denoise_spec(id)
                 .map(|s| s.filename)
                 .unwrap_or_default(),
+            Self::Face(id) => ModelManager::face_spec(id).filename,
         }
     }
 
@@ -364,6 +370,7 @@ impl ModelDownloadTarget {
         match *self {
             Self::Catalog(kind, tier) => mgr.installed_size_bytes_for_tier(kind, tier),
             Self::Denoise(id) => mgr.installed_denoise_size_bytes(id),
+            Self::Face(id) => mgr.installed_face_size_bytes(id),
         }
     }
 }
@@ -398,7 +405,7 @@ enum FaceDownloadMsg {
 
 struct PendingFaceDownload {
     id: FaceModelId,
-    _cancel_flag: Arc<AtomicBool>,
+    cancel_flag: Arc<AtomicBool>,
     rx: mpsc::Receiver<FaceDownloadMsg>,
 }
 
@@ -469,7 +476,7 @@ enum DisplayIccState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpeedEditParam {
+pub(crate) enum SpeedEditParam {
     Exposure,
     Temperature,
     Contrast,
@@ -478,7 +485,7 @@ enum SpeedEditParam {
 }
 
 impl SpeedEditParam {
-    const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Exposure,
         Self::Temperature,
         Self::Contrast,
@@ -486,7 +493,17 @@ impl SpeedEditParam {
         Self::Shadows,
     ];
 
-    fn key(self) -> Key {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Exposure => tr("Exposure"),
+            Self::Temperature => tr("Temp"),
+            Self::Contrast => tr("Contrast"),
+            Self::Highlights => tr("Highlights"),
+            Self::Shadows => tr("Shadows"),
+        }
+    }
+
+    pub(crate) fn key(self) -> Key {
         match self {
             Self::Exposure => Key::E,
             Self::Temperature => Key::W,
@@ -526,11 +543,26 @@ impl SpeedEditParam {
 
     fn toast_text(self, recipe: &EditRecipe) -> String {
         match self {
-            Self::Exposure => format!("Speed Edit: Exposure {:+.2} EV", recipe.exposure),
-            Self::Temperature => format!("Speed Edit: Temperature {:+.0}", recipe.temperature),
-            Self::Contrast => format!("Speed Edit: Contrast {:+.0}", recipe.contrast),
-            Self::Highlights => format!("Speed Edit: Highlights {:+.0}", recipe.highlights),
-            Self::Shadows => format!("Speed Edit: Shadows {:+.0}", recipe.shadows),
+            Self::Exposure => tr_format!(
+                "Speed Edit: Exposure {0} EV",
+                format_args!("{:+.2}", recipe.exposure)
+            ),
+            Self::Temperature => tr_format!(
+                "Speed Edit: Temperature {0}",
+                format_args!("{:+.0}", recipe.temperature)
+            ),
+            Self::Contrast => tr_format!(
+                "Speed Edit: Contrast {0}",
+                format_args!("{:+.0}", recipe.contrast)
+            ),
+            Self::Highlights => tr_format!(
+                "Speed Edit: Highlights {0}",
+                format_args!("{:+.0}", recipe.highlights)
+            ),
+            Self::Shadows => tr_format!(
+                "Speed Edit: Shadows {0}",
+                format_args!("{:+.0}", recipe.shadows)
+            ),
         }
     }
 }
@@ -629,8 +661,9 @@ pub struct RawrApp {
     pending_export_prep: Option<PendingExportPrep>,
     pending_tether_shutter: Option<mpsc::Receiver<Result<(), String>>>,
     pending_download: Option<PendingModelDownload>,
-    pending_download_queue: VecDeque<(AiModelKind, ModelTier)>,
+    pending_download_queue: VecDeque<ModelDownloadTarget>,
     pending_face_download: Option<PendingFaceDownload>,
+    model_download_error: Option<String>,
     sidecar: SidecarDocument,
     recipe: EditRecipe,
     active_preset_base: Option<(EditRecipe, Preset)>,
@@ -649,6 +682,7 @@ pub struct RawrApp {
     show_right_panel: bool,
     lights_out: u8,
     auto_advance: bool,
+    quick_start: quick_start::QuickStartState,
     shortcuts_overlay: ShortcutsOverlayState,
     last_viewport_rect: Option<Rect>,
     import_dialog: ImportDialogState,
@@ -727,6 +761,8 @@ impl RawrApp {
         paths.ensure_exist()?;
         let catalog = CatalogService::new(&paths.cache_dir)?;
         let prefs = AppPreferences::load(&paths.config_dir);
+        crate::i18n::select(prefs.language.as_deref());
+        crate::i18n::install_fonts(&cc.egui_ctx, crate::i18n::current().code);
         let mut db = LensDatabase::load_with_user_dirs(Some(&paths.profiles_dir));
         let data_lensfun_dir = paths.lensfun_dir();
         if data_lensfun_dir.is_dir() {
@@ -778,10 +814,7 @@ impl RawrApp {
         crate::macos_menu::install_menu_bar(cc.egui_ctx.clone());
         let initial =
             initial.or_else(|| crate::macos_open::take_pending_paths().into_iter().next());
-        app.apply_preferences(prefs, Some(&cc.egui_ctx), initial.is_none());
-        if let Some(path) = initial {
-            app.open(path, &cc.egui_ctx);
-        }
+        app.start_session(prefs, &cc.egui_ctx, initial);
         Ok(app)
     }
 
@@ -887,11 +920,12 @@ impl RawrApp {
             pending_download: None,
             pending_download_queue: VecDeque::new(),
             pending_face_download: None,
+            model_download_error: None,
             sidecar: SidecarDocument::default(),
             recipe: EditRecipe::default(),
             active_preset_base: None,
             history: HistoryStack::new(EditRecipe::default(), MAX_HISTORY_ENTRIES),
-            history_labels: vec!["Initial Open".to_owned()],
+            history_labels: vec![tr("Initial Open").to_owned()],
             clipboard: None,
             clipboard_mask: CopySyncMask::default(),
             develop_state,
@@ -905,6 +939,7 @@ impl RawrApp {
             show_right_panel: true,
             lights_out: 0,
             auto_advance: false,
+            quick_start: quick_start::QuickStartState::default(),
             shortcuts_overlay: ShortcutsOverlayState::default(),
             last_viewport_rect: None,
             import_dialog: ImportDialogState::new(),
@@ -989,14 +1024,15 @@ impl RawrApp {
         if let Some(mut win) = self.edr_window.take() {
             win.close();
             self.develop_state.edr_window_open = false;
-            self.status_banner = Some("Closed 10-bit XDR/HDR preview window.".to_owned());
+            self.status_banner = Some(tr("Closed 10-bit XDR/HDR preview window.").to_owned());
             return;
         }
         self.edr_info = macos_edr::query_display_edr_info();
         self.sync_edr_state();
         let Some(rs) = &self.render_state else {
             self.error = Some(
-                "GPU render state is unavailable for the 10-bit XDR/HDR preview window.".to_owned(),
+                tr("GPU render state is unavailable for the 10-bit XDR/HDR preview window.")
+                    .to_owned(),
             );
             return;
         };
@@ -1004,7 +1040,7 @@ impl RawrApp {
             &rs.instance,
             &rs.adapter,
             &rs.device,
-            "RAWr - 10-bit XDR / HDR Preview",
+            tr("RAWr - 10-bit XDR / HDR Preview"),
             1280,
             820,
         ) {
@@ -1012,7 +1048,7 @@ impl RawrApp {
                 self.edr_window = Some(win);
                 self.develop_state.edr_window_open = true;
                 self.error = None;
-                self.status_banner = Some("Opened 10-bit XDR/HDR preview window".to_owned());
+                self.status_banner = Some(tr("Opened 10-bit XDR/HDR preview window").to_owned());
             }
             Err(err) => {
                 self.develop_state.edr_window_open = false;
@@ -1105,7 +1141,7 @@ impl RawrApp {
             .iter()
             .find(|s| s.id == id)
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| "Publish Service".to_owned())
+            .unwrap_or_else(|| tr("Publish Service").to_owned())
     }
 
     fn resolve_target_paths(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -1129,25 +1165,25 @@ impl RawrApp {
 
     fn start_publish_service(&mut self, service_id: i64, ctx: &Context) {
         if self.pending_publish.is_some() {
-            self.status_banner = Some("A Publish Service job is already running.".to_owned());
+            self.status_banner = Some(tr("A Publish Service job is already running.").to_owned());
             return;
         }
         let service = match self.catalog.get_publish_service(service_id) {
             Ok(Some(svc)) => svc,
             Ok(None) => {
-                self.error = Some("Publish Service no longer exists.".to_owned());
+                self.error = Some(tr("Publish Service no longer exists.").to_owned());
                 self.refresh_publish_services();
                 return;
             }
             Err(e) => {
-                self.error = Some(format!("Could not load Publish Service: {e}"));
+                self.error = Some(tr_format!("Could not load Publish Service: {0}", e));
                 return;
             }
         };
         let statuses = match self.catalog.publish_service_statuses(service_id) {
             Ok(s) => s,
             Err(e) => {
-                self.error = Some(format!("Could not read Publish Service items: {e}"));
+                self.error = Some(tr_format!("Could not read Publish Service items: {0}", e));
                 return;
             }
         };
@@ -1168,8 +1204,8 @@ impl RawrApp {
                 .collect();
         }
         if to_publish.is_empty() {
-            self.status_banner = Some(format!(
-                "Publish Service \"{}\" has no photos to publish.",
+            self.status_banner = Some(tr_format!(
+                "Publish Service \"{0}\" has no photos to publish.",
                 service.name
             ));
             return;
@@ -1182,8 +1218,9 @@ impl RawrApp {
         let total = to_publish.len();
         self.library_view_state.publish_running = Some((0, total));
         self.error = None;
-        self.status_banner = Some(format!(
-            "Publishing {total} photo(s) to \"{}\"...",
+        self.status_banner = Some(tr_format!(
+            "Publishing {0} photo(s) to \"{1}\"...",
+            total,
             service.name
         ));
 
@@ -1199,9 +1236,10 @@ impl RawrApp {
             let mut errors = Vec::new();
             let mut published_count = 0usize;
             if let Err(e) = std::fs::create_dir_all(&settings.output_dir) {
-                errors.push(format!(
-                    "Could not create publish directory {}: {e}",
-                    settings.output_dir.display()
+                errors.push(tr_format!(
+                    "Could not create publish directory {0}: {1}",
+                    settings.output_dir.display(),
+                    e
                 ));
                 let _ = tx.send(PublishJobMsg::Finished {
                     service_name,
@@ -1259,7 +1297,7 @@ impl RawrApp {
                         }
                     }
                 } else {
-                    errors.push(format!("{stem}: failed to render developed pixels"));
+                    errors.push(tr_format!("{0}: failed to render developed pixels", stem));
                 }
 
                 let _ = tx.send(PublishJobMsg::Progress {
@@ -1390,13 +1428,13 @@ impl RawrApp {
             .filter(|p| !p.as_os_str().is_empty())
         else {
             self.web_gallery_dialog.last_error =
-                Some("Please choose an output folder first.".to_owned());
+                Some(tr("Please choose an output folder first.").to_owned());
             return;
         };
         let targets = self.web_gallery_target_entries();
         if targets.is_empty() {
             self.web_gallery_dialog.last_error =
-                Some("No photos available to export in the current Library scope.".to_owned());
+                Some(tr("No photos available to export in the current Library scope.").to_owned());
             return;
         }
 
@@ -1404,7 +1442,8 @@ impl RawrApp {
         let total = targets.len();
         self.web_gallery_dialog.exporting = true;
         self.web_gallery_dialog.last_error = None;
-        self.web_gallery_dialog.progress_text = Some(format!("Rendering 0 of {total} photos..."));
+        self.web_gallery_dialog.progress_text =
+            Some(tr_format!("Rendering 0 of {0} photos...", total));
 
         let (tx, rx) = mpsc::channel();
         self.web_gallery_export_rx = Some(rx);
@@ -1417,8 +1456,8 @@ impl RawrApp {
             let mut gpu_slot: Option<HeadlessGpu> = None;
             let mut photos = Vec::with_capacity(total);
             for (idx, entry) in targets.into_iter().enumerate() {
-                let _ = tx.send(WebGalleryJobMsg::Progress(format!(
-                    "Rendering photo {} of {}: {}",
+                let _ = tx.send(WebGalleryJobMsg::Progress(tr_format!(
+                    "Rendering photo {0} of {1}: {2}",
                     idx + 1,
                     total,
                     entry.file_name
@@ -1447,15 +1486,16 @@ impl RawrApp {
             }
 
             if photos.is_empty() {
-                let _ = tx.send(WebGalleryJobMsg::Done(Err(
-                    "Could not render any photos for the web gallery.".to_owned(),
-                )));
+                let _ = tx.send(WebGalleryJobMsg::Done(Err(tr(
+                    "Could not render any photos for the web gallery.",
+                )
+                .to_owned())));
                 ctx_bg.request_repaint();
                 return;
             }
 
-            let _ = tx.send(WebGalleryJobMsg::Progress(format!(
-                "Writing HTML Web Gallery ({} photos)...",
+            let _ = tx.send(WebGalleryJobMsg::Progress(tr_format!(
+                "Writing HTML Web Gallery ({0} photos)...",
                 photos.len()
             )));
             ctx_bg.request_repaint();
@@ -1492,12 +1532,7 @@ impl RawrApp {
         self.metadata_panel_state.batch_denoise_status = status;
     }
 
-    fn apply_preferences(
-        &mut self,
-        prefs: AppPreferences,
-        ctx: Option<&Context>,
-        auto_open_folder: bool,
-    ) {
+    fn start_session(&mut self, prefs: AppPreferences, ctx: &Context, initial: Option<PathBuf>) {
         self.include_subfolders = prefs.include_subfolders;
         self.thumb_size = prefs.thumb_size.clamp(140.0, 320.0);
         self.show_metadata_panel = prefs.show_metadata_panel;
@@ -1523,14 +1558,18 @@ impl RawrApp {
         if let Some(preset_id) = prefs.default_export_preset_id.as_deref() {
             self.export.apply_preset_by_id(preset_id);
         }
-        let last_folder = prefs.last_folder.clone();
         self.prefs = prefs;
-        if auto_open_folder
-            && let Some(ctx) = ctx
-            && let Some(dir) = last_folder
-            && dir.is_dir()
+        if let Some(path) =
+            initial.or_else(|| self.prefs.last_folder.clone().filter(|p| p.is_dir()))
         {
-            self.open(dir, ctx);
+            self.open(path, ctx);
+        } else if self
+            .config_dir
+            .as_deref()
+            .is_some_and(AppPreferences::is_first_launch)
+        {
+            self.mode = WorkspaceMode::Library;
+            self.quick_start.show_guide();
         }
     }
 
@@ -1624,22 +1663,25 @@ impl RawrApp {
         let path = self.print_templates_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create data directory: {e}"))?;
+                .map_err(|e| tr_format!("Failed to create data directory: {0}", e))?;
         }
         let json = serde_json::to_string_pretty(&self.print_state.saved_templates)
-            .map_err(|e| format!("Failed to serialize print templates: {e}"))?;
+            .map_err(|e| tr_format!("Failed to serialize print templates: {0}", e))?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, json)
-            .map_err(|e| format!("Failed to write temp print templates: {e}"))?;
+            .map_err(|e| tr_format!("Failed to write temp print templates: {0}", e))?;
         if let Err(rename_err) = std::fs::rename(&tmp, &path) {
             if path.exists() {
                 std::fs::remove_file(&path)
-                    .map_err(|e| format!("Failed to replace print templates: {e}"))?;
+                    .map_err(|e| tr_format!("Failed to replace print templates: {0}", e))?;
                 std::fs::rename(&tmp, &path)
-                    .map_err(|e| format!("Failed to finalize print templates: {e}"))?;
+                    .map_err(|e| tr_format!("Failed to finalize print templates: {0}", e))?;
             } else {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(format!("Failed to save print templates: {rename_err}"));
+                return Err(tr_format!(
+                    "Failed to save print templates: {0}",
+                    rename_err
+                ));
             }
         }
         Ok(())
@@ -1729,6 +1771,7 @@ impl RawrApp {
     }
 
     fn open(&mut self, path: PathBuf, ctx: &Context) {
+        self.quick_start.open = false;
         self.last_ctx = Some(ctx.clone());
         let folder = path.is_dir();
         let dir = if folder {
@@ -1769,7 +1812,7 @@ impl RawrApp {
             ctx,
         );
         if self.include_subfolders {
-            self.status_banner = Some("Scanning subfolders...".to_owned());
+            self.status_banner = Some(tr("Scanning subfolders...").to_owned());
             self.spawn_fs_rescan(
                 dir,
                 true,
@@ -1785,12 +1828,15 @@ impl RawrApp {
     fn pick(&mut self, folder: bool, ctx: &Context) {
         let dlg = rfd::FileDialog::new();
         let picked = if folder {
-            dlg.set_title("Open photo folder").pick_folder()
+            dlg.set_title(tr("Open photo folder")).pick_folder()
         } else {
-            dlg.set_title("Open RAW or photo")
-                .add_filter("Photos", &[RAW_EXTENSIONS, STANDARD_EXTENSIONS].concat())
-                .add_filter("Camera RAW", RAW_EXTENSIONS)
-                .add_filter("Standard images", STANDARD_EXTENSIONS)
+            dlg.set_title(tr("Open RAW or photo"))
+                .add_filter(
+                    tr("Photos"),
+                    &[RAW_EXTENSIONS, STANDARD_EXTENSIONS].concat(),
+                )
+                .add_filter(tr("Camera RAW"), RAW_EXTENSIONS)
+                .add_filter(tr("Standard images"), STANDARD_EXTENSIONS)
                 .pick_file()
         };
         if let Some(p) = picked {
@@ -1951,7 +1997,7 @@ impl RawrApp {
         self.develop_state.suite_amount = 1.0;
         self.pending_auto_update_ai_masks = false;
         self.recipe = self.sidecar.active_recipe().clone();
-        self.reset_history(self.recipe.clone(), "Initial Open");
+        self.reset_history(self.recipe.clone(), tr("Initial Open"));
         self.reset_tool();
         self.gpu_dirty = true;
         self.bump_compose_base_revision();
@@ -1982,8 +2028,8 @@ impl RawrApp {
             if leaving_compose {
                 self.autosave_compose_if_dirty();
                 self.compose.release_gpu_resources();
-                self.compose.status_note = Some("Released Compose GPU memory".to_owned());
-                self.status_banner = Some("Released Compose GPU memory".to_owned());
+                self.compose.status_note = Some(tr("Released Compose GPU memory").to_owned());
+                self.status_banner = Some(tr("Released Compose GPU memory").to_owned());
             }
         }
         if !matches!(mode, WorkspaceMode::Develop | WorkspaceMode::Compose) {
@@ -2046,7 +2092,7 @@ impl RawrApp {
         } else {
             let decode_target = match self.catalog.resolve_editable_path(&path) {
                 Some((resolved, true)) => {
-                    self.status_banner = Some("Editing offline Smart Preview".into());
+                    self.status_banner = Some(tr("Editing offline Smart Preview").into());
                     resolved
                 }
                 Some((resolved, false)) => resolved,
@@ -2178,8 +2224,9 @@ impl RawrApp {
                             Ok(count) => {
                                 if matches!(done.kind, FsRescanKind::Subfolders { .. }) {
                                     self.error = None;
-                                    self.status_banner = Some(format!(
-                                        "Scanned {count} photo(s) including subfolders."
+                                    self.status_banner = Some(tr_format!(
+                                        "Scanned {0} photo(s) including subfolders.",
+                                        count
                                     ));
                                 }
                             }
@@ -2211,13 +2258,15 @@ impl RawrApp {
                             self.subfolders = done.subfolders;
                             self.refresh();
                             self.error = None;
-                            self.status_banner = Some(format!(
-                                "Synced folder: {} added, {} removed ({} total).",
-                                report.added, report.removed, report.total
+                            self.status_banner = Some(tr_format!(
+                                "Synced folder: {0} added, {1} removed ({2} total).",
+                                report.added,
+                                report.removed,
+                                report.total
                             ));
                         }
                         Err(e) => {
-                            self.error = Some(format!("Folder sync failed: {e}"));
+                            self.error = Some(tr_format!("Folder sync failed: {0}", e));
                         }
                     },
                 }
@@ -2260,7 +2309,7 @@ impl RawrApp {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = None;
                     if sid == self.photo_session_id {
-                        self.error = Some("Decoder stopped unexpectedly".into());
+                        self.error = Some(tr("Decoder stopped unexpectedly").into());
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -2288,14 +2337,18 @@ impl RawrApp {
                             self.persist();
                             self.apply_resolved_ai_layer_with_preloaded(preloaded);
                             self.error = None;
-                            self.status_banner = Some(format!("{} layer enabled.", kind.label()));
+                            self.status_banner =
+                                Some(tr_format!("{0} layer enabled.", tr(kind.label())));
                         }
                         Err(e) => {
                             self.set_ai_layer_enabled_flag(kind, false);
                             self.persist();
                             self.request_resolve_active_ai_layer(ctx);
-                            self.error =
-                                Some(format!("Cached {} layer unavailable: {e}", kind.label()));
+                            self.error = Some(tr_format!(
+                                "Cached {0} layer unavailable: {1}",
+                                tr(kind.label()),
+                                e
+                            ));
                         }
                     },
                     None => match outcome.result {
@@ -2340,7 +2393,10 @@ impl RawrApp {
                     self.sidecar = reloaded;
                     if recipe_changed {
                         self.recipe = self.sidecar.active_recipe().clone();
-                        self.push_history_with_label(self.recipe.clone(), "Bulk Update".to_owned());
+                        self.push_history_with_label(
+                            self.recipe.clone(),
+                            tr("Bulk Update").to_owned(),
+                        );
                         self.gpu_dirty = true;
                         self.bump_compose_base_revision();
                     }
@@ -2379,7 +2435,7 @@ impl RawrApp {
                         finished_ai = Some((
                             sid,
                             target_path,
-                            Err("AI worker stopped unexpectedly".into()),
+                            Err(tr("AI worker stopped unexpectedly").into()),
                         ));
                         break;
                     }
@@ -2393,7 +2449,7 @@ impl RawrApp {
                 match outcome {
                     Ok(None) => {
                         self.error = None;
-                        self.status_banner = Some("AI Denoise cancelled.".to_owned());
+                        self.status_banner = Some(tr("AI Denoise cancelled.").to_owned());
                     }
                     Ok(Some(AiJobResult::Mask {
                         generated,
@@ -2455,7 +2511,10 @@ impl RawrApp {
                         self.bump_compose_base_revision();
                         self.render_image(true);
                         self.error = None;
-                        self.status_banner = Some(format!("AI Denoise complete ({backend})"));
+                        self.status_banner = Some(tr_format!(
+                            "AI Denoise complete ({0})",
+                            display_engine(&backend)
+                        ));
                     }
                     Ok(Some(AiJobResult::LensBlurDepth(generated))) => {
                         self.apply_lens_blur_depth(generated);
@@ -2475,8 +2534,10 @@ impl RawrApp {
                         self.bump_compose_base_revision();
                         self.render_image(true);
                         self.error = None;
-                        self.status_banner =
-                            Some(format!("AI Object Removal complete ({backend})"));
+                        self.status_banner = Some(tr_format!(
+                            "AI Object Removal complete ({0})",
+                            display_engine(&backend)
+                        ));
                     }
                     Ok(Some(AiJobResult::ReflectionsRemoved {
                         image: cleaned,
@@ -2492,12 +2553,13 @@ impl RawrApp {
                         self.bump_compose_base_revision();
                         self.render_image(true);
                         self.error = None;
-                        self.status_banner = Some("Removed window/glass reflections.".to_owned());
+                        self.status_banner =
+                            Some(tr("Removed window/glass reflections.").to_owned());
                     }
                     Ok(Some(AiJobResult::BgPeopleRemoved(None))) => {
                         self.error = None;
                         self.status_banner =
-                            Some("No background people detected to remove".to_owned());
+                            Some(tr("No background people detected to remove").to_owned());
                     }
                     Ok(Some(AiJobResult::BgPeopleRemoved(Some((cleaned, count, cache_file))))) => {
                         self.pending_ai_cache_load = None;
@@ -2510,7 +2572,8 @@ impl RawrApp {
                         self.bump_compose_base_revision();
                         self.render_image(true);
                         self.error = None;
-                        self.status_banner = Some(format!("Removed {count} background person(s)"));
+                        self.status_banner =
+                            Some(tr_format!("Removed {0} background person(s)", count));
                     }
                     Ok(Some(AiJobResult::SuperRes {
                         image: upscaled,
@@ -2528,8 +2591,11 @@ impl RawrApp {
                         self.bump_compose_base_revision();
                         self.render_image(true);
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "Super Resolution 2x complete ({w}x{h}, {engine_label})"
+                        self.status_banner = Some(tr_format!(
+                            "Super Resolution 2x complete ({0}x{1}, {2})",
+                            w,
+                            h,
+                            display_engine(&engine_label)
                         ));
                     }
                     Err(e) => {
@@ -2581,7 +2647,7 @@ impl RawrApp {
                         finished_download = Some((
                             dl.target,
                             Err(AiError::Http(
-                                "Model download worker stopped unexpectedly".into(),
+                                tr("Model download worker stopped unexpectedly").into(),
                             )),
                         ));
                         break;
@@ -2593,43 +2659,7 @@ impl RawrApp {
         if let Some((target, result)) = finished_download {
             self.pending_download = None;
             self.develop_state.active_download = None;
-            let name = target.display_name();
-            match result {
-                Ok(path) => {
-                    self.develop_state.invalidate_model_status_cache();
-                    self.error = None;
-                    let size_mb = target
-                        .installed_size_bytes(&self.develop_state.model_manager)
-                        .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
-                        .unwrap_or_else(|| format!("~{} MB", target.approx_size_mb()));
-                    let default_name = target.default_filename();
-                    let file_name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&default_name);
-                    self.status_banner =
-                        Some(format!("Installed {name} ({size_mb}) - {file_name}"));
-                    while let Some((next_kind, next_tier)) = self.pending_download_queue.pop_front()
-                    {
-                        if !self
-                            .develop_state
-                            .model_manager
-                            .is_installed_for_tier(next_kind, next_tier)
-                        {
-                            self.start_model_download(next_kind, next_tier, ctx);
-                            break;
-                        }
-                    }
-                }
-                Err(AiError::Cancelled) => {
-                    self.pending_download_queue.clear();
-                    self.status_banner = Some(format!("Cancelled download of {name}."));
-                }
-                Err(e) => {
-                    self.pending_download_queue.clear();
-                    self.error = Some(format!("Failed to download {name}: {e}"));
-                }
-            }
+            self.finish_model_download(target, result, ctx);
         }
         let mut merge_done: Option<(u64, DecodeResult)> = None;
         if let Some(job) = &self.pending_merge {
@@ -2638,7 +2668,7 @@ impl RawrApp {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     merge_done = Some((
                         job.session_id,
-                        Err("Merge worker stopped unexpectedly".into()),
+                        Err(tr("Merge worker stopped unexpectedly").into()),
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -2662,7 +2692,8 @@ impl RawrApp {
                             "Failed to index Focus Stack output {}: {e}",
                             out_path.display()
                         );
-                        self.error = Some(format!("Focus Stack saved, but indexing failed: {e}"));
+                        self.error =
+                            Some(tr_format!("Focus Stack saved, but indexing failed: {0}", e));
                     } else {
                         self.error = None;
                     }
@@ -2675,7 +2706,7 @@ impl RawrApp {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| out_path.display().to_string());
-                    self.status_banner = Some(format!("Focus Stack saved & opened: {name}"));
+                    self.status_banner = Some(tr_format!("Focus Stack saved & opened: {0}", name));
                 }
                 Ok(Err(e)) => {
                     self.focus_stack_rx = None;
@@ -2683,7 +2714,7 @@ impl RawrApp {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.focus_stack_rx = None;
-                    self.error = Some("Focus Stack worker stopped unexpectedly".into());
+                    self.error = Some(tr("Focus Stack worker stopped unexpectedly").into());
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -2700,7 +2731,7 @@ impl RawrApp {
                     compose_ai_done = Some((
                         *sid,
                         target_path.clone(),
-                        Err("Compose AI mask worker stopped unexpectedly".into()),
+                        Err(tr("Compose AI mask worker stopped unexpectedly").into()),
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -2718,10 +2749,11 @@ impl RawrApp {
                         elapsed_ms,
                     }) => {
                         self.compose.attach_mask_to_layer(&layer_id, mask);
-                        let msg = format!(
-                            "Attached {} mask in {:.0} ms ({engine_label})",
-                            kind.label(),
-                            elapsed_ms
+                        let msg = tr_format!(
+                            "Attached {0} mask in {1} ms ({2})",
+                            tr(kind.label()),
+                            format_args!("{:.0}", elapsed_ms),
+                            display_engine(&engine_label)
                         );
                         self.compose.status_note = Some(msg.clone());
                         self.error = None;
@@ -2734,10 +2766,11 @@ impl RawrApp {
                         elapsed_ms,
                     }) => {
                         self.compose.add_sky_replacement_layer(preset, mask);
-                        let msg = format!(
-                            "AI Sky '{}' applied in {:.0} ms ({engine_label})",
-                            preset.label(),
-                            elapsed_ms
+                        let msg = tr_format!(
+                            "AI Sky '{0}' applied in {1} ms ({2})",
+                            tr(preset.label()),
+                            format_args!("{:.0}", elapsed_ms),
+                            display_engine(&engine_label)
                         );
                         self.compose.status_note = Some(msg.clone());
                         self.error = None;
@@ -2750,10 +2783,11 @@ impl RawrApp {
                         elapsed_ms,
                     }) => {
                         self.compose.apply_ai_selection(mask, kind);
-                        let msg = format!(
-                            "{} selection ready in {:.0} ms ({engine_label})",
-                            kind.label(),
-                            elapsed_ms
+                        let msg = tr_format!(
+                            "{0} selection ready in {1} ms ({2})",
+                            tr(kind.label()),
+                            format_args!("{:.0}", elapsed_ms),
+                            display_engine(&engine_label)
                         );
                         self.compose.status_note = Some(msg.clone());
                         self.error = None;
@@ -2768,9 +2802,10 @@ impl RawrApp {
                     }) => {
                         self.compose
                             .apply_content_aware_fill_result(filled_rgba8, width, height);
-                        let msg = format!(
-                            "Content-Aware Fill applied in {:.0} ms ({engine_label})",
-                            elapsed_ms
+                        let msg = tr_format!(
+                            "Content-Aware Fill applied in {0} ms ({1})",
+                            format_args!("{:.0}", elapsed_ms),
+                            display_engine(&engine_label)
                         );
                         self.compose.status_note = Some(msg.clone());
                         self.error = None;
@@ -2789,7 +2824,7 @@ impl RawrApp {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     compose_psd_done = Some((
                         *sid,
-                        Err("Compose PSD import worker stopped unexpectedly".into()),
+                        Err(tr("Compose PSD import worker stopped unexpectedly").into()),
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -2803,13 +2838,13 @@ impl RawrApp {
                         let count = doc.layers.len();
                         let (w, h) = (doc.width, doc.height);
                         self.compose.import_decoded_psd_layers(w, h, doc.layers);
-                        let msg = format!("Imported PSD ({w}x{h}, {count} layers)");
+                        let msg = tr_format!("Imported PSD ({0}x{1}, {2} layers)", w, h, count);
                         self.compose.status_note = Some(msg.clone());
                         self.error = None;
                         self.status_banner = Some(msg);
                     }
                     Err(e) => {
-                        self.error = Some(format!("Failed to open PSD: {e}"));
+                        self.error = Some(tr_format!("Failed to open PSD: {0}", e));
                     }
                 }
             }
@@ -2828,7 +2863,7 @@ impl RawrApp {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.compose_export_rx = None;
-                    self.error = Some("Compose export worker stopped unexpectedly".into());
+                    self.error = Some(tr("Compose export worker stopped unexpectedly").into());
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -2841,17 +2876,17 @@ impl RawrApp {
                     let shared = Arc::new(new_db);
                     self.apply_updated_lens_db(shared);
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Updated Lensfun DB ({} XML files - {} cameras, {} lenses).",
+                    self.status_banner = Some(tr_format!(
+                        "Updated Lensfun DB ({0} XML files - {1} cameras, {2} lenses).",
                         summary.files_written,
                         self.lens_db.camera_count(),
-                        self.lens_db.lens_count(),
+                        self.lens_db.lens_count()
                     ));
                 }
                 Ok(Err(e)) => {
                     self.pending_lensfun_update = None;
                     self.develop_state.lensfun_updating = false;
-                    self.error = Some(format!("Lensfun database update failed: {e}"));
+                    self.error = Some(tr_format!("Lensfun database update failed: {0}", e));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending_lensfun_update = None;
@@ -2875,7 +2910,7 @@ impl RawrApp {
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         batch_done = Some(Err(
-                            "Batch AI Denoise worker stopped unexpectedly".to_owned()
+                            tr("Batch AI Denoise worker stopped unexpectedly").to_owned()
                         ));
                         break;
                     }
@@ -2905,11 +2940,18 @@ impl RawrApp {
                     self.refresh();
                     self.error = None;
                     self.status_banner = Some(if cancelled {
-                        format!("Batch AI Denoise cancelled ({succeeded} completed).")
+                        tr_format!("Batch AI Denoise cancelled ({0} completed).", succeeded)
                     } else if failed > 0 {
-                        format!("Batch AI Denoise complete: {succeeded} denoised, {failed} failed.")
+                        tr_format!(
+                            "Batch AI Denoise complete: {0} denoised, {1} failed.",
+                            succeeded,
+                            failed
+                        )
                     } else {
-                        format!("Batch AI Denoise complete: {succeeded} photo(s) enhanced.")
+                        tr_format!(
+                            "Batch AI Denoise complete: {0} photo(s) enhanced.",
+                            succeeded
+                        )
                     });
                 }
                 Err(e) => {
@@ -2927,9 +2969,18 @@ impl RawrApp {
                         let mb = bytes as f64 / (1024.0 * 1024.0);
                         let label = if let Some(tot) = total.filter(|&t| t > 0) {
                             let tot_mb = tot as f64 / (1024.0 * 1024.0);
-                            format!("Downloading {}: {mb:.1} / {tot_mb:.1} MB...", dl.id.label())
+                            tr_format!(
+                                "Downloading {0}: {1} / {2} MB...",
+                                tr(dl.id.label()),
+                                format_args!("{:.1}", mb),
+                                format_args!("{:.1}", tot_mb)
+                            )
                         } else {
-                            format!("Downloading {}: {mb:.1} MB...", dl.id.label())
+                            tr_format!(
+                                "Downloading {0}: {1} MB...",
+                                tr(dl.id.label()),
+                                format_args!("{:.1}", mb)
+                            )
                         };
                         face_dl_progress = Some(label);
                     }
@@ -2941,7 +2992,7 @@ impl RawrApp {
                         face_dl_done = Some((
                             dl.id,
                             Err(AiError::Http(
-                                "Face model download worker stopped unexpectedly".to_owned(),
+                                tr("Face model download worker stopped unexpectedly").to_owned(),
                             )),
                         ));
                         break;
@@ -2957,19 +3008,7 @@ impl RawrApp {
             self.pending_face_download = None;
             self.people_state.face_download_status = None;
             self.sync_face_model_status();
-            match res {
-                Ok(_) => {
-                    self.develop_state.invalidate_model_status_cache();
-                    self.error = None;
-                    self.status_banner = Some(format!("Installed {}.", id.label()));
-                }
-                Err(AiError::Cancelled) => {
-                    self.status_banner = Some(format!("Cancelled download of {}.", id.label()));
-                }
-                Err(e) => {
-                    self.error = Some(format!("Failed to download {}: {e}", id.label()));
-                }
-            }
+            self.finish_model_download(ModelDownloadTarget::Face(id), res, ctx);
         }
         // Poll live OpenStreetMap tile downloads & upload GPU textures
         while let Ok((z, x, y, color_img)) = self.osm_rx.try_recv() {
@@ -3003,8 +3042,9 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => geocode_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    geocode_done =
-                        Some(Err("Reverse geocoding worker stopped unexpectedly".into()));
+                    geocode_done = Some(Err(
+                        tr("Reverse geocoding worker stopped unexpectedly").into()
+                    ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3033,10 +3073,10 @@ impl RawrApp {
                         });
                     }
                     self.error = None;
-                    self.status_banner = Some(format!("Reverse geocoded: {place}"));
+                    self.status_banner = Some(tr_format!("Reverse geocoded: {0}", place));
                 }
                 Err(e) => {
-                    self.error = Some(format!("Reverse geocoding failed: {e}"));
+                    self.error = Some(tr_format!("Reverse geocoding failed: {0}", e));
                 }
             }
         }
@@ -3073,9 +3113,17 @@ impl RawrApp {
             self.library_view_state.preview_build_status = None;
             if total > 0 {
                 self.status_banner = Some(if cancelled {
-                    format!("Preview build cancelled ({completed}/{total} generated).")
+                    tr_format!(
+                        "Preview build cancelled ({0}/{1} generated).",
+                        completed,
+                        total
+                    )
                 } else {
-                    format!("Built standard previews for {completed}/{total} photo(s).")
+                    tr_format!(
+                        "Built standard previews for {0}/{1} photo(s).",
+                        completed,
+                        total
+                    )
                 });
             }
         }
@@ -3097,7 +3145,7 @@ impl RawrApp {
         if let Some((cams, settings, choices)) = tether_detect_done {
             self.pending_tether_detect = None;
             if let Some(cam) = cams.into_iter().next() {
-                let status = format!("Connected: {} ({})", cam.model, cam.port);
+                let status = tr_format!("Connected: {0} ({1})", cam.model, cam.port);
                 self.tether_state.connected_camera = Some(cam);
                 self.tether_state.camera_settings = settings;
                 self.tether_state.camera_choices = choices;
@@ -3109,9 +3157,10 @@ impl RawrApp {
                 self.tether_state.camera_choices = rawr_platform::CameraConfigChoices::default();
                 self.stop_tether_live_view();
                 let msg = if rawr_platform::gphoto2_available() {
-                    "No USB camera detected (folder-watch tether still active)".to_owned()
+                    tr("No USB camera detected (folder-watch tether still active)").to_owned()
                 } else {
-                    "gphoto2 not installed on PATH (folder-watch tether still active)".to_owned()
+                    tr("gphoto2 not installed on PATH (folder-watch tether still active)")
+                        .to_owned()
                 };
                 self.tether_state.tether_status = Some(msg.clone());
                 self.status_banner = Some(msg);
@@ -3133,16 +3182,17 @@ impl RawrApp {
             if let Some(c) = choices {
                 self.tether_state.camera_choices = c;
             }
-            self.tether_state.tether_status = Some("Refreshed camera settings.".to_owned());
+            self.tether_state.tether_status = Some(tr("Refreshed camera settings.").to_owned());
         }
         let mut tether_config_done: Option<TetherConfigPayload> = None;
         if let Some(rx) = &self.pending_tether_config {
             match rx.try_recv() {
                 Ok(res) => tether_config_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    tether_config_done = Some(Err(
-                        "USB tether config worker stopped unexpectedly".to_owned()
-                    ));
+                    tether_config_done = Some(Err(tr(
+                        "USB tether config worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3152,7 +3202,8 @@ impl RawrApp {
             match res {
                 Ok((key, value, settings)) => {
                     self.tether_state.camera_settings = settings;
-                    self.tether_state.tether_status = Some(format!("Updated {key} to {value}."));
+                    self.tether_state.tether_status =
+                        Some(tr_format!("Updated {0} to {1}.", key, value));
                 }
                 Err(e) => {
                     self.tether_state.tether_status = Some(e.clone());
@@ -3166,7 +3217,7 @@ impl RawrApp {
                 Ok(res) => live_view_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     live_view_done = Some(Err(
-                        "Tether Live View worker stopped unexpectedly".to_owned()
+                        tr("Tether Live View worker stopped unexpectedly").to_owned()
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -3194,7 +3245,8 @@ impl RawrApp {
                         }
                     }
                     Err(e) => {
-                        self.tether_state.tether_status = Some(format!("Live View error: {e}"));
+                        self.tether_state.tether_status =
+                            Some(tr_format!("Live View error: {0}", e));
                     }
                 }
             }
@@ -3223,7 +3275,7 @@ impl RawrApp {
                                 image::ImageFormat::Jpeg,
                             )
                             .or_else(|_| image::load_from_memory(&jpeg))
-                            .map_err(|e| format!("Failed to decode Live View JPEG: {e}"))?;
+                            .map_err(|e| tr_format!("Failed to decode Live View JPEG: {0}", e))?;
                             let rgba = img.to_rgba8();
                             let (w, h) = rgba.dimensions();
                             Ok((w, h, rgba.into_raw()))
@@ -3238,9 +3290,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => tether_capture_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    tether_capture_done = Some(Err(
-                        "USB tether capture worker stopped unexpectedly".to_owned(),
-                    ));
+                    tether_capture_done = Some(Err(tr(
+                        "USB tether capture worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3253,7 +3306,7 @@ impl RawrApp {
                         .file_name()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_else(|| captured_path.display().to_string());
-                    self.tether_state.tether_status = Some(format!("Captured {name}"));
+                    self.tether_state.tether_status = Some(tr_format!("Captured {0}", name));
                     self.ingest_tether_capture(captured_path, ctx);
                 }
                 Err(e) => {
@@ -3279,9 +3332,6 @@ impl RawrApp {
                 match res {
                     Ok(info) => {
                         self.video_player.probe = Some(info);
-                        if self.video_player.status_message.as_deref() == Some("Probing video...") {
-                            self.video_player.status_message = None;
-                        }
                     }
                     Err(e) => {
                         self.video_player.status_message = Some(e);
@@ -3320,9 +3370,6 @@ impl RawrApp {
                             );
                             self.video_player.frame_texture = Some(handle);
                         }
-                        if self.video_player.status_message.as_deref() == Some("Probing video...") {
-                            self.video_player.status_message = None;
-                        }
                     }
                     Err(e) => {
                         self.video_player.playing = false;
@@ -3345,9 +3392,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => video_still_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    video_still_done = Some(Err(
-                        "Video still capture worker stopped unexpectedly".to_owned()
-                    ));
+                    video_still_done = Some(Err(tr(
+                        "Video still capture worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3364,8 +3412,10 @@ impl RawrApp {
                                 "Failed to index captured video still {}: {e}",
                                 out_path.display()
                             );
-                            self.error =
-                                Some(format!("Captured still, but catalog indexing failed: {e}"));
+                            self.error = Some(tr_format!(
+                                "Captured still, but catalog indexing failed: {0}",
+                                e
+                            ));
                         } else {
                             self.error = None;
                         }
@@ -3373,7 +3423,7 @@ impl RawrApp {
                     } else {
                         self.error = None;
                     }
-                    let msg = format!("Captured video still to {}.", out_path.display());
+                    let msg = tr_format!("Captured video still to {0}.", out_path.display());
                     self.video_player.status_message = Some(msg.clone());
                     self.status_banner = Some(msg);
                 }
@@ -3388,8 +3438,9 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => video_export_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    video_export_done =
-                        Some(Err("Video export worker stopped unexpectedly".to_owned()));
+                    video_export_done = Some(Err(
+                        tr("Video export worker stopped unexpectedly").to_owned()
+                    ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3399,7 +3450,7 @@ impl RawrApp {
             self.video_player.exporting = false;
             match res {
                 Ok(out_path) => {
-                    let msg = format!("Exported graded video to {}.", out_path.display());
+                    let msg = tr_format!("Exported graded video to {0}.", out_path.display());
                     self.video_player.status_message = Some(msg.clone());
                     self.error = None;
                     self.status_banner = Some(msg);
@@ -3415,9 +3466,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => slideshow_export_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    slideshow_export_done = Some(Err(
-                        "Slideshow MP4 export worker stopped unexpectedly".to_owned(),
-                    ));
+                    slideshow_export_done = Some(Err(tr(
+                        "Slideshow MP4 export worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3428,13 +3480,14 @@ impl RawrApp {
             match res {
                 Ok((out_path, slide_count)) => {
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Exported {slide_count}-slide MP4 to {}.",
+                    self.status_banner = Some(tr_format!(
+                        "Exported {0}-slide MP4 to {1}.",
+                        slide_count,
                         out_path.display()
                     ));
                 }
                 Err(e) => {
-                    self.error = Some(format!("Slideshow MP4 export failed: {e}"));
+                    self.error = Some(tr_format!("Slideshow MP4 export failed: {0}", e));
                 }
             }
         }
@@ -3472,9 +3525,9 @@ impl RawrApp {
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
                         publish_finished = Some((
-                            "Publish Service".to_owned(),
+                            tr("Publish Service").to_owned(),
                             0,
-                            vec!["Publish worker stopped unexpectedly.".to_owned()],
+                            vec![tr("Publish worker stopped unexpectedly.").to_owned()],
                         ));
                         break;
                     }
@@ -3492,7 +3545,7 @@ impl RawrApp {
                 &output_path,
                 published_mtime,
             ) {
-                self.error = Some(format!("Failed to record publish state: {e}"));
+                self.error = Some(tr_format!("Failed to record publish state: {0}", e));
             }
         }
         if let Some((service_name, published_count, errors)) = publish_finished {
@@ -3501,16 +3554,20 @@ impl RawrApp {
             self.refresh();
             if errors.is_empty() {
                 self.error = None;
-                self.status_banner = Some(format!(
-                    "Published {published_count} photo(s) via \"{service_name}\"."
+                self.status_banner = Some(tr_format!(
+                    "Published {0} photo(s) via \"{1}\".",
+                    published_count,
+                    service_name
                 ));
             } else {
                 let preview = errors.first().cloned().unwrap_or_default();
-                self.status_banner = Some(format!(
-                    "Published {published_count} photo(s) via \"{service_name}\" ({} error(s)).",
+                self.status_banner = Some(tr_format!(
+                    "Published {0} photo(s) via \"{1}\" ({2} error(s)).",
+                    published_count,
+                    service_name,
                     errors.len()
                 ));
-                self.error = Some(format!("Publish Service error: {preview}"));
+                self.error = Some(tr_format!("Publish Service error: {0}", preview));
             }
         }
         let mut web_gallery_done: Option<Result<(PathBuf, usize), String>> = None;
@@ -3526,9 +3583,10 @@ impl RawrApp {
                         break;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        web_gallery_done = Some(Err(
-                            "Web Gallery export worker stopped unexpectedly.".to_owned(),
-                        ));
+                        web_gallery_done = Some(Err(tr(
+                            "Web Gallery export worker stopped unexpectedly.",
+                        )
+                        .to_owned()));
                         break;
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
@@ -3545,19 +3603,20 @@ impl RawrApp {
                     self.web_gallery_dialog.open = false;
                     self.error = None;
                     self.status_banner =
-                        Some(format!("Exported HTML Web Gallery ({count} photos)"));
+                        Some(tr_format!("Exported HTML Web Gallery ({0} photos)", count));
                     if self.web_gallery_dialog.open_in_browser
                         && let Err(e) = open_in_os_default(&index_html)
                     {
-                        self.error = Some(format!(
-                            "Exported gallery, but could not open {}: {e}",
-                            index_html.display()
+                        self.error = Some(tr_format!(
+                            "Exported gallery, but could not open {0}: {1}",
+                            index_html.display(),
+                            e
                         ));
                     }
                 }
                 Err(e) => {
                     self.web_gallery_dialog.last_error = Some(e.clone());
-                    self.error = Some(format!("Web Gallery export failed: {e}"));
+                    self.error = Some(tr_format!("Web Gallery export failed: {0}", e));
                 }
             }
         }
@@ -3568,8 +3627,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => face_scan_done = Some((sid, Ok(res))),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    face_scan_done =
-                        Some((sid, Err("Face scan worker stopped unexpectedly".to_owned())));
+                    face_scan_done = Some((
+                        sid,
+                        Err(tr("Face scan worker stopped unexpectedly").to_owned()),
+                    ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3586,11 +3647,11 @@ impl RawrApp {
                         }
                         self.people_state.clusters = res.clusters;
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "Face scan complete: {} face(s) in {} cluster(s) ({}).",
+                        self.status_banner = Some(tr_format!(
+                            "Face scan complete: {0} face(s) in {1} cluster(s) ({2}).",
                             res.face_count,
                             self.people_state.clusters.len(),
-                            self.people_state.face_engine_label,
+                            tr(&self.people_state.face_engine_label)
                         ));
                     }
                     Err(e) => {
@@ -3608,7 +3669,7 @@ impl RawrApp {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     focus_cull_done = Some((
                         sid,
-                        Err("AI focus cull worker stopped unexpectedly".to_owned()),
+                        Err(tr("AI focus cull worker stopped unexpectedly").to_owned()),
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -3622,8 +3683,9 @@ impl RawrApp {
                         let count = results.len();
                         self.ai_cull_dialog.open_focus_results(results);
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "AI Focus & Blink analysis complete ({count} photos)."
+                        self.status_banner = Some(tr_format!(
+                            "AI Focus & Blink analysis complete ({0} photos).",
+                            count
                         ));
                     }
                     Err(e) => self.error = Some(e),
@@ -3639,7 +3701,7 @@ impl RawrApp {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     dup_scan_done = Some((
                         sid,
-                        Err("Duplicate finder worker stopped unexpectedly".to_owned()),
+                        Err(tr("Duplicate finder worker stopped unexpectedly").to_owned()),
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -3653,8 +3715,9 @@ impl RawrApp {
                         let group_count = groups.len();
                         self.ai_cull_dialog.open_duplicate_results(groups);
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "Duplicate scan complete ({group_count} similar group(s) found)."
+                        self.status_banner = Some(tr_format!(
+                            "Duplicate scan complete ({0} similar group(s) found).",
+                            group_count
                         ));
                     }
                     Err(e) => self.error = Some(e),
@@ -3668,7 +3731,7 @@ impl RawrApp {
                 Ok(res) => sp_done = Some(Ok(res)),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     sp_done = Some(Err(
-                        "Smart Preview builder worker stopped unexpectedly".to_owned()
+                        tr("Smart Preview builder worker stopped unexpectedly").to_owned()
                     ));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
@@ -3691,13 +3754,18 @@ impl RawrApp {
                     if built > 0 {
                         self.error = None;
                         self.status_banner = Some(if res.failed == 0 {
-                            format!("Built {built} Smart Preview(s) for offline editing.")
+                            tr_format!("Built {0} Smart Preview(s) for offline editing.", built)
                         } else {
-                            format!("Built {built} Smart Preview(s) ({} skipped).", res.failed)
+                            tr_format!(
+                                "Built {0} Smart Preview(s) ({1} skipped).",
+                                built,
+                                res.failed
+                            )
                         });
                     } else {
-                        self.error =
-                            Some("Failed to build Smart Previews for the selected photos.".into());
+                        self.error = Some(
+                            tr("Failed to build Smart Previews for the selected photos.").into(),
+                        );
                     }
                 }
                 Err(e) => self.error = Some(e),
@@ -3709,9 +3777,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => ext_edit_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    ext_edit_done = Some(Err(
-                        "External editor export worker stopped unexpectedly".to_owned()
-                    ));
+                    ext_edit_done = Some(Err(tr(
+                        "External editor export worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3729,7 +3798,7 @@ impl RawrApp {
                             "Failed to index external edit TIFF {}: {e}",
                             res.tif_path.display()
                         );
-                        warnings.push(format!("index failed: {e}"));
+                        warnings.push(tr_format!("index failed: {0}", e));
                     }
                     if let Err(e) = self
                         .catalog
@@ -3739,13 +3808,13 @@ impl RawrApp {
                             "Failed to stack external edit TIFF {}: {e}",
                             res.tif_path.display()
                         );
-                        warnings.push(format!("stack failed: {e}"));
+                        warnings.push(tr_format!("stack failed: {0}", e));
                     } else if let Err(e) = self.catalog.promote_to_stack_top(&res.tif_path) {
                         tracing::warn!(
                             "Failed to promote external edit TIFF {}: {e}",
                             res.tif_path.display()
                         );
-                        warnings.push(format!("stack promote failed: {e}"));
+                        warnings.push(tr_format!("stack promote failed: {0}", e));
                     }
                     if let Some(w) = res.open_warning {
                         tracing::warn!("External editor launch warning: {w}");
@@ -3759,14 +3828,16 @@ impl RawrApp {
                         .unwrap_or_else(|| res.tif_path.display().to_string());
                     if warnings.is_empty() {
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "Created 16-bit TIFF edit copy {fname} (stacked on original)."
+                        self.status_banner = Some(tr_format!(
+                            "Created 16-bit TIFF edit copy {0} (stacked on original).",
+                            fname
                         ));
                     } else {
                         let summary = warnings.join("; ");
-                        self.error = Some(format!("Edit In External warning: {summary}"));
-                        self.status_banner = Some(format!(
-                            "Created 16-bit TIFF edit copy {fname} with warning."
+                        self.error = Some(tr_format!("Edit In External warning: {0}", summary));
+                        self.status_banner = Some(tr_format!(
+                            "Created 16-bit TIFF edit copy {0} with warning.",
+                            fname
                         ));
                     }
                 }
@@ -3779,9 +3850,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => mod_export_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    mod_export_done = Some(Err(
-                        "Print/Book export worker stopped unexpectedly".to_owned()
-                    ));
+                    mod_export_done = Some(Err(tr(
+                        "Print/Book export worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3802,9 +3874,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => dng_export_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    dng_export_done = Some(Err(
-                        "Enhanced DNG export worker stopped unexpectedly".to_owned()
-                    ));
+                    dng_export_done = Some(Err(tr(
+                        "Enhanced DNG export worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3814,8 +3887,8 @@ impl RawrApp {
             match outcome {
                 Ok(out_path) => {
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Saved Enhanced Linear DNG to {}.",
+                    self.status_banner = Some(tr_format!(
+                        "Saved Enhanced Linear DNG to {0}.",
                         out_path.display()
                     ));
                 }
@@ -3852,9 +3925,10 @@ impl RawrApp {
             match rx.try_recv() {
                 Ok(res) => tether_shutter_done = Some(res),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    tether_shutter_done = Some(Err(
-                        "Tether shutter command worker stopped unexpectedly".to_owned(),
-                    ));
+                    tether_shutter_done = Some(Err(tr(
+                        "Tether shutter command worker stopped unexpectedly",
+                    )
+                    .to_owned()));
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
@@ -3864,7 +3938,7 @@ impl RawrApp {
             match outcome {
                 Ok(()) => {
                     self.tether_state.tether_status =
-                        Some("Triggered tether shutter command.".to_owned());
+                        Some(tr("Triggered tether shutter command.").to_owned());
                 }
                 Err(e) => {
                     tracing::warn!("Tether shutter command failed: {e}");
@@ -3955,21 +4029,24 @@ impl RawrApp {
 
     fn start_ai_mask(&mut self, target: AiMaskTarget, ctx: &Context) {
         if self.recipe.masks.len() >= MAX_LOCAL_MASKS {
-            self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+            self.error = Some(tr_format!(
+                "Maximum of {0} local masks reached.",
+                MAX_LOCAL_MASKS
+            ));
             return;
         }
         if self.pending_ai.is_some() {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for AI masking.".into());
+            self.error = Some(tr("No developed image available for AI masking.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: format!("Generating {}...", target.label()),
+            label: tr_format!("Generating {0}...", tr(target.label())),
             cancel_flag: None,
             rx,
         });
@@ -4003,14 +4080,14 @@ impl RawrApp {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for Lens Blur depth map.".into());
+            self.error = Some(tr("No developed image available for Lens Blur depth map.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: "Generating Lens Blur Depth Map...".to_owned(),
+            label: tr("Generating Lens Blur Depth Map...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -4046,12 +4123,13 @@ impl RawrApp {
         self.lens_blur_depth = Some((w, h, generated.alpha_r8));
         self.develop_state.has_lens_blur_depth = true;
         self.recipe.lens_blur.enabled = true;
-        self.commit_with_label("AI Lens Blur Depth");
+        self.commit_with_label(tr("AI Lens Blur Depth"));
         self.render_image(false);
         self.error = None;
-        self.status_banner = Some(format!(
-            "Lens Blur depth map ready in {:.0} ms ({})",
-            generated.elapsed_ms, generated.engine_label
+        self.status_banner = Some(tr_format!(
+            "Lens Blur depth map ready in {0} ms ({1})",
+            format_args!("{:.0}", generated.elapsed_ms),
+            display_engine(&generated.engine_label)
         ));
     }
 
@@ -4070,16 +4148,27 @@ impl RawrApp {
         (v * 0.7 + 0.15).clamp(0.0, 1.0)
     }
 
+    fn people_mask_label(part: PeopleMaskPart, person_index: Option<usize>) -> String {
+        let label = tr(part.label());
+        match person_index {
+            Some(idx) => format!("{} ({})", label, tr_format!("Person {0}", idx + 1)),
+            None => label.to_owned(),
+        }
+    }
+
     fn start_people_part_mask(&mut self, part: PeopleMaskPart, ctx: &Context) {
         if self.recipe.masks.len() >= MAX_LOCAL_MASKS {
-            self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+            self.error = Some(tr_format!(
+                "Maximum of {0} local masks reached.",
+                MAX_LOCAL_MASKS
+            ));
             return;
         }
         if self.pending_ai.is_some() {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for AI People masking.".into());
+            self.error = Some(tr("No developed image available for AI People masking.").into());
             return;
         };
         let person_index = self.develop_state.selected_person;
@@ -4098,7 +4187,10 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: format!("Generating {custom_name}..."),
+            label: tr_format!(
+                "Generating {0}...",
+                Self::people_mask_label(part, person_index)
+            ),
             cancel_flag: None,
             rx,
         });
@@ -4137,7 +4229,10 @@ impl RawrApp {
             return;
         }
         let Some(preset) = rawr_core::find_auto_retouch_preset(preset_id) else {
-            self.error = Some(format!("Unknown automatic retouch preset: {preset_id}"));
+            self.error = Some(tr_format!(
+                "Unknown automatic retouch preset: {0}",
+                preset_id
+            ));
             return;
         };
 
@@ -4153,12 +4248,16 @@ impl RawrApp {
             None => self.recipe.masks.len(),
         };
         if remaining_existing >= MAX_LOCAL_MASKS {
-            self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+            self.error = Some(tr_format!(
+                "Maximum of {0} local masks reached.",
+                MAX_LOCAL_MASKS
+            ));
             return;
         }
 
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for Automatic Retouch masking.".into());
+            self.error =
+                Some(tr("No developed image available for Automatic Retouch masking.").into());
             return;
         };
 
@@ -4171,12 +4270,12 @@ impl RawrApp {
                 .find(|p| p.index == idx)
                 .map(|p| p.face_box_uv)
         });
-        let preset_name = preset.name.to_owned();
+        let preset_name = tr(preset.name).to_owned();
         let (tx, rx) = mpsc::channel();
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: format!("Auto Retouch: {preset_name}..."),
+            label: tr_format!("Auto Retouch: {0}...", preset_name),
             cancel_flag: None,
             rx,
         });
@@ -4236,7 +4335,11 @@ impl RawrApp {
                 if layer.optional_if_empty {
                     let coverage = rawr_ai::mask_coverage_fraction(&combined.alpha_r8, 32);
                     if coverage < layer.min_coverage_fraction {
-                        skipped_empty.push(layer.name.to_owned());
+                        let feature = layer
+                            .name
+                            .split_once(": ")
+                            .map_or(layer.name, |(_, name)| name);
+                        skipped_empty.push(tr(feature).to_owned());
                         continue;
                     }
                 }
@@ -4291,11 +4394,12 @@ impl RawrApp {
             .find(|p| p.id == preset_id)
             .cloned()
         else {
-            self.error = Some(format!("Unknown custom adaptive preset: {preset_id}"));
+            self.error = Some(tr_format!("Unknown custom adaptive preset: {0}", preset_id));
             return;
         };
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for custom Adaptive Preset.".into());
+            self.error =
+                Some(tr("No developed image available for custom Adaptive Preset.").into());
             return;
         };
 
@@ -4307,7 +4411,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: format!("Adaptive Preset: {preset_name}..."),
+            label: tr_format!("Adaptive Preset: {0}...", preset_name),
             cancel_flag: None,
             rx,
         });
@@ -4396,7 +4500,7 @@ impl RawrApp {
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
             if !silent {
-                self.error = Some("No developed image available to scan people.".into());
+                self.error = Some(tr("No developed image available to scan people.").into());
             }
             return;
         };
@@ -4417,7 +4521,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: "Scanning portrait people...".to_owned(),
+            label: tr("Scanning portrait people...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -4470,11 +4574,12 @@ impl RawrApp {
         if !silent {
             self.error = None;
             self.status_banner = Some(if count == 0 {
-                "No distinct people detected in this photo.".to_owned()
+                tr("No distinct people detected in this photo.").to_owned()
             } else {
-                format!(
-                    "Detected {count} {} - pick All People or P1..P{count} to target masks.",
-                    if count == 1 { "person" } else { "people" }
+                tr_format!(
+                    "Detected {0} people - pick All People or P1..P{1} to target masks.",
+                    count,
+                    count
                 )
             });
         }
@@ -4517,7 +4622,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: format!("Updating {} AI mask(s)...", work_items.len()),
+            label: tr_format!("Updating {0} AI mask(s)...", work_items.len()),
             cancel_flag: None,
             rx,
         });
@@ -4691,11 +4796,12 @@ impl RawrApp {
         }
         if updated_masks > 0 {
             self.error = None;
-            self.status_banner = Some(format!(
-                "Updated {updated_masks} AI mask{} for this photo in {elapsed_ms:.0} ms.",
-                if updated_masks == 1 { "" } else { "s" }
+            self.status_banner = Some(tr_format!(
+                "Updated {0} AI mask(s) for this photo in {1} ms.",
+                updated_masks,
+                format_args!("{:.0}", elapsed_ms)
             ));
-            self.commit_with_label("Update AI Masks");
+            self.commit_with_label(tr("Update AI Masks"));
             self.gpu_dirty = true;
         }
     }
@@ -4707,11 +4813,12 @@ impl RawrApp {
         const MAX_SPOTS_LIMIT: usize = 32;
         let remaining = MAX_SPOTS_LIMIT.saturating_sub(self.recipe.spots.len());
         if remaining == 0 {
-            self.error = Some("Maximum of 32 Spot Heal patches reached.".into());
+            self.error = Some(tr("Maximum of 32 Spot Heal patches reached.").into());
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for Auto Blemish detection.".into());
+            self.error =
+                Some(tr("No developed image available for Auto Blemish detection.").into());
             return;
         };
         let person_box_uv = self.develop_state.selected_person.and_then(|idx| {
@@ -4726,7 +4833,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: "Detecting face blemishes...".to_owned(),
+            label: tr("Detecting face blemishes...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -4765,8 +4872,9 @@ impl RawrApp {
         const MAX_SPOTS_LIMIT: usize = 32;
         if spots.is_empty() {
             self.error = None;
-            self.status_banner = Some(format!(
-                "Auto Blemishes: skin looks clean (0 discrete blemishes found in {elapsed_ms:.0} ms)."
+            self.status_banner = Some(tr_format!(
+                "Auto Blemishes: skin looks clean (0 discrete blemishes found in {0} ms).",
+                format_args!("{:.0}", elapsed_ms)
             ));
             return;
         }
@@ -4781,11 +4889,12 @@ impl RawrApp {
         }
         if added > 0 {
             self.error = None;
-            self.status_banner = Some(format!(
-                "Auto Blemishes: healed {added} face spot{} in {elapsed_ms:.0} ms (editable in Heal tab).",
-                if added == 1 { "" } else { "s" }
+            self.status_banner = Some(tr_format!(
+                "Auto Blemishes: healed {0} face spot(s) in {1} ms (editable in Heal tab).",
+                added,
+                format_args!("{:.0}", elapsed_ms)
             ));
-            self.commit_with_label("Auto-Heal Face Blemishes");
+            self.commit_with_label(tr("Auto-Heal Face Blemishes"));
             self.gpu_dirty = true;
         }
     }
@@ -4803,7 +4912,10 @@ impl RawrApp {
             self.gpu_dirty = true;
             if commit {
                 let pct = (amt * 100.0).round();
-                self.commit_with_label(format!("Adaptive Portrait Amount ({pct:.0}%)"));
+                self.commit_with_label(tr_format!(
+                    "Adaptive Portrait Amount ({0}%)",
+                    format_args!("{:.0}", pct)
+                ));
             }
         }
     }
@@ -4814,7 +4926,8 @@ impl RawrApp {
             "Adaptive: User".to_owned(),
             &self.recipe.masks,
         ) else {
-            self.error = Some("No enabled semantic AI masks to save as an Adaptive Preset.".into());
+            self.error =
+                Some(tr("No enabled semantic AI masks to save as an Adaptive Preset.").into());
             return;
         };
         let mut list = rawr_core::load_user_adaptive_presets(&self.presets_dir);
@@ -4824,10 +4937,11 @@ impl RawrApp {
             Ok(()) => {
                 self.develop_state.user_adaptive_presets = list;
                 self.error = None;
-                self.status_banner = Some(format!("Saved custom Adaptive Preset \"{name}\"."));
+                self.status_banner =
+                    Some(tr_format!("Saved custom Adaptive Preset \"{0}\".", name));
             }
             Err(e) => {
-                self.error = Some(format!("Failed to save Adaptive Preset: {e}"));
+                self.error = Some(tr_format!("Failed to save Adaptive Preset: {0}", e));
             }
         }
     }
@@ -4841,10 +4955,10 @@ impl RawrApp {
                 Ok(()) => {
                     self.develop_state.user_adaptive_presets = list;
                     self.error = None;
-                    self.status_banner = Some("Deleted custom Adaptive Preset.".to_owned());
+                    self.status_banner = Some(tr("Deleted custom Adaptive Preset.").to_owned());
                 }
                 Err(e) => {
-                    self.error = Some(format!("Failed to delete Adaptive Preset: {e}"));
+                    self.error = Some(tr_format!("Failed to delete Adaptive Preset: {0}", e));
                 }
             }
         }
@@ -4852,21 +4966,24 @@ impl RawrApp {
 
     fn start_ai_object_box(&mut self, box_uv: [f32; 4], ctx: &Context) {
         if self.recipe.masks.len() >= MAX_LOCAL_MASKS {
-            self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+            self.error = Some(tr_format!(
+                "Maximum of {0} local masks reached.",
+                MAX_LOCAL_MASKS
+            ));
             return;
         }
         if self.pending_ai.is_some() {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for AI Object selection.".into());
+            self.error = Some(tr("No developed image available for AI Object selection.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
-            label: "Selecting AI Object...".to_owned(),
+            label: tr("Selecting AI Object...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -4927,14 +5044,17 @@ impl RawrApp {
             None
         };
         if replace_mask_id.is_none() && self.recipe.masks.len() >= MAX_LOCAL_MASKS {
-            self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+            self.error = Some(tr_format!(
+                "Maximum of {0} local masks reached.",
+                MAX_LOCAL_MASKS
+            ));
             return;
         }
         if self.pending_ai.is_some() {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for AI Object selection.".into());
+            self.error = Some(tr("No developed image available for AI Object selection.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
@@ -4942,9 +5062,9 @@ impl RawrApp {
             session_id: self.photo_session_id,
             target_path: self.selected.clone(),
             label: if replace_mask_id.is_some() {
-                "Refining AI Object...".to_owned()
+                tr("Refining AI Object...").to_owned()
             } else {
-                "Selecting AI Object...".to_owned()
+                tr("Selecting AI Object...").to_owned()
             },
             cancel_flag: None,
             rx,
@@ -4986,7 +5106,7 @@ impl RawrApp {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for AI Object Removal.".into());
+            self.error = Some(tr("No developed image available for AI Object Removal.").into());
             return;
         };
         let base_meta = self
@@ -5000,7 +5120,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: target_path.clone(),
-            label: "AI Object Removal (Inpainting)...".to_owned(),
+            label: tr("AI Object Removal (Inpainting)...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -5038,7 +5158,7 @@ impl RawrApp {
             return;
         }
         let Some(decoded) = self.decoded.clone() else {
-            self.error = Some("No active photo loaded for Super Resolution.".into());
+            self.error = Some(tr("No active photo loaded for Super Resolution.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
@@ -5047,7 +5167,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: target_path.clone(),
-            label: "AI Super Resolution 2x...".to_owned(),
+            label: tr("AI Super Resolution 2x...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -5070,7 +5190,7 @@ impl RawrApp {
                         cache_file,
                     }
                 })
-                .map_err(|e| format!("Super Resolution failed: {e}"));
+                .map_err(|e| tr_format!("Super Resolution failed: {0}", e));
             let _ = tx.send(AiJobMsg::Done(res));
             ctx.request_repaint();
         });
@@ -5085,7 +5205,7 @@ impl RawrApp {
             .clone()
             .or_else(|| self.raw_original_decoded.clone())
         else {
-            self.error = Some("No active photo loaded for reflection removal.".into());
+            self.error = Some(tr("No active photo loaded for reflection removal.").into());
             return;
         };
         let strength = strength.clamp(0.0, 1.0);
@@ -5095,7 +5215,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: target_path.clone(),
-            label: "Removing glass reflections...".to_owned(),
+            label: tr("Removing glass reflections...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -5123,7 +5243,8 @@ impl RawrApp {
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for background people removal.".into());
+            self.error =
+                Some(tr("No developed image available for background people removal.").into());
             return;
         };
         let base_meta = self
@@ -5137,7 +5258,7 @@ impl RawrApp {
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: target_path.clone(),
-            label: "Removing background people...".to_owned(),
+            label: tr("Removing background people...").to_owned(),
             cancel_flag: None,
             rx,
         });
@@ -5171,23 +5292,25 @@ impl RawrApp {
 
     fn run_auto_upright(&mut self) {
         let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
-            self.error = Some("No developed image available for Auto Upright.".into());
+            self.error = Some(tr("No developed image available for Auto Upright.").into());
             return;
         };
         let sol = rawr_optics::detect_auto_upright(&rgba16, w, h);
         self.recipe.geometry.straighten_deg = sol.straighten_deg;
         self.recipe.geometry.perspective_v = sol.vertical_perspective;
-        self.commit_with_label("Auto Upright");
+        self.commit_with_label(tr("Auto Upright"));
         self.gpu_dirty = true;
-        self.status_banner = Some(format!(
-            "Auto Upright: Straighten {:+.1} deg, Vertical {:+.0}",
-            sol.straighten_deg, sol.vertical_perspective
+        self.status_banner = Some(tr_format!(
+            "Auto Upright: Straighten {0} deg, Vertical {1}",
+            format_args!("{:+.1}", sol.straighten_deg),
+            format_args!("{:+.0}", sol.vertical_perspective)
         ));
     }
 
     fn run_guided_upright_solver(&mut self) {
-        if self.recipe.geometry.upright_guides.is_empty() {
-            self.status_banner = Some("Draw 1-4 Upright guide lines on the canvas first.".into());
+        if self.recipe.geometry.upright_guides.len() < 2 {
+            self.status_banner =
+                Some(tr("Draw 2-4 reference lines along straight architectural edges").into());
             return;
         }
         let lines: Vec<UprightLine> = self
@@ -5204,11 +5327,13 @@ impl RawrApp {
         self.recipe.geometry.straighten_deg = sol.straighten_deg;
         self.recipe.geometry.perspective_v = sol.vertical_perspective;
         self.recipe.geometry.perspective_h = sol.horizontal_perspective;
-        self.commit_with_label("Guided Upright");
+        self.commit_with_label(tr("Guided Upright"));
         self.gpu_dirty = true;
-        self.status_banner = Some(format!(
-            "Guided Upright: Straighten {:+.1} deg, V {:+.0}, H {:+.0}",
-            sol.straighten_deg, sol.vertical_perspective, sol.horizontal_perspective
+        self.status_banner = Some(tr_format!(
+            "Guided Upright: Straighten {0} deg, V {1}, H {2}",
+            format_args!("{:+.1}", sol.straighten_deg),
+            format_args!("{:+.0}", sol.vertical_perspective),
+            format_args!("{:+.0}", sol.horizontal_perspective)
         ));
     }
 
@@ -5246,7 +5371,18 @@ impl RawrApp {
                     | rawr_core::AiMaskSource::ObjectPrompt { .. }
             )
         );
+        // Keep the sidecar name stable for numbering and translate only the status text.
         let base_name = custom_name.unwrap_or_else(|| generated.target.label());
+        let display_name = match &source {
+            Some(rawr_core::AiMaskSource::People {
+                parts,
+                person_index,
+            }) if parts.len() == 1 => Self::people_mask_label(parts[0], *person_index),
+            _ if is_object_source => tr("AI Object").to_owned(),
+            _ => custom_name
+                .unwrap_or_else(|| tr(generated.target.label()))
+                .to_owned(),
+        };
         let engine_label = generated.engine_label.clone();
         let elapsed_ms = generated.elapsed_ms;
         let sub = generated.into_submask_with_source(MaskCombineOp::Add, source);
@@ -5273,8 +5409,11 @@ impl RawrApp {
             }
             self.overlays.selected_mask_overlay = Some(idx);
             self.error = None;
-            self.status_banner = Some(format!(
-                "{base_name} refined in {elapsed_ms:.0} ms ({engine_label})"
+            self.status_banner = Some(tr_format!(
+                "{0} refined in {1} ms ({2})",
+                display_name,
+                format_args!("{:.0}", elapsed_ms),
+                display_engine(&engine_label)
             ));
             self.commit();
             self.gpu_dirty = true;
@@ -5282,7 +5421,10 @@ impl RawrApp {
         }
 
         if self.recipe.masks.len() >= MAX_LOCAL_MASKS {
-            self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+            self.error = Some(tr_format!(
+                "Maximum of {0} local masks reached.",
+                MAX_LOCAL_MASKS
+            ));
             return;
         }
         let idx = self.recipe.masks.len();
@@ -5334,8 +5476,11 @@ impl RawrApp {
         }
         self.overlays.selected_mask_overlay = Some(idx);
         self.error = None;
-        self.status_banner = Some(format!(
-            "{base_name} ready in {elapsed_ms:.0} ms ({engine_label})"
+        self.status_banner = Some(tr_format!(
+            "{0} ready in {1} ms ({2})",
+            display_name,
+            format_args!("{:.0}", elapsed_ms),
+            display_engine(&engine_label)
         ));
         self.commit();
         self.gpu_dirty = true;
@@ -5400,25 +5545,34 @@ impl RawrApp {
             self.overlays.selected_mask_overlay = None;
             self.error = None;
 
-            let mut msg = format!(
-                "{preset_name}: {added_count} retouch mask{} in {elapsed_ms:.0} ms ({engine_label})",
-                if added_count == 1 { "" } else { "s" }
+            let mut msg = tr_format!(
+                "{0}: {1} retouch mask(s) in {2} ms ({3})",
+                preset_name,
+                added_count,
+                format_args!("{:.0}", elapsed_ms),
+                display_engine(engine_label)
             );
             if !skipped_empty.is_empty() {
-                msg.push_str(&format!(" | skipped empty: {}", skipped_empty.join(", ")));
+                msg.push_str(&tr_format!(
+                    " | skipped empty: {0}",
+                    skipped_empty.join(", ")
+                ));
             }
             if dropped_for_limit > 0 {
-                msg.push_str(&format!(
-                    " | {dropped_for_limit} omitted ({MAX_LOCAL_MASKS} mask limit)"
+                msg.push_str(&tr_format!(
+                    " | {0} omitted ({1} mask limit)",
+                    dropped_for_limit,
+                    MAX_LOCAL_MASKS
                 ));
             }
             self.status_banner = Some(msg);
-            self.commit_with_label(format!("Auto Retouch: {preset_name}"));
+            self.commit_with_label(tr_format!("Auto Retouch: {0}", preset_name));
             self.gpu_dirty = true;
         } else {
             self.error = None;
-            self.status_banner = Some(format!(
-                "{preset_name}: no visible portrait features detected to mask."
+            self.status_banner = Some(tr_format!(
+                "{0}: no visible portrait features detected to mask.",
+                preset_name
             ));
         }
     }
@@ -5445,9 +5599,12 @@ impl RawrApp {
                 .model_manager
                 .resolve_denoise_model(selected_model, is_bayer)
         {
-            format!("{}: Loading model...", spec.id.label())
+            tr_format!("{0}: Loading model...", tr(spec.id.label()))
         } else {
-            format!("AI Denoise ({:.0}%)...", strength * 100.0)
+            tr_format!(
+                "AI Denoise ({0}%)...",
+                format_args!("{:.0}", strength * 100.0)
+            )
         };
         let target_path = self.selected.clone();
         let ai_cache_dir = self.ai_cache_dir.clone();
@@ -5472,8 +5629,10 @@ impl RawrApp {
                 &model_manager,
                 &cancel_flag,
                 |done, total| {
-                    let _ = progress_tx.send(AiJobMsg::Progress(format!(
-                        "AI Denoise: {done}/{total} tiles..."
+                    let _ = progress_tx.send(AiJobMsg::Progress(tr_format!(
+                        "AI Denoise: {0}/{1} tiles...",
+                        done,
+                        total
                     )));
                     progress_ctx.request_repaint();
                 },
@@ -5496,7 +5655,10 @@ impl RawrApp {
                     let _ = tx.send(AiJobMsg::Cancelled);
                 }
                 Err(err) => {
-                    let _ = tx.send(AiJobMsg::Done(Err(format!("AI Denoise failed: {err}"))));
+                    let _ = tx.send(AiJobMsg::Done(Err(tr_format!(
+                        "AI Denoise failed: {0}",
+                        err
+                    ))));
                 }
             }
             ctx.request_repaint();
@@ -5508,16 +5670,110 @@ impl RawrApp {
             && let Some(flag) = &job.cancel_flag
         {
             flag.store(true, Ordering::Release);
-            job.label = "Cancelling AI Denoise...".to_owned();
+            job.label = tr("Cancelling AI Denoise...").to_owned();
             self.develop_state.ai_busy_label = Some(job.label.clone());
-            self.status_banner = Some("Cancelling AI Denoise...".to_owned());
+            self.status_banner = Some(tr("Cancelling AI Denoise...").to_owned());
+        }
+    }
+
+    fn start_model_downloads(&mut self, targets: Vec<ModelDownloadTarget>, ctx: &Context) {
+        // Some tiers and the denoise catalog share files. Deduplicate by destination,
+        // including downloads already started from Develop or People.
+        let mut filenames: HashSet<_> = self
+            .pending_download_queue
+            .iter()
+            .map(ModelDownloadTarget::default_filename)
+            .collect();
+        if let Some(dl) = &self.pending_download {
+            filenames.insert(dl.target.default_filename());
+        }
+        if let Some(dl) = &self.pending_face_download {
+            filenames.insert(ModelDownloadTarget::Face(dl.id).default_filename());
+        }
+        let mgr = &self.develop_state.model_manager;
+        let queue_len = self.pending_download_queue.len();
+        self.pending_download_queue
+            .extend(targets.into_iter().filter(|target| {
+                let filename = target.default_filename();
+                !filename.is_empty()
+                    && filenames.insert(filename)
+                    && target.installed_size_bytes(mgr).is_none()
+            }));
+        if (self.pending_download.is_some() || self.pending_face_download.is_some())
+            && let Some(target) = self.pending_download_queue.get(queue_len)
+        {
+            self.status_banner = Some(tr_format!("Queued download of {0}.", target.display_name()));
+        }
+        self.start_next_model_download(ctx);
+    }
+
+    fn start_next_model_download(&mut self, ctx: &Context) {
+        if self.pending_download.is_some() || self.pending_face_download.is_some() {
+            return;
+        }
+        while let Some(target) = self.pending_download_queue.pop_front() {
+            // A queued file could have been imported since the batch started.
+            if target
+                .installed_size_bytes(&self.develop_state.model_manager)
+                .is_some()
+            {
+                continue;
+            }
+            self.model_download_error = None;
+            self.error = None;
+            match target {
+                ModelDownloadTarget::Catalog(kind, tier) => {
+                    self.start_model_download(kind, tier, ctx)
+                }
+                ModelDownloadTarget::Denoise(id) => self.start_denoise_model_download(id, ctx),
+                ModelDownloadTarget::Face(id) => self.start_face_model_download(id, ctx),
+            }
+            break;
+        }
+    }
+
+    fn finish_model_download(
+        &mut self,
+        target: ModelDownloadTarget,
+        result: Result<PathBuf, AiError>,
+        ctx: &Context,
+    ) {
+        let name = target.display_name();
+        match result {
+            Ok(path) => {
+                self.develop_state.invalidate_model_status_cache();
+                self.error = None;
+                let size_mb = target
+                    .installed_size_bytes(&self.develop_state.model_manager)
+                    .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
+                    .unwrap_or_else(|| format!("~{} MB", target.approx_size_mb()));
+                let default_name = target.default_filename();
+                let file_name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&default_name);
+                self.status_banner = Some(tr_format!(
+                    "Installed {0} ({1}) - {2}",
+                    name,
+                    size_mb,
+                    file_name
+                ));
+                self.start_next_model_download(ctx);
+            }
+            Err(AiError::Cancelled) => {
+                self.pending_download_queue.clear();
+                self.status_banner = Some(tr_format!("Cancelled download of {0}.", name));
+            }
+            Err(e) => {
+                self.pending_download_queue.clear();
+                self.model_download_error =
+                    Some(tr_format!("Failed to download {0}: {1}", name, e));
+                self.error.clone_from(&self.model_download_error);
+            }
         }
     }
 
     fn start_model_download(&mut self, kind: AiModelKind, tier: ModelTier, ctx: &Context) {
-        if self.pending_download.is_some() {
-            return;
-        }
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let denoise_model = match (kind, tier) {
@@ -5539,7 +5795,6 @@ impl RawrApp {
             bytes_downloaded: 0,
             total_bytes: None,
         });
-        self.error = None;
         let model_manager = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -5556,9 +5811,6 @@ impl RawrApp {
     }
 
     fn start_denoise_model_download(&mut self, id: DenoiseModelId, ctx: &Context) {
-        if self.pending_download.is_some() || ModelManager::denoise_spec(id).is_none() {
-            return;
-        }
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let tier = match id {
@@ -5577,7 +5829,6 @@ impl RawrApp {
             bytes_downloaded: 0,
             total_bytes: None,
         });
-        self.error = None;
         let model_manager = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -5592,37 +5843,60 @@ impl RawrApp {
         });
     }
 
-    fn start_download_all_mask_models(&mut self, tier: ModelTier, ctx: &Context) {
-        if self.pending_download.is_some() {
-            return;
-        }
-        self.pending_download_queue.clear();
-        for spec in ModelManager::catalog_for_tier(tier) {
-            if !matches!(
-                spec.kind,
-                AiModelKind::NeuralDenoise
-                    | AiModelKind::SuperResolution
-                    | AiModelKind::ObjectRemove
-            ) && !self
-                .develop_state
-                .model_manager
-                .is_installed_for_tier(spec.kind, tier)
-            {
-                self.pending_download_queue.push_back((spec.kind, tier));
-            }
-        }
-        if let Some((first_kind, first_tier)) = self.pending_download_queue.pop_front() {
-            self.start_model_download(first_kind, first_tier, ctx);
-        }
+    fn start_face_model_download(&mut self, id: FaceModelId, ctx: &Context) {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.pending_face_download = Some(PendingFaceDownload {
+            id,
+            cancel_flag: Arc::clone(&cancel_flag),
+            rx,
+        });
+        self.people_state.face_download_status =
+            Some(tr_format!("Downloading {0}...", tr(id.label())));
+        let model_manager = self.develop_state.model_manager.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let res = model_manager.download_face_model(id, &cancel_flag, |dl, tot| {
+                let _ = progress_tx.send(FaceDownloadMsg::Progress(dl, tot));
+                progress_ctx.request_repaint();
+            });
+            let _ = tx.send(FaceDownloadMsg::Done(res));
+            ctx.request_repaint();
+        });
     }
 
-    fn cancel_model_download(&mut self) {
+    fn start_download_all_mask_models(&mut self, tier: ModelTier, ctx: &Context) {
+        let targets = ModelManager::catalog_for_tier(tier)
+            .into_iter()
+            .filter(|spec| {
+                !matches!(
+                    spec.kind,
+                    AiModelKind::NeuralDenoise
+                        | AiModelKind::SuperResolution
+                        | AiModelKind::ObjectRemove
+                )
+            })
+            .map(|spec| ModelDownloadTarget::Catalog(spec.kind, tier))
+            .collect();
+        self.start_model_downloads(targets, ctx);
+    }
+
+    fn cancel_model_downloads(&mut self) {
         self.pending_download_queue.clear();
         if let Some(dl) = &self.pending_download {
             dl.cancel_flag.store(true, Ordering::Release);
-            self.status_banner = Some(format!(
-                "Cancelling download of {}...",
+            self.status_banner = Some(tr_format!(
+                "Cancelling download of {0}...",
                 dl.target.display_name()
+            ));
+        }
+        if let Some(dl) = &self.pending_face_download {
+            dl.cancel_flag.store(true, Ordering::Release);
+            self.people_state.face_download_status = Some(tr_format!(
+                "Cancelling download of {0}...",
+                tr(dl.id.label())
             ));
         }
     }
@@ -5635,8 +5909,8 @@ impl RawrApp {
             return;
         };
         let Some(path) = rfd::FileDialog::new()
-            .set_title(format!("Import ONNX Weights for {}", spec.name))
-            .add_filter("ONNX Model", &["onnx"])
+            .set_title(tr_format!("Import ONNX Weights for {0}", spec.name))
+            .add_filter(tr("ONNX Model"), &["onnx"])
             .pick_file()
         else {
             return;
@@ -5655,10 +5929,10 @@ impl RawrApp {
                     .installed_denoise_size_bytes(id)
                     .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
                     .unwrap_or_else(|| format!("~{} MB", spec.approx_size_mb));
-                self.status_banner = Some(format!("Imported {} ({size_mb}).", spec.name));
+                self.status_banner = Some(tr_format!("Imported {0} ({1}).", spec.name, size_mb));
             }
             Err(e) => {
-                self.error = Some(format!("Failed to import {}: {e}", spec.name));
+                self.error = Some(tr_format!("Failed to import {0}: {1}", spec.name, e));
             }
         }
     }
@@ -5674,10 +5948,10 @@ impl RawrApp {
             Ok(()) => {
                 self.develop_state.invalidate_model_status_cache();
                 self.error = None;
-                self.status_banner = Some(format!("Removed {}.", spec.name));
+                self.status_banner = Some(tr_format!("Removed {0}.", spec.name));
             }
             Err(e) => {
-                self.error = Some(format!("Failed to delete {}: {e}", spec.name));
+                self.error = Some(tr_format!("Failed to delete {0}: {1}", spec.name, e));
             }
         }
     }
@@ -5687,8 +5961,8 @@ impl RawrApp {
             return;
         }
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Import ONNX Model (.onnx)")
-            .add_filter("ONNX Model", &["onnx"])
+            .set_title(tr("Import ONNX Model (.onnx)"))
+            .add_filter(tr("ONNX Model"), &["onnx"])
             .pick_file()
         else {
             return;
@@ -5712,10 +5986,10 @@ impl RawrApp {
                     .installed_size_bytes_for_tier(kind, tier)
                     .map(|b| format!("{:.1} MB", b as f64 / (1024.0 * 1024.0)))
                     .unwrap_or_else(|| format!("~{} MB", spec.approx_size_mb));
-                self.status_banner = Some(format!("Imported {} ({size_mb}).", spec.name));
+                self.status_banner = Some(tr_format!("Imported {0} ({1}).", spec.name, size_mb));
             }
             Err(e) => {
-                self.error = Some(format!("Failed to import {}: {e}", spec.name));
+                self.error = Some(tr_format!("Failed to import {0}: {1}", spec.name, e));
             }
         }
     }
@@ -5733,13 +6007,13 @@ impl RawrApp {
             Ok(()) => {
                 self.develop_state.invalidate_model_status_cache();
                 self.error = None;
-                self.status_banner = Some(format!(
-                    "Removed {} (reverted to Built-in Fallback).",
+                self.status_banner = Some(tr_format!(
+                    "Removed {0} (reverted to Built-in Fallback).",
                     spec.name
                 ));
             }
             Err(e) => {
-                self.error = Some(format!("Failed to delete {}: {e}", spec.name));
+                self.error = Some(tr_format!("Failed to delete {0}: {1}", spec.name, e));
             }
         }
     }
@@ -5749,22 +6023,25 @@ impl RawrApp {
             return;
         }
         let Some(paths) = rfd::FileDialog::new()
-            .set_title("Select 2+ Bracketed Photos for HDR Merge")
-            .add_filter("Photos", &[RAW_EXTENSIONS, STANDARD_EXTENSIONS].concat())
-            .add_filter("Camera RAW", RAW_EXTENSIONS)
-            .add_filter("Standard images", STANDARD_EXTENSIONS)
+            .set_title(tr("Select 2+ Bracketed Photos for HDR Merge"))
+            .add_filter(
+                tr("Photos"),
+                &[RAW_EXTENSIONS, STANDARD_EXTENSIONS].concat(),
+            )
+            .add_filter(tr("Camera RAW"), RAW_EXTENSIONS)
+            .add_filter(tr("Standard images"), STANDARD_EXTENSIONS)
             .pick_files()
         else {
             return;
         };
         if paths.len() < 2 {
-            self.error = Some("Select at least 2 bracketed photos for HDR Merge.".into());
+            self.error = Some(tr("Select at least 2 bracketed photos for HDR Merge.").into());
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.pending_merge = Some(PendingMergeJob {
             session_id: self.photo_session_id,
-            label: format!("Merging {} HDR brackets...", paths.len()),
+            label: tr_format!("Merging {0} HDR brackets...", paths.len()),
             rx,
         });
         let ctx = ctx.clone();
@@ -5774,15 +6051,16 @@ impl RawrApp {
                 .map(|p| {
                     let decoded = DecodeChain::new()
                         .decode_path(p)
-                        .map_err(|e| format!("Failed to decode {}: {e}", p.display()))?;
-                    rawr_merge::LinearFrame::from_decoded(&decoded)
-                        .map_err(|e| format!("Failed to prepare HDR frame {}: {e}", p.display()))
+                        .map_err(|e| tr_format!("Failed to decode {0}: {1}", p.display(), e))?;
+                    rawr_merge::LinearFrame::from_decoded(&decoded).map_err(|e| {
+                        tr_format!("Failed to prepare HDR frame {0}: {1}", p.display(), e)
+                    })
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .and_then(|frames| {
                     rawr_merge::hdr::merge_hdr_brackets_owned(frames, &HdrMergeOptions::default())
                         .map(Arc::new)
-                        .map_err(|e| format!("HDR merge failed: {e}"))
+                        .map_err(|e| tr_format!("HDR merge failed: {0}", e))
                 });
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -5794,22 +6072,26 @@ impl RawrApp {
             return;
         }
         let Some(paths) = rfd::FileDialog::new()
-            .set_title("Select 2+ Overlapping Photos for Panorama")
-            .add_filter("Photos", &[RAW_EXTENSIONS, STANDARD_EXTENSIONS].concat())
-            .add_filter("Camera RAW", RAW_EXTENSIONS)
-            .add_filter("Standard images", STANDARD_EXTENSIONS)
+            .set_title(tr("Select 2+ Overlapping Photos for Panorama"))
+            .add_filter(
+                tr("Photos"),
+                &[RAW_EXTENSIONS, STANDARD_EXTENSIONS].concat(),
+            )
+            .add_filter(tr("Camera RAW"), RAW_EXTENSIONS)
+            .add_filter(tr("Standard images"), STANDARD_EXTENSIONS)
             .pick_files()
         else {
             return;
         };
         if paths.len() < 2 {
-            self.error = Some("Select at least 2 overlapping photos for Panorama Stitch.".into());
+            self.error =
+                Some(tr("Select at least 2 overlapping photos for Panorama Stitch.").into());
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.pending_merge = Some(PendingMergeJob {
             session_id: self.photo_session_id,
-            label: format!("Stitching {} panorama frames...", paths.len()),
+            label: tr_format!("Stitching {0} panorama frames...", paths.len()),
             rx,
         });
         let ctx = ctx.clone();
@@ -5819,16 +6101,16 @@ impl RawrApp {
                 .map(|p| {
                     let decoded = DecodeChain::new()
                         .decode_path(p)
-                        .map_err(|e| format!("Failed to decode {}: {e}", p.display()))?;
+                        .map_err(|e| tr_format!("Failed to decode {0}: {1}", p.display(), e))?;
                     rawr_merge::LinearFrame::from_decoded(&decoded).map_err(|e| {
-                        format!("Failed to prepare panorama frame {}: {e}", p.display())
+                        tr_format!("Failed to prepare panorama frame {0}: {1}", p.display(), e)
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .and_then(|frames| {
                     rawr_merge::pano::stitch_panorama_owned(frames, &PanoramaOptions::default())
                         .map(Arc::new)
-                        .map_err(|e| format!("Panorama stitch failed: {e}"))
+                        .map_err(|e| tr_format!("Panorama stitch failed: {0}", e))
                 });
             let _ = tx.send(result);
             ctx.request_repaint();
@@ -5846,14 +6128,14 @@ impl RawrApp {
         let paths = self.ordered_selected_paths();
         if paths.len() < 2 {
             self.status_banner =
-                Some("Select 2 or more photos in Library/Filmstrip to Focus Stack".into());
+                Some(tr("Select 2 or more photos in Library/Filmstrip to Focus Stack").into());
             return;
         }
         let out_path = unique_focus_stack_dng_path(&paths[0]);
         let (tx, rx) = mpsc::channel();
         self.focus_stack_rx = Some(rx);
         self.error = None;
-        self.status_banner = Some(format!("Focus stacking {} photos...", paths.len()));
+        self.status_banner = Some(tr_format!("Focus stacking {0} photos...", paths.len()));
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = paths
@@ -5861,12 +6143,12 @@ impl RawrApp {
                 .map(|p| {
                     DecodeChain::new()
                         .decode_path(p)
-                        .map_err(|e| format!("Failed to decode {}: {e}", p.display()))
+                        .map_err(|e| tr_format!("Failed to decode {0}: {1}", p.display(), e))
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .and_then(|frames| {
                     rawr_merge::focus_stack::merge_focus_stack_decoded_owned(frames, &options)
-                        .map_err(|e| format!("Focus Stack failed: {e}"))
+                        .map_err(|e| tr_format!("Focus Stack failed: {0}", e))
                 })
                 .and_then(|merged| match &merged.pixels {
                     DecodedPixels::LinearRec2020F16 { rgba_f16 } => {
@@ -5878,10 +6160,10 @@ impl RawrApp {
                             None,
                         )
                         .map(|()| out_path.clone())
-                        .map_err(|e| format!("Failed to write Focus Stack DNG: {e}"))
+                        .map_err(|e| tr_format!("Failed to write Focus Stack DNG: {0}", e))
                     }
                     DecodedPixels::RawMosaic { .. } => {
-                        Err("Focus Stack returned unexpected mosaic buffer".to_owned())
+                        Err(tr("Focus Stack returned unexpected mosaic buffer").to_owned())
                     }
                 });
             let _ = tx.send(result);
@@ -5903,7 +6185,7 @@ impl RawrApp {
             .fill(theme::BG_PANEL)
             .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
-        egui::Window::new("Focus Stack Options")
+        egui::Window::new(tr("Focus Stack Options"))
             .id(egui::Id::unique("rawr_focus_stack_options_dialog"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -5914,7 +6196,7 @@ impl RawrApp {
             .show(ctx, |ui| {
                 ui.set_min_width(340.0);
                 ui.label(
-                    RichText::new(format!("Selected bracket: {selected_count} photo(s)"))
+                    RichText::new(tr_format!("Selected bracket: {0} photo(s)", selected_count))
                         .size(11.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -5924,27 +6206,27 @@ impl RawrApp {
 
                 ui.checkbox(
                     &mut self.focus_stack_options.align_frames,
-                    "Align Frames (Ward MTB)",
+                    tr("Align Frames (Ward MTB)"),
                 )
                 .on_hover_text(
-                    "Compensate translation drift between focus steps before fusing.",
+                    tr("Compensate translation drift between focus steps before fusing."),
                 );
                 ui.add_enabled(
                     self.focus_stack_options.align_frames,
                     egui::Checkbox::new(
                         &mut self.focus_stack_options.compensate_breathing,
-                        "Compensate Focus Breathing (Scale)",
+                        tr("Compensate Focus Breathing (Scale)"),
                     ),
                 )
                 .on_hover_text(
-                    "Compensate radial magnification shift (lens focus breathing) across focus planes.",
+                    tr("Compensate radial magnification shift (lens focus breathing) across focus planes."),
                 );
                 ui.checkbox(
                     &mut self.focus_stack_options.use_pyramid_fusion,
-                    "Multi-Scale Pyramid Fusion",
+                    tr("Multi-Scale Pyramid Fusion"),
                 )
                 .on_hover_text(
-                    "Use Burt-Adelson multi-scale Laplacian pyramid fusion for halo-free transitions.",
+                    tr("Use Burt-Adelson multi-scale Laplacian pyramid fusion for halo-free transitions."),
                 );
 
                 ui.add_space(6.0);
@@ -5952,14 +6234,14 @@ impl RawrApp {
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Smooth Radius").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Smooth Radius")).color(theme::TEXT_MUTED));
                         ui.add(
                             egui::Slider::new(&mut self.focus_stack_options.smooth_radius, 0..=12)
                                 .suffix(" px"),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Sharpness Power").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Sharpness Power")).color(theme::TEXT_MUTED));
                         ui.add(
                             egui::Slider::new(
                                 &mut self.focus_stack_options.sharpness_power,
@@ -5974,7 +6256,7 @@ impl RawrApp {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new(
-                            "Select 2 or more photos in Library/Filmstrip to Focus Stack.",
+                            tr("Select 2 or more photos in Library/Filmstrip to Focus Stack."),
                         )
                         .size(11.0)
                         .color(Color32::from_rgb(234, 179, 8)),
@@ -5986,14 +6268,14 @@ impl RawrApp {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let run_label = format!("Run Focus Stack ({selected_count} photos)");
+                        let run_label = tr_format!("Run Focus Stack ({0} photos)", selected_count);
                         if ui
                             .add_enabled(selected_count >= 2 && !busy, egui::Button::new(run_label))
                             .clicked()
                         {
                             run_clicked = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             cancel_clicked = true;
                         }
                     });
@@ -6044,16 +6326,16 @@ impl RawrApp {
 
     fn start_compose_ai_mask(&mut self, layer_id: String, kind: ComposeAiMaskKind, ctx: &Context) {
         if self.compose_ai_rx.is_some() {
-            self.compose.status_note = Some("AI mask task already running...".to_owned());
+            self.compose.status_note = Some(tr("AI mask task already running...").to_owned());
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_compose_base_rgba16() else {
-            self.error = Some("No developed image available for Compose AI masking.".into());
+            self.error = Some(tr("No developed image available for Compose AI masking.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note = Some(format!("Generating {} mask...", kind.label()));
+        self.compose.status_note = Some(tr_format!("Generating {0} mask...", tr(kind.label())));
         let model_manager = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -6105,16 +6387,17 @@ impl RawrApp {
 
     fn start_compose_ai_sky_replacement(&mut self, preset: BuiltinSkyPreset, ctx: &Context) {
         if self.compose_ai_rx.is_some() {
-            self.compose.status_note = Some("AI mask task already running...".to_owned());
+            self.compose.status_note = Some(tr("AI mask task already running...").to_owned());
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_compose_base_rgba16() else {
-            self.error = Some("No developed image available for AI Sky Replacement.".into());
+            self.error = Some(tr("No developed image available for AI Sky Replacement.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note = Some(format!("Generating AI Sky '{}'...", preset.label()));
+        self.compose.status_note =
+            Some(tr_format!("Generating AI Sky '{0}'...", tr(preset.label())));
         let model_manager = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -6217,16 +6500,17 @@ impl RawrApp {
 
     fn start_compose_ai_selection(&mut self, kind: ComposeAiMaskKind, ctx: &Context) {
         if self.compose_ai_rx.is_some() {
-            self.compose.status_note = Some("AI mask task already running...".to_owned());
+            self.compose.status_note = Some(tr("AI mask task already running...").to_owned());
             return;
         }
         let Some((w, h, rgba16)) = self.readback_or_compose_base_rgba16() else {
-            self.error = Some("No developed image available for Compose AI selection.".into());
+            self.error = Some(tr("No developed image available for Compose AI selection.").into());
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note = Some(format!("Generating {} selection...", kind.label()));
+        self.compose.status_note =
+            Some(tr_format!("Generating {0} selection...", tr(kind.label())));
         let model_manager = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -6277,29 +6561,29 @@ impl RawrApp {
 
     fn start_compose_content_aware_fill(&mut self, ctx: &Context) {
         if self.compose_ai_rx.is_some() {
-            self.compose.status_note = Some("AI task already running...".to_owned());
+            self.compose.status_note = Some(tr("AI task already running...").to_owned());
             return;
         }
         let Some(sel) = self.compose.selection.clone() else {
             self.compose.status_note =
-                Some("Create a selection first to run Content-Aware Fill.".to_owned());
+                Some(tr("Create a selection first to run Content-Aware Fill.").to_owned());
             return;
         };
         if sel.width == 0 || sel.height == 0 || sel.alpha_r8.is_empty() {
             self.compose.status_note =
-                Some("Create a selection first to run Content-Aware Fill.".to_owned());
+                Some(tr("Create a selection first to run Content-Aware Fill.").to_owned());
             return;
         }
         let gpu_pair = self.render_state.as_ref().map(|rs| (&rs.device, &rs.queue));
         let Some((w, h, comp_rgba8)) = self.compose.current_uncropped_composite_rgba8(gpu_pair)
         else {
-            self.error = Some("No composite available for Content-Aware Fill.".into());
+            self.error = Some(tr("No composite available for Content-Aware Fill.").into());
             return;
         };
         let rgba16_srgb: Vec<u16> = comp_rgba8.par_iter().map(|&b| u16::from(b) * 257).collect();
         let (tx, rx) = mpsc::channel();
         self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note = Some("Running Content-Aware Fill...".to_owned());
+        self.compose.status_note = Some(tr("Running Content-Aware Fill...").to_owned());
         let model_manager = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -6338,8 +6622,8 @@ impl RawrApp {
             .map(ComposeDocument::sidecar_path_for)
             .or_else(|| {
                 rfd::FileDialog::new()
-                    .set_title("Save Compose Layer Sidecar (.rawrcomp)")
-                    .add_filter("RAWr Compose Sidecar", &["rawrcomp"])
+                    .set_title(tr("Save Compose Layer Sidecar (.rawrcomp)"))
+                    .add_filter(tr("RAWr Compose Sidecar"), &["rawrcomp"])
                     .set_file_name("untitled.rawrcomp")
                     .save_file()
             });
@@ -6353,25 +6637,25 @@ impl RawrApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                let msg = format!("Saved Compose sidecar: {name}");
+                let msg = tr_format!("Saved Compose sidecar: {0}", name);
                 self.compose.status_note = Some(msg.clone());
                 self.error = None;
                 self.status_banner = Some(msg);
             }
             Err(e) => {
-                self.error = Some(format!("Failed to save .rawrcomp: {e}"));
+                self.error = Some(tr_format!("Failed to save .rawrcomp: {0}", e));
             }
         }
     }
 
     fn export_compose_multilayer_psd(&mut self, ctx: &Context) {
         if self.compose_export_rx.is_some() {
-            self.compose.status_note = Some("Compose export already running...".to_owned());
+            self.compose.status_note = Some(tr("Compose export already running...").to_owned());
             return;
         }
         self.sync_compose_base();
         if self.decoded.is_none() && self.compose.base_rgba8_slice().is_none() {
-            self.error = Some("No image loaded to export multi-layer PSD.".into());
+            self.error = Some(tr("No image loaded to export multi-layer PSD.").into());
             return;
         }
         let default_name = self
@@ -6381,8 +6665,8 @@ impl RawrApp {
             .map(|s| format!("{}_layers.psd", s.to_string_lossy()))
             .unwrap_or_else(|| "compose_layers.psd".to_owned());
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Export Multi-Layer PSD")
-            .add_filter("PSD Document", &["psd"])
+            .set_title(tr("Export Multi-Layer PSD"))
+            .add_filter(tr("PSD Document"), &["psd"])
             .set_file_name(&default_name)
             .save_file()
         else {
@@ -6406,7 +6690,7 @@ impl RawrApp {
         let (tx, rx) = mpsc::channel();
         self.compose_export_rx = Some(rx);
         self.error = None;
-        let msg = "Exporting Multi-Layer PSD...".to_owned();
+        let msg = tr("Exporting Multi-Layer PSD...").to_owned();
         self.compose.status_note = Some(msg.clone());
         self.status_banner = Some(msg);
         let ctx = ctx.clone();
@@ -6439,7 +6723,9 @@ impl RawrApp {
             drop(gpu_opt);
             drop(decoded_opt);
             let Some((full_w, full_h, full_base_rgba8)) = full_base else {
-                let _ = tx.send(Err("No image loaded to export multi-layer PSD.".to_owned()));
+                let _ = tx.send(Err(
+                    tr("No image loaded to export multi-layer PSD.").to_owned()
+                ));
                 ctx.request_repaint();
                 return;
             };
@@ -6478,12 +6764,15 @@ impl RawrApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                format!(
-                    "Exported Multi-Layer PSD ({out_w}x{out_h}, {} layers): {name}",
-                    psd_layers.len()
+                tr_format!(
+                    "Exported Multi-Layer PSD ({0}x{1}, {2} layers): {3}",
+                    out_w,
+                    out_h,
+                    psd_layers.len(),
+                    name
                 )
             })
-            .map_err(|e| format!("Multi-Layer PSD export failed: {e}"));
+            .map_err(|e| tr_format!("Multi-Layer PSD export failed: {0}", e));
             let _ = tx.send(res);
             ctx.request_repaint();
         });
@@ -6491,19 +6780,19 @@ impl RawrApp {
 
     fn import_compose_psd(&mut self, ctx: &Context) {
         if self.pending_compose_psd_import.is_some() {
-            self.compose.status_note = Some("PSD import already in progress...".to_owned());
+            self.compose.status_note = Some(tr("PSD import already in progress...").to_owned());
             return;
         }
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Open Multi-Layer PSD")
-            .add_filter("PSD Document", &["psd"])
+            .set_title(tr("Open Multi-Layer PSD"))
+            .add_filter(tr("PSD Document"), &["psd"])
             .pick_file()
         else {
             return;
         };
         let (tx, rx) = mpsc::channel();
         self.pending_compose_psd_import = Some((self.photo_session_id, rx));
-        let msg = "Opening Multi-Layer PSD...".to_owned();
+        let msg = tr("Opening Multi-Layer PSD...").to_owned();
         self.compose.status_note = Some(msg.clone());
         self.status_banner = Some(msg);
         let ctx = ctx.clone();
@@ -6516,8 +6805,8 @@ impl RawrApp {
 
     fn import_compose_image_layer(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Import Image Layer")
-            .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff", "webp"])
+            .set_title(tr("Import Image Layer"))
+            .add_filter(tr("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "webp"])
             .pick_file()
         else {
             return;
@@ -6527,12 +6816,12 @@ impl RawrApp {
 
     fn export_compose_flattened(&mut self, ctx: &Context) {
         if self.compose_export_rx.is_some() {
-            self.compose.status_note = Some("Compose export already running...".to_owned());
+            self.compose.status_note = Some(tr("Compose export already running...").to_owned());
             return;
         }
         self.sync_compose_base();
         if self.decoded.is_none() && self.compose.base_rgba8_slice().is_none() {
-            self.error = Some("No composite available to export.".into());
+            self.error = Some(tr("No composite available to export.").into());
             return;
         }
         let default_name = self
@@ -6542,10 +6831,10 @@ impl RawrApp {
             .map(|s| format!("{}_compose.png", s.to_string_lossy()))
             .unwrap_or_else(|| "compose_export.png".to_owned());
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Export Flattened Composite")
-            .add_filter("PNG Image", &["png"])
-            .add_filter("JPEG Image", &["jpg", "jpeg"])
-            .add_filter("TIFF Image", &["tif", "tiff"])
+            .set_title(tr("Export Flattened Composite"))
+            .add_filter(tr("PNG Image"), &["png"])
+            .add_filter(tr("JPEG Image"), &["jpg", "jpeg"])
+            .add_filter(tr("TIFF Image"), &["tif", "tiff"])
             .set_file_name(&default_name)
             .save_file()
         else {
@@ -6586,7 +6875,7 @@ impl RawrApp {
         let (tx, rx) = mpsc::channel();
         self.compose_export_rx = Some(rx);
         self.error = None;
-        let msg = "Exporting flattened composite...".to_owned();
+        let msg = tr("Exporting flattened composite...").to_owned();
         self.compose.status_note = Some(msg.clone());
         self.status_banner = Some(msg);
         let ctx = ctx.clone();
@@ -6602,7 +6891,7 @@ impl RawrApp {
                     &mut gpu_opt,
                 )
             else {
-                let _ = tx.send(Err("No composite available to export.".to_owned()));
+                let _ = tx.send(Err(tr("No composite available to export.").to_owned()));
                 ctx.request_repaint();
                 return;
             };
@@ -6651,9 +6940,14 @@ impl RawrApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| final_path.display().to_string());
-                format!("Exported flattened composite ({out_w}x{out_h}): {name}")
+                tr_format!(
+                    "Exported flattened composite ({0}x{1}): {2}",
+                    out_w,
+                    out_h,
+                    name
+                )
             })
-            .map_err(|e| format!("Flattened export failed: {e}"));
+            .map_err(|e| tr_format!("Flattened export failed: {0}", e));
             let _ = tx.send(res);
             ctx.request_repaint();
         });
@@ -6674,15 +6968,15 @@ impl RawrApp {
         }
         if let Some(layer_id) = out.pick_custom_sky_for_layer
             && let Some(path) = rfd::FileDialog::new()
-                .set_title("Choose Custom Sky Image")
-                .add_filter("Images", &["png", "jpg", "jpeg", "tif", "tiff", "webp"])
+                .set_title(tr("Choose Custom Sky Image"))
+                .add_filter(tr("Images"), &["png", "jpg", "jpeg", "tif", "tiff", "webp"])
                 .pick_file()
         {
             self.compose.set_custom_sky_path_for_layer(&layer_id, path);
         }
         if let Some(layer_id) = out.pick_lut_for_layer
             && let Some(path) = rfd::FileDialog::new()
-                .set_title("Load 3D LUT (.cube)")
+                .set_title(tr("Load 3D LUT (.cube)"))
                 .add_filter("3D LUT", &["cube"])
                 .pick_file()
         {
@@ -6708,8 +7002,8 @@ impl RawrApp {
         }
         if out.release_gpu_memory {
             self.compose.release_gpu_resources();
-            self.compose.status_note = Some("Released Compose GPU memory".to_owned());
-            self.status_banner = Some("Released Compose GPU memory".to_owned());
+            self.compose.status_note = Some(tr("Released Compose GPU memory").to_owned());
+            self.status_banner = Some(tr("Released Compose GPU memory").to_owned());
         }
     }
 
@@ -6769,7 +7063,7 @@ impl RawrApp {
                             );
                         }
                     }
-                    Err(e) => self.error = Some(format!("Soft proof LUT error: {e}")),
+                    Err(e) => self.error = Some(tr_format!("Soft proof LUT error: {0}", e)),
                 }
             }
         }
@@ -6779,7 +7073,7 @@ impl RawrApp {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                self.error = Some(format!("Could not read ICC profile: {e}"));
+                self.error = Some(tr_format!("Could not read ICC profile: {0}", e));
                 return;
             }
         };
@@ -6789,7 +7083,7 @@ impl RawrApp {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Custom ICC".to_owned());
+                    .unwrap_or_else(|| tr("Custom ICC").to_owned());
                 self.soft_proof_custom_icc_bytes = Some(bytes);
                 self.soft_proof_target = SoftProofTarget::CustomIcc(name);
                 if let Some(rs) = &self.render_state
@@ -6802,7 +7096,7 @@ impl RawrApp {
                     p.set_soft_proof(&rs.device, &rs.queue, Some(&proof), self.gamut_warning);
                 }
             }
-            Err(e) => self.error = Some(format!("Invalid printer ICC profile: {e}")),
+            Err(e) => self.error = Some(tr_format!("Invalid printer ICC profile: {0}", e)),
         }
     }
 
@@ -6833,7 +7127,7 @@ impl RawrApp {
                                 );
                             }
                         }
-                        Err(e) => self.error = Some(format!("Soft proof LUT error: {e}")),
+                        Err(e) => self.error = Some(tr_format!("Soft proof LUT error: {0}", e)),
                     }
                 }
             }
@@ -6858,12 +7152,12 @@ impl RawrApp {
         let label = self
             .soft_proof_target
             .short_label()
-            .unwrap_or_else(|| "Soft Proof".to_owned());
+            .unwrap_or_else(|| tr("Soft Proof").to_owned());
         self.sidecar
-            .create_virtual_copy(format!("Proof Copy ({label})"));
+            .create_virtual_copy(tr_format!("Proof Copy ({0})", label));
         self.reset_version();
         self.persist();
-        self.status_banner = Some("Created Proof Copy".to_owned());
+        self.status_banner = Some(tr("Created Proof Copy").to_owned());
     }
 
     fn set_gamut_warning(&mut self, enabled: bool) {
@@ -6888,7 +7182,7 @@ impl RawrApp {
         let Some(profile) = discover_system_display_icc() else {
             self.display_icc = DisplayIccState::StandardSrgb;
             self.error =
-                Some("No calibrated OS display ICC profile found; using standard sRGB.".into());
+                Some(tr("No calibrated OS display ICC profile found; using standard sRGB.").into());
             return;
         };
         match build_display_lut_from_icc(&profile.icc_bytes, 33) {
@@ -6904,7 +7198,9 @@ impl RawrApp {
                     p.set_display_icc_lut(&rs.device, &rs.queue, Some(&lut));
                 }
             }
-            Err(e) => self.error = Some(format!("Failed to build system monitor ICC LUT: {e}")),
+            Err(e) => {
+                self.error = Some(tr_format!("Failed to build system monitor ICC LUT: {0}", e))
+            }
         }
     }
 
@@ -6912,7 +7208,7 @@ impl RawrApp {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                self.error = Some(format!("Could not read monitor ICC file: {e}"));
+                self.error = Some(tr_format!("Could not read monitor ICC file: {0}", e));
                 return;
             }
         };
@@ -6922,7 +7218,7 @@ impl RawrApp {
                     .file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "Custom Monitor ICC".to_owned());
+                    .unwrap_or_else(|| tr("Custom Monitor ICC").to_owned());
                 self.display_icc = DisplayIccState::CustomIcc(name);
                 if let Some(rs) = &self.render_state
                     && let Some(p) = rs
@@ -6934,7 +7230,7 @@ impl RawrApp {
                     p.set_display_icc_lut(&rs.device, &rs.queue, Some(&lut));
                 }
             }
-            Err(e) => self.error = Some(format!("Invalid monitor ICC profile: {e}")),
+            Err(e) => self.error = Some(tr_format!("Invalid monitor ICC profile: {0}", e)),
         }
     }
 
@@ -6954,17 +7250,18 @@ impl RawrApp {
     fn proof_badge_text(&self) -> Option<String> {
         let paper_suffix =
             if self.soft_proof_simulate_paper_ink && self.soft_proof_target.is_active() {
-                "  |  PAPER & INK"
+                tr("  |  PAPER & INK")
             } else {
                 ""
             };
-        match (self.soft_proof_target.short_label(), self.gamut_warning) {
-            (Some(label), true) => Some(format!(
-                "SOFT PROOF: {label}{paper_suffix}  \u{b7}  GAMUT WARNING"
-            )),
-            (Some(label), false) => Some(format!("SOFT PROOF: {label}{paper_suffix}")),
-            (None, true) => Some("GAMUT WARNING".to_owned()),
-            (None, false) => None,
+        let proof = self
+            .soft_proof_target
+            .short_label()
+            .map(|label| tr_format!("SOFT PROOF: {0}{1}", label, paper_suffix));
+        match (proof, self.gamut_warning) {
+            (Some(proof), true) => Some(format!("{proof}  ·  {}", tr("GAMUT WARNING"))),
+            (None, true) => Some(tr("GAMUT WARNING").to_owned()),
+            (proof, false) => proof,
         }
     }
 
@@ -7098,11 +7395,12 @@ impl RawrApp {
                     );
                     self.recipe.temperature = new_temp;
                     self.recipe.tint = new_tint;
-                    self.commit_with_label("WB Eyedropper");
+                    self.commit_with_label(tr("WB Eyedropper"));
                     self.gpu_dirty = true;
-                    self.status_banner = Some(format!(
-                        "White Balance sampled: Temp {:+.0}, Tint {:+.0}",
-                        new_temp, new_tint
+                    self.status_banner = Some(tr_format!(
+                        "White Balance sampled: Temp {0}, Tint {1}",
+                        format_args!("{:+.0}", new_temp),
+                        format_args!("{:+.0}", new_tint)
                     ));
                 }
             }
@@ -7142,26 +7440,26 @@ impl RawrApp {
                 }
                 if committed {
                     self.tat_drag_rgb = None;
-                    self.commit_with_label(format!("Targeted {}", target.label()));
+                    self.commit_with_label(tr_format!("Targeted {0}", tr(target.label())));
                     self.gpu_dirty = true;
                 }
             }
             CanvasAction::PickPointColor { uv } => {
                 if let Some(rgb) = self.sample_active_rgb_at_uv(uv) {
                     if self.recipe.point_colors.len() >= 8 {
-                        self.error = Some("Maximum of 8 Point Color swatches reached.".into());
+                        self.error = Some(tr("Maximum of 8 Point Color swatches reached.").into());
                     } else {
                         let swatch = canvas::rgb_to_point_color_swatch(rgb);
                         self.recipe.point_colors.push(swatch);
                         let idx = self.recipe.point_colors.len() - 1;
                         self.develop_state.selected_point_color = Some(idx);
                         self.canvas.tool = ActiveCanvasTool::PanZoom;
-                        self.commit_with_label("Add Point Color");
+                        self.commit_with_label(tr("Add Point Color"));
                         self.gpu_dirty = true;
-                        self.status_banner = Some(format!(
-                            "Added Point Color swatch #{} (Hue {:.0} deg)",
+                        self.status_banner = Some(tr_format!(
+                            "Added Point Color swatch #{0} (Hue {1} deg)",
                             idx + 1,
-                            self.recipe.point_colors[idx].src_hue_deg
+                            format_args!("{:.0}", self.recipe.point_colors[idx].src_hue_deg)
                         ));
                     }
                 }
@@ -7170,9 +7468,12 @@ impl RawrApp {
                 let depth = self.sample_lens_blur_depth_at_uv(uv);
                 self.recipe.lens_blur.focal_depth = depth;
                 self.recipe.lens_blur.enabled = true;
-                self.commit_with_label("Lens Blur Focus");
+                self.commit_with_label(tr("Lens Blur Focus"));
                 self.gpu_dirty = true;
-                self.status_banner = Some(format!("Lens Blur focus depth set to {:.2}", depth));
+                self.status_banner = Some(tr_format!(
+                    "Lens Blur focus depth set to {0}",
+                    format_args!("{:.2}", depth)
+                ));
             }
             CanvasAction::SolveGuidedUpright => {
                 self.run_guided_upright_solver();
@@ -7605,7 +7906,11 @@ impl RawrApp {
                 "Failed to persist uncommitted edits for {}: {e}",
                 path.display()
             );
-            self.error = Some(format!("Could not save edits for {} - {e}", path.display()));
+            self.error = Some(tr_format!(
+                "Could not save edits for {0} - {1}",
+                path.display(),
+                e
+            ));
         } else {
             self.sync_active_entry_in_place(&path);
         }
@@ -7614,7 +7919,11 @@ impl RawrApp {
     fn persist(&mut self) {
         if let Some(path) = self.selected.clone() {
             if let Err(e) = self.catalog.persist_sidecar(&path, &self.sidecar) {
-                self.error = Some(format!("Could not save edits for {} - {e}", path.display()));
+                self.error = Some(tr_format!(
+                    "Could not save edits for {0} - {1}",
+                    path.display(),
+                    e
+                ));
             } else {
                 self.sync_active_entry_in_place(&path);
             }
@@ -7681,11 +7990,12 @@ impl RawrApp {
             (hist.total_pixels > 0).then_some(hist.luma)
         });
         apply_auto_tone_to_recipe(&mut self.recipe, luma_hist.as_ref());
-        self.commit_with_label("Auto Tone");
+        self.commit_with_label(tr("Auto Tone"));
         self.gpu_dirty = true;
-        self.status_banner = Some(format!(
-            "Auto Tone applied (Exposure {:+.2} EV, Contrast {:+.0}).",
-            self.recipe.exposure, self.recipe.contrast
+        self.status_banner = Some(tr_format!(
+            "Auto Tone applied (Exposure {0} EV, Contrast {1}).",
+            format_args!("{:+.2}", self.recipe.exposure),
+            format_args!("{:+.0}", self.recipe.contrast)
         ));
     }
 
@@ -7696,9 +8006,9 @@ impl RawrApp {
         self.clear_active_preset();
         self.recipe.reset_adjustments();
         self.reset_tool();
-        self.commit_with_label("Reset All Settings");
+        self.commit_with_label(tr("Reset All Settings"));
         self.gpu_dirty = true;
-        self.status_banner = Some("Reset all develop settings.".into());
+        self.status_banner = Some(tr("All develop settings have been reset.").into());
     }
 
     fn activate_mask_tool(&mut self, kind: MaskToolKind) {
@@ -7739,7 +8049,10 @@ impl RawrApp {
             Some(i) if i < self.recipe.masks.len() => i,
             _ => {
                 if self.recipe.masks.len() >= MAX_LOCAL_MASKS {
-                    self.error = Some(format!("Maximum of {MAX_LOCAL_MASKS} local masks reached."));
+                    self.error = Some(tr_format!(
+                        "Maximum of {0} local masks reached.",
+                        MAX_LOCAL_MASKS
+                    ));
                     return;
                 }
                 let idx = self.recipe.masks.len();
@@ -7806,7 +8119,7 @@ impl RawrApp {
         F: FnOnce(&CatalogService) -> BulkEditOutcome + Send + 'static,
     {
         if self.pending_bulk_edit.is_some() {
-            self.status_banner = Some("Bulk photo update already in progress...".to_owned());
+            self.status_banner = Some(tr("Bulk photo update already in progress...").to_owned());
             return;
         }
         let cache_root = self.catalog.cache_root().to_path_buf();
@@ -7814,13 +8127,13 @@ impl RawrApp {
         let ctx_bg = self.last_ctx.clone();
         let (tx, rx) = mpsc::channel();
         self.pending_bulk_edit = Some((scope_sid, rx));
-        self.status_banner = Some(format!("Updating {total} photos..."));
+        self.status_banner = Some(tr_format!("Updating {0} photos...", total));
         std::thread::spawn(move || {
             let outcome = match CatalogService::new(&cache_root) {
                 Ok(svc) => work(&svc),
                 Err(e) => BulkEditOutcome {
-                    summary: format!("Failed to update {total} photos."),
-                    first_error: Some(format!("Could not open catalog for bulk update: {e}")),
+                    summary: tr_format!("Failed to update {0} photos.", total),
+                    first_error: Some(tr_format!("Could not open catalog for bulk update: {0}", e)),
                     modified_paths: Vec::new(),
                 },
             };
@@ -7843,14 +8156,15 @@ impl RawrApp {
                 let label = apply_quick_develop_op(&mut self.recipe, &op);
                 self.commit_with_label(label.clone());
                 self.gpu_dirty = true;
-                self.status_banner = Some(format!("Quick Develop: {label}."));
+                self.status_banner = Some(tr_format!("Quick Develop: {0}.", label));
             }
             return;
         }
 
         if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
             if self.pending_bulk_edit.is_some() {
-                self.status_banner = Some("Bulk photo update already in progress...".to_owned());
+                self.status_banner =
+                    Some(tr("Bulk photo update already in progress...").to_owned());
                 return;
             }
             let total = targets.len();
@@ -7871,9 +8185,10 @@ impl RawrApp {
                         active_saved = 1;
                     }
                     Err(e) => {
-                        active_error = Some(format!(
-                            "Could not apply Quick Develop to {} - {e}",
-                            sel.display()
+                        active_error = Some(tr_format!(
+                            "Could not apply Quick Develop to {0} - {1}",
+                            sel.display(),
+                            e
                         ));
                     }
                 }
@@ -7889,9 +8204,10 @@ impl RawrApp {
                     last_label = apply_quick_develop_op(doc.active_recipe_mut(), &op);
                     if let Err(e) = svc.persist_sidecar(&path, &doc) {
                         if first_error.is_none() {
-                            first_error = Some(format!(
-                                "Could not apply Quick Develop to {} - {e}",
-                                path.display()
+                            first_error = Some(tr_format!(
+                                "Could not apply Quick Develop to {0} - {1}",
+                                path.display(),
+                                e
                             ));
                         }
                     } else {
@@ -7900,7 +8216,11 @@ impl RawrApp {
                     }
                 }
                 BulkEditOutcome {
-                    summary: format!("Quick Develop ({last_label}) applied to {count} photo(s)."),
+                    summary: tr_format!(
+                        "Quick Develop ({0}) applied to {1} photo(s).",
+                        last_label,
+                        count
+                    ),
                     first_error,
                     modified_paths,
                 }
@@ -7917,9 +8237,10 @@ impl RawrApp {
                 self.sidecar.active_recipe_mut().clone_from(&self.recipe);
                 self.gpu_dirty = true;
                 if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                    self.error = Some(format!(
-                        "Could not apply Quick Develop to {} - {e}",
-                        path.display()
+                    self.error = Some(tr_format!(
+                        "Could not apply Quick Develop to {0} - {1}",
+                        path.display(),
+                        e
                     ));
                 } else {
                     count += 1;
@@ -7928,9 +8249,10 @@ impl RawrApp {
                 let mut doc = load_sidecar(path);
                 last_label = apply_quick_develop_op(doc.active_recipe_mut(), &op);
                 if let Err(e) = self.catalog.persist_sidecar(path, &doc) {
-                    self.error = Some(format!(
-                        "Could not apply Quick Develop to {} - {e}",
-                        path.display()
+                    self.error = Some(tr_format!(
+                        "Could not apply Quick Develop to {0} - {1}",
+                        path.display(),
+                        e
                     ));
                 } else {
                     count += 1;
@@ -7939,39 +8261,41 @@ impl RawrApp {
         }
         self.refresh();
         if count > 0 {
-            self.status_banner = Some(format!(
-                "Quick Develop ({last_label}) applied to {count} photo(s)."
+            self.status_banner = Some(tr_format!(
+                "Quick Develop ({0}) applied to {1} photo(s).",
+                last_label,
+                count
             ));
         }
     }
 
     fn filmstrip_scope_label(&self) -> String {
         match &self.scope {
-            CatalogScope::AllPhotos => "All Photos".to_owned(),
-            CatalogScope::QuickCollection => "Quick Collection".to_owned(),
+            CatalogScope::AllPhotos => tr("All Photos").to_owned(),
+            CatalogScope::QuickCollection => tr("Quick Collection").to_owned(),
             CatalogScope::Folder(dir) | CatalogScope::FolderRecursive(dir) => {
                 let name = dir
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| dir.display().to_string());
-                format!("Folder: {name}")
+                tr_format!("Folder: {0}", name)
             }
-            CatalogScope::Album(id) => format!("Album: {}", self.album_name(*id)),
+            CatalogScope::Album(id) => tr_format!("Album: {0}", self.album_name(*id)),
             CatalogScope::SmartCollection(id) => {
                 let name = self
                     .smart_collections
                     .iter()
                     .find(|s| s.id == *id)
                     .map(|s| s.name.as_str())
-                    .unwrap_or("Smart Album");
-                format!("Smart: {name}")
+                    .unwrap_or(tr("Smart Album"));
+                tr_format!("Smart: {0}", name)
             }
             CatalogScope::Person(id) => {
                 if let Some(person) = self.people.iter().find(|p| p.id == *id) {
-                    format!("Person: {}", person.name)
+                    tr_format!("Person: {0}", person.name)
                 } else {
-                    format!("Person #{id}")
+                    tr_format!("Person #{0}", id)
                 }
             }
             CatalogScope::PublishService(id) => {
@@ -7981,8 +8305,8 @@ impl RawrApp {
                     .iter()
                     .find(|s| s.id == *id)
                     .map(|s| s.name.as_str())
-                    .unwrap_or("Publish Service");
-                format!("Publish: {name}")
+                    .unwrap_or(tr("Publish Service"));
+                tr_format!("Publish: {0}", name)
             }
         }
     }
@@ -8009,7 +8333,7 @@ impl RawrApp {
         let imported_count = done.imported_paths.len();
         if imported_count > 0 {
             if let Err(e) = self.catalog.index_paths(&done.imported_paths) {
-                self.error = Some(format!("Failed to index imported photos: {e}"));
+                self.error = Some(tr_format!("Failed to index imported photos: {0}", e));
             }
             if let Some(album_id) = done.target_album_id {
                 self.bump_albums_revision();
@@ -8017,7 +8341,7 @@ impl RawrApp {
                     .catalog
                     .add_photos_to_album(album_id, &done.imported_paths)
                 {
-                    self.error = Some(format!("Failed to add imported photos to album: {e}"));
+                    self.error = Some(tr_format!("Failed to add imported photos to album: {0}", e));
                 }
             }
             if !done.dest_dir.as_os_str().is_empty() && done.dest_dir.is_dir() {
@@ -8045,16 +8369,16 @@ impl RawrApp {
         }
 
         if !done.errors.is_empty() {
-            self.error = Some(format!(
-                "Import finished with {} error(s): {}",
+            self.error = Some(tr_format!(
+                "Import finished with {0} error(s): {1}",
                 done.errors.len(),
                 done.errors[0]
             ));
         }
-        let mut msg = format!("Imported {imported_count} photo(s)");
+        let mut msg = tr_format!("Imported {0} photo(s)", imported_count);
         if done.skipped_duplicates > 0 {
-            msg.push_str(&format!(
-                " ({} duplicate(s) skipped)",
+            msg.push_str(&tr_format!(
+                " ({0} duplicate(s) skipped)",
                 done.skipped_duplicates
             ));
         }
@@ -8110,7 +8434,8 @@ impl RawrApp {
         }
         if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
             if self.pending_bulk_edit.is_some() {
-                self.status_banner = Some("Bulk photo update already in progress...".to_owned());
+                self.status_banner =
+                    Some(tr("Bulk photo update already in progress...").to_owned());
                 return;
             }
             let mut targets = targets;
@@ -8127,9 +8452,10 @@ impl RawrApp {
                         active_saved = 1;
                     }
                     Err(e) => {
-                        active_error = Some(format!(
-                            "Could not save curation for {} - {e}",
-                            sel.display()
+                        active_error = Some(tr_format!(
+                            "Could not save curation for {0} - {1}",
+                            sel.display(),
+                            e
                         ));
                     }
                 }
@@ -8147,16 +8473,17 @@ impl RawrApp {
                         }
                         Err(e) => {
                             if first_error.is_none() {
-                                first_error = Some(format!(
-                                    "Could not save curation for {} - {e}",
-                                    path.display()
+                                first_error = Some(tr_format!(
+                                    "Could not save curation for {0} - {1}",
+                                    path.display(),
+                                    e
                                 ));
                             }
                         }
                     }
                 }
                 BulkEditOutcome {
-                    summary: format!("Updated curation for {count} photo(s)."),
+                    summary: tr_format!("Updated curation for {0} photo(s).", count),
                     first_error,
                     modified_paths,
                 }
@@ -8167,9 +8494,10 @@ impl RawrApp {
             if self.selected.as_deref() == Some(path.as_path()) {
                 update(&mut self.sidecar.curation);
                 if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                    self.error = Some(format!(
-                        "Could not save curation for {} - {e}",
-                        path.display()
+                    self.error = Some(tr_format!(
+                        "Could not save curation for {0} - {1}",
+                        path.display(),
+                        e
                     ));
                 }
             } else if let Err(e) = self.catalog.update_curation_quick(path, &update) {
@@ -8206,7 +8534,7 @@ impl RawrApp {
             if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
                 if self.pending_bulk_edit.is_some() {
                     self.status_banner =
-                        Some("Bulk photo update already in progress...".to_owned());
+                        Some(tr("Bulk photo update already in progress...").to_owned());
                     return;
                 }
                 let mut targets = targets;
@@ -8218,7 +8546,10 @@ impl RawrApp {
                     && targets.iter().any(|p| p == &sel)
                 {
                     self.recipe.apply_selective(&clip, &mask);
-                    self.push_history_with_label(self.recipe.clone(), "Paste Settings".to_owned());
+                    self.push_history_with_label(
+                        self.recipe.clone(),
+                        tr("Paste Settings").to_owned(),
+                    );
                     self.sidecar.active_recipe_mut().clone_from(&self.recipe);
                     self.gpu_dirty = true;
                     match self.catalog.persist_sidecar(&sel, &self.sidecar) {
@@ -8228,7 +8559,7 @@ impl RawrApp {
                         }
                         Err(e) => {
                             active_error =
-                                Some(format!("Could not paste to {} - {e}", sel.display()));
+                                Some(tr_format!("Could not paste to {0} - {1}", sel.display(), e));
                         }
                     }
                     targets.retain(|p| p != &sel);
@@ -8247,16 +8578,17 @@ impl RawrApp {
                             }
                             Err(e) => {
                                 if first_error.is_none() {
-                                    first_error = Some(format!(
-                                        "Could not paste to {} - {e}",
-                                        path.display()
+                                    first_error = Some(tr_format!(
+                                        "Could not paste to {0} - {1}",
+                                        path.display(),
+                                        e
                                     ));
                                 }
                             }
                         }
                     }
                     BulkEditOutcome {
-                        summary: format!("Pasted develop settings to {count} photo(s)."),
+                        summary: tr_format!("Pasted develop settings to {0} photo(s).", count),
                         first_error,
                         modified_paths,
                     }
@@ -8267,10 +8599,17 @@ impl RawrApp {
             for path in &targets {
                 if self.selected.as_deref() == Some(path.as_path()) {
                     self.recipe.apply_selective(&clip, mask);
-                    self.push_history_with_label(self.recipe.clone(), "Paste Settings".to_owned());
+                    self.push_history_with_label(
+                        self.recipe.clone(),
+                        tr("Paste Settings").to_owned(),
+                    );
                     self.sidecar.active_recipe_mut().clone_from(&self.recipe);
                     if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                        self.error = Some(format!("Could not paste to {} - {e}", path.display()));
+                        self.error = Some(tr_format!(
+                            "Could not paste to {0} - {1}",
+                            path.display(),
+                            e
+                        ));
                     } else {
                         count += 1;
                     }
@@ -8279,14 +8618,21 @@ impl RawrApp {
                     let mut doc = load_sidecar(path);
                     doc.active_recipe_mut().apply_selective(&clip, mask);
                     if let Err(e) = self.catalog.persist_sidecar(path, &doc) {
-                        self.error = Some(format!("Could not paste to {} - {e}", path.display()));
+                        self.error = Some(tr_format!(
+                            "Could not paste to {0} - {1}",
+                            path.display(),
+                            e
+                        ));
                     } else {
                         count += 1;
                     }
                 }
             }
             self.refresh();
-            self.status_banner = Some(format!("Pasted develop settings to {count} photo(s)."));
+            self.status_banner = Some(tr_format!(
+                "Pasted develop settings to {0} photo(s).",
+                count
+            ));
         } else if self.selected.is_some() || self.decoded.is_some() {
             self.recipe.apply_selective(&clip, mask);
             let has_stale_ai = self.recipe.masks.iter().any(|m| m.ai_stale);
@@ -8295,9 +8641,9 @@ impl RawrApp {
             if has_stale_ai {
                 self.pending_auto_update_ai_masks = true;
                 self.status_banner =
-                    Some("Pasted develop settings - recomputing semantic AI masks...".into());
+                    Some(tr("Pasted develop settings - recomputing semantic AI masks...").into());
             } else {
-                self.status_banner = Some("Pasted develop settings.".into());
+                self.status_banner = Some(tr("Pasted develop settings.").into());
             }
         }
     }
@@ -8339,13 +8685,13 @@ impl RawrApp {
                         Err(e) => {
                             if first_error.is_none() {
                                 first_error =
-                                    Some(format!("Could not sync {} - {e}", path.display()));
+                                    Some(tr_format!("Could not sync {0} - {1}", path.display(), e));
                             }
                         }
                     }
                 }
                 BulkEditOutcome {
-                    summary: format!("Synced develop settings to {count} photo(s)."),
+                    summary: tr_format!("Synced develop settings to {0} photo(s).", count),
                     first_error,
                     modified_paths,
                 }
@@ -8357,13 +8703,16 @@ impl RawrApp {
             let mut doc = load_sidecar(path);
             doc.active_recipe_mut().apply_selective(&self.recipe, mask);
             if let Err(e) = self.catalog.persist_sidecar(path, &doc) {
-                self.error = Some(format!("Could not sync {} - {e}", path.display()));
+                self.error = Some(tr_format!("Could not sync {0} - {1}", path.display(), e));
             } else {
                 count += 1;
             }
         }
         self.refresh();
-        self.status_banner = Some(format!("Synced develop settings to {count} photo(s)."));
+        self.status_banner = Some(tr_format!(
+            "Synced develop settings to {0} photo(s).",
+            count
+        ));
     }
 
     fn handle_copy_paste_action(&mut self, action: CopyPasteAction) {
@@ -8372,7 +8721,7 @@ impl RawrApp {
                 self.clipboard_mask = mask;
                 if self.selected.is_some() || self.decoded.is_some() {
                     self.clipboard = Some(self.recipe.clone());
-                    self.status_banner = Some("Copied develop settings to clipboard.".into());
+                    self.status_banner = Some(tr("Copied develop settings to clipboard.").into());
                 }
             }
             CopyPasteAction::Paste(mask) => {
@@ -8396,9 +8745,10 @@ impl RawrApp {
         let count = targets.len();
         if count == 0
             || !confirm(
-                "Sync settings",
-                format!(
-                    "Apply settings to {count} other photos in this scope, including hidden results? Each photo keeps its own geometry, masks and healing."
+                tr("Sync settings"),
+                tr_format!(
+                    "Apply the chosen settings to {0} other photos in the current scope, including hidden results? Any selected adjustments will replace the existing ones.",
+                    count
                 ),
             )
         {
@@ -8418,7 +8768,8 @@ impl RawrApp {
         let mask = self.clipboard_mask;
         if count > BULK_EDIT_ASYNC_THRESHOLD {
             if self.pending_bulk_edit.is_some() {
-                self.status_banner = Some("Bulk photo update already in progress...".to_owned());
+                self.status_banner =
+                    Some(tr("Bulk photo update already in progress...").to_owned());
                 return;
             }
             let source_recipe = self.recipe.clone();
@@ -8438,13 +8789,13 @@ impl RawrApp {
                         Err(e) => {
                             if first_error.is_none() {
                                 first_error =
-                                    Some(format!("Could not sync {} - {e}", path.display()));
+                                    Some(tr_format!("Could not sync {0} - {1}", path.display(), e));
                             }
                         }
                     }
                 }
                 BulkEditOutcome {
-                    summary: format!("Synced settings to {synced} photo(s)."),
+                    summary: tr_format!("Synced settings to {0} photo(s).", synced),
                     first_error,
                     modified_paths,
                 }
@@ -8459,18 +8810,18 @@ impl RawrApp {
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                self.error = Some(format!("Could not sync {name} - {e}"));
+                self.error = Some(tr_format!("Could not sync {0} - {1}", name, e));
             }
         }
         self.refresh();
-        self.status_banner = Some(format!("Synced settings to {count} photo(s)."));
+        self.status_banner = Some(tr_format!("Synced settings to {0} photo(s).", count));
     }
 
     fn trash(&mut self, path: PathBuf, ctx: &Context) {
         if !confirm(
-            "Move to Trash",
-            format!(
-                "Move {} to the system Trash? Its sidecars will stay in the folder.",
+            tr("Move to Trash"),
+            tr_format!(
+                "Move {0} to the system Trash? Its sidecars will stay in the folder.",
                 path.display()
             ),
         ) {
@@ -8513,9 +8864,9 @@ impl RawrApp {
             return;
         }
         if !confirm(
-            "Move to Trash",
-            format!(
-                "Move {} selected photos to the system Trash? Their sidecars will stay in the folder.",
+            tr("Move to Trash"),
+            tr_format!(
+                "Move {0} selected photos to the system Trash? Their sidecars will stay in the folder.",
                 targets.len()
             ),
         ) {
@@ -8534,7 +8885,9 @@ impl RawrApp {
                     }
                     trashed += 1;
                 }
-                Err(e) => self.error = Some(format!("Could not trash {} - {e}", path.display())),
+                Err(e) => {
+                    self.error = Some(tr_format!("Could not trash {0} - {1}", path.display(), e))
+                }
             }
         }
         self.refresh();
@@ -8546,7 +8899,7 @@ impl RawrApp {
             self.select(self.entries.first().map(|e| e.path.clone()), ctx);
         }
         if trashed > 0 {
-            self.status_banner = Some(format!("Moved {trashed} photo(s) to Trash."));
+            self.status_banner = Some(tr_format!("Moved {0} photo(s) to Trash.", trashed));
         }
     }
 
@@ -8742,7 +9095,8 @@ impl RawrApp {
             return;
         }
         if self.pending_export_prep.is_some() {
-            self.status_banner = Some("Export batch preparation already in progress...".to_owned());
+            self.status_banner =
+                Some(tr("Export batch preparation already in progress...").to_owned());
             return;
         }
         let entries_snapshot: Vec<CatalogEntry> = match scope {
@@ -8771,7 +9125,7 @@ impl RawrApp {
             include_compose_layers: self.export.include_compose_layers,
             rx,
         });
-        self.status_banner = Some(format!("Preparing {count} photo(s) for export..."));
+        self.status_banner = Some(tr_format!("Preparing {0} photo(s) for export...", count));
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let jobs: Vec<ExportJobTarget> = entries_snapshot
@@ -8848,7 +9202,7 @@ impl RawrApp {
                 }
                 self.bump_albums_revision();
                 self.refresh();
-                self.status_banner = Some(format!("Renamed {renamed} photo(s)."));
+                self.status_banner = Some(tr_format!("Renamed {0} photo(s).", renamed));
             }
             Err(e) => self.error = Some(e),
         }
@@ -8953,37 +9307,48 @@ impl RawrApp {
             self.status_banner = Some(if adaptive_count > 0 && ok_count == 0 && fail_count == 0 {
                 if adaptive_count == 1 {
                     let p = &report.imported_adaptive[0];
-                    format!(
-                        "Imported Adaptive preset \"{}\" ({} semantic mask layers).",
+                    tr_format!(
+                        "Imported Adaptive preset \"{0}\" ({1} semantic mask layers).",
                         p.name,
                         p.layers.len()
                     )
                 } else {
-                    format!("Imported {adaptive_count} Adaptive Portrait presets.")
+                    tr_format!("Imported {0} Adaptive Portrait presets.", adaptive_count)
                 }
             } else if ok_count == 1 && adaptive_count == 0 && fail_count == 0 {
                 let p = &report.imported[0];
-                format!("Imported preset \"{}\" ({}).", p.name, p.category)
+                tr_format!("Imported preset \"{0}\" ({1}).", p.name, p.category)
             } else if fail_count == 0 {
                 if adaptive_count > 0 {
-                    format!("Imported {ok_count} presets + {adaptive_count} adaptive preset(s).")
+                    tr_format!(
+                        "Imported {0} presets + {1} adaptive preset(s).",
+                        ok_count,
+                        adaptive_count
+                    )
                 } else {
-                    format!("Imported {ok_count} presets.")
+                    tr_format!("Imported {0} presets.", ok_count)
                 }
             } else {
-                let noun = if ok_count == 1 { "preset" } else { "presets" };
-                format!("Imported {ok_count} {noun} ({fail_count} skipped).")
+                tr_format!(
+                    "Imported {0} preset(s) ({1} skipped).",
+                    ok_count,
+                    fail_count
+                )
             });
         } else if fail_count > 0 {
             let first_err = &report.failed[0].1;
             self.error = Some(if fail_count == 1 {
-                format!("Failed to import preset: {first_err}")
+                tr_format!("Failed to import preset: {0}", first_err)
             } else {
-                format!("Failed to import {fail_count} preset files ({first_err})")
+                tr_format!(
+                    "Failed to import {0} preset files ({1})",
+                    fail_count,
+                    first_err
+                )
             });
         } else {
             self.error = None;
-            self.status_banner = Some("No .xmp, .lrtemplate, or .json presets found.".into());
+            self.status_banner = Some(tr("No .xmp, .lrtemplate, or .json presets found.").into());
         }
     }
 
@@ -8994,6 +9359,9 @@ impl RawrApp {
 
     fn library_action(&mut self, a: LibraryAction, ctx: &Context) {
         self.last_ctx = Some(ctx.clone());
+        if a.open_quick_start && !self.any_modal_open() {
+            self.quick_start.show_guide();
+        }
         if a.open_import_dialog {
             self.import_dialog
                 .open_with_defaults(self.catalog.active_folder().map(Path::to_path_buf));
@@ -9026,7 +9394,7 @@ impl RawrApp {
                 self.select(self.entries.first().map(|e| e.path.clone()), ctx);
             }
             if let Some(dir) = recursive_dir {
-                self.status_banner = Some("Scanning subfolders...".to_owned());
+                self.status_banner = Some(tr("Scanning subfolders...").to_owned());
                 self.spawn_fs_rescan(
                     dir,
                     true,
@@ -9055,7 +9423,7 @@ impl RawrApp {
                     self.select(self.entries.first().map(|e| e.path.clone()), ctx);
                 }
                 if val {
-                    self.status_banner = Some("Scanning subfolders...".to_owned());
+                    self.status_banner = Some(tr("Scanning subfolders...").to_owned());
                     self.spawn_fs_rescan(
                         dir,
                         true,
@@ -9072,7 +9440,7 @@ impl RawrApp {
                 Ok(_) => {
                     self.bump_albums_revision();
                     self.refresh();
-                    self.status_banner = Some(format!("Created album \"{name}\"."));
+                    self.status_banner = Some(tr_format!("Created album \"{0}\".", name));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9082,7 +9450,7 @@ impl RawrApp {
                 Ok(()) => {
                     self.bump_albums_revision();
                     self.refresh();
-                    self.status_banner = Some(format!("Renamed album to \"{new_name}\"."));
+                    self.status_banner = Some(tr_format!("Renamed album to \"{0}\".", new_name));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9097,7 +9465,7 @@ impl RawrApp {
                         self.set_scope(next_scope);
                     }
                     self.refresh();
-                    self.status_banner = Some(format!("Deleted album \"{name}\"."));
+                    self.status_banner = Some(tr_format!("Deleted album \"{0}\".", name));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9108,7 +9476,8 @@ impl RawrApp {
                 Ok(n) => {
                     self.bump_albums_revision();
                     self.refresh();
-                    self.status_banner = Some(format!("Added {n} photo(s) to \"{name}\"."));
+                    self.status_banner =
+                        Some(tr_format!("Added {0} photo(s) to \"{1}\".", n, name));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9119,7 +9488,8 @@ impl RawrApp {
                 Ok(n) => {
                     self.bump_albums_revision();
                     self.refresh();
-                    self.status_banner = Some(format!("Removed {n} photo(s) from \"{name}\"."));
+                    self.status_banner =
+                        Some(tr_format!("Removed {0} photo(s) from \"{1}\".", n, name));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9140,7 +9510,7 @@ impl RawrApp {
                         self.set_scope(next_scope);
                     }
                     self.refresh();
-                    self.status_banner = Some("Deleted smart album.".into());
+                    self.status_banner = Some(tr("Deleted smart album.").into());
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9271,7 +9641,7 @@ impl RawrApp {
             self.copy_paste_dialog.open_sync(
                 self.clipboard_mask,
                 count,
-                "selected photos".to_owned(),
+                tr("selected photos").to_owned(),
             );
         }
         if a.open_survey_mode {
@@ -9293,7 +9663,7 @@ impl RawrApp {
                 match self.catalog.stack_photos(&paths) {
                     Ok(_) => {
                         self.refresh();
-                        self.status_banner = Some(format!("Stacked {} photos.", paths.len()));
+                        self.status_banner = Some(tr_format!("Stacked {0} photos.", paths.len()));
                     }
                     Err(e) => self.error = Some(e.to_string()),
                 }
@@ -9303,7 +9673,7 @@ impl RawrApp {
             match self.catalog.unstack_photos(&paths) {
                 Ok(()) => {
                     self.refresh();
-                    self.status_banner = Some("Unstacked photo(s).".into());
+                    self.status_banner = Some(tr("Unstacked photo(s).").into());
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9312,7 +9682,7 @@ impl RawrApp {
             match self.catalog.promote_to_stack_top(&path) {
                 Ok(()) => {
                     self.refresh();
-                    self.status_banner = Some("Promoted photo to top of stack.".into());
+                    self.status_banner = Some(tr("Promoted photo to top of stack.").into());
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -9353,15 +9723,15 @@ impl RawrApp {
                 Ok(created) => {
                     self.subfolders = CatalogService::list_subfolders(&dir);
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Created subfolder \"{}\".",
+                    self.status_banner = Some(tr_format!(
+                        "Created subfolder \"{0}\".",
                         created
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or(name)
                     ));
                 }
-                Err(e) => self.error = Some(format!("Failed to create subfolder: {e}")),
+                Err(e) => self.error = Some(tr_format!("Failed to create subfolder: {0}", e)),
             }
         }
         if let Some((old_dir, new_name)) = a.rename_subfolder {
@@ -9372,21 +9742,21 @@ impl RawrApp {
                     }
                     self.refresh();
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Renamed subfolder to \"{}\".",
+                    self.status_banner = Some(tr_format!(
+                        "Renamed subfolder to \"{0}\".",
                         new_dir
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or(new_name)
                     ));
                 }
-                Err(e) => self.error = Some(format!("Failed to rename subfolder: {e}")),
+                Err(e) => self.error = Some(tr_format!("Failed to rename subfolder: {0}", e)),
             }
         }
         if let Some(paths) = a.move_photos_to_folder
             && !paths.is_empty()
             && let Some(dest) = rfd::FileDialog::new()
-                .set_title("Move Photos to Folder")
+                .set_title(tr("Move Photos to Folder"))
                 .pick_folder()
         {
             self.move_photos_to_dest(&paths, &dest, ctx);
@@ -9395,9 +9765,9 @@ impl RawrApp {
             && let Some(dir) = self.catalog.active_folder().map(Path::to_path_buf)
         {
             if self.pending_fs_rescan.is_some() {
-                self.status_banner = Some("Folder scan already in progress...".to_owned());
+                self.status_banner = Some(tr("Folder scan already in progress...").to_owned());
             } else {
-                self.status_banner = Some("Syncing folder...".to_owned());
+                self.status_banner = Some(tr("Syncing folder...").to_owned());
                 self.spawn_fs_rescan(dir, self.include_subfolders, FsRescanKind::SyncFolder, ctx);
             }
         }
@@ -9472,7 +9842,7 @@ impl RawrApp {
         }
         if let Some(name) = a.create_publish_service
             && let Some(dir) = rfd::FileDialog::new()
-                .set_title("Choose Publish Service Target Folder")
+                .set_title(tr("Choose Publish Service Target Folder"))
                 .pick_folder()
         {
             let json =
@@ -9481,12 +9851,13 @@ impl RawrApp {
                 Ok(_) => {
                     self.refresh();
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Created Publish Service \"{name}\" -> {}",
+                    self.status_banner = Some(tr_format!(
+                        "Created Publish Service \"{0}\" -> {1}",
+                        name,
                         dir.display()
                     ));
                 }
-                Err(e) => self.error = Some(format!("Could not create Publish Service: {e}")),
+                Err(e) => self.error = Some(tr_format!("Could not create Publish Service: {0}", e)),
             }
         }
         if let Some(id) = a.delete_publish_service {
@@ -9498,9 +9869,9 @@ impl RawrApp {
                     }
                     self.refresh();
                     self.error = None;
-                    self.status_banner = Some(format!("Deleted Publish Service \"{name}\"."));
+                    self.status_banner = Some(tr_format!("Deleted Publish Service \"{0}\".", name));
                 }
-                Err(e) => self.error = Some(format!("Could not delete Publish Service: {e}")),
+                Err(e) => self.error = Some(tr_format!("Could not delete Publish Service: {0}", e)),
             }
         }
         if let Some((id, paths)) = a.add_to_publish_service {
@@ -9514,11 +9885,17 @@ impl RawrApp {
                     Ok(n) => {
                         self.refresh();
                         self.error = None;
-                        self.status_banner =
-                            Some(format!("Added {n} photo(s) to Publish Service \"{name}\"."));
+                        self.status_banner = Some(tr_format!(
+                            "Added {0} photo(s) to Publish Service \"{1}\".",
+                            n,
+                            name
+                        ));
                     }
                     Err(e) => {
-                        self.error = Some(format!("Could not add photos to Publish Service: {e}"));
+                        self.error = Some(tr_format!(
+                            "Could not add photos to Publish Service: {0}",
+                            e
+                        ));
                     }
                 }
             }
@@ -9534,13 +9911,17 @@ impl RawrApp {
                     Ok(n) => {
                         self.refresh();
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "Removed {n} photo(s) from Publish Service \"{name}\"."
+                        self.status_banner = Some(tr_format!(
+                            "Removed {0} photo(s) from Publish Service \"{1}\".",
+                            n,
+                            name
                         ));
                     }
                     Err(e) => {
-                        self.error =
-                            Some(format!("Could not remove photos from Publish Service: {e}"));
+                        self.error = Some(tr_format!(
+                            "Could not remove photos from Publish Service: {0}",
+                            e
+                        ));
                     }
                 }
             }
@@ -9580,9 +9961,10 @@ impl RawrApp {
             if self.selected.as_deref() == Some(path.as_path()) {
                 self.sidecar.curation.in_quick_collection = target_state;
                 if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                    self.error = Some(format!(
-                        "Could not update Quick Collection for {} - {e}",
-                        path.display()
+                    self.error = Some(tr_format!(
+                        "Could not update Quick Collection for {0} - {1}",
+                        path.display(),
+                        e
                     ));
                 }
             } else if let Err(e) = self.catalog.update_curation_quick(path, |c| {
@@ -9595,12 +9977,11 @@ impl RawrApp {
             }
         }
         self.refresh();
-        let verb = if target_state { "Added" } else { "Removed" };
-        let prep = if target_state { "to" } else { "from" };
-        self.status_banner = Some(format!(
-            "{verb} {} photo(s) {prep} Quick Collection.",
-            paths.len()
-        ));
+        self.status_banner = Some(if target_state {
+            tr_format!("Added {0} photo(s) to Quick Collection.", paths.len())
+        } else {
+            tr_format!("Removed {0} photo(s) from Quick Collection.", paths.len())
+        });
     }
 
     fn clear_quick_collection(&mut self) {
@@ -9615,7 +9996,7 @@ impl RawrApp {
             Ok(entries) => entries.into_iter().map(|e| e.path).collect(),
             Err(e) => {
                 tracing::warn!("Failed to query Quick Collection before clearing: {e}");
-                self.error = Some(format!("Could not query Quick Collection: {e}"));
+                self.error = Some(tr_format!("Could not query Quick Collection: {0}", e));
                 Vec::new()
             }
         };
@@ -9656,15 +10037,19 @@ impl RawrApp {
             tracing::warn!("Failed to clear Quick Collection in catalog DB: {e}");
             self.error = Some(e.to_string());
         } else if sidecar_errors > 0 {
-            self.error = Some(format!(
-                "Cleared Quick Collection, but {sidecar_errors} sidecar update(s) failed."
+            self.error = Some(tr_format!(
+                "Cleared Quick Collection, but {0} sidecar update(s) failed.",
+                sidecar_errors
             ));
         }
         self.refresh();
         self.status_banner = Some(if sidecar_errors > 0 {
-            format!("Cleared Quick Collection ({sidecar_errors} sidecar warning(s)).")
+            tr_format!(
+                "Cleared Quick Collection ({0} sidecar warning(s)).",
+                sidecar_errors
+            )
         } else {
-            "Cleared Quick Collection.".to_owned()
+            tr("Cleared Quick Collection.").to_owned()
         });
     }
 
@@ -9680,7 +10065,7 @@ impl RawrApp {
             .collect();
         if targets.is_empty() {
             self.status_banner =
-                Some("No photos in current view to build previews for.".to_owned());
+                Some(tr("No photos in current view to build previews for.").to_owned());
             return;
         }
         let total = targets.len();
@@ -9730,12 +10115,13 @@ impl RawrApp {
             targets.push(sel.clone());
         }
         if targets.is_empty() {
-            self.status_banner = Some("Select a photo to apply a metadata preset.".to_owned());
+            self.status_banner = Some(tr("Select a photo to apply a metadata preset.").to_owned());
             return;
         }
         if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
             if self.pending_bulk_edit.is_some() {
-                self.status_banner = Some("Bulk photo update already in progress...".to_owned());
+                self.status_banner =
+                    Some(tr("Bulk photo update already in progress...").to_owned());
                 return;
             }
             let total = targets.len();
@@ -9751,9 +10137,10 @@ impl RawrApp {
                         active_saved = 1;
                     }
                     Err(e) => {
-                        active_error = Some(format!(
-                            "Could not apply metadata preset to {} - {e}",
-                            sel.display()
+                        active_error = Some(tr_format!(
+                            "Could not apply metadata preset to {0} - {1}",
+                            sel.display(),
+                            e
                         ));
                     }
                 }
@@ -9774,18 +10161,20 @@ impl RawrApp {
                         }
                         Err(e) => {
                             if first_error.is_none() {
-                                first_error = Some(format!(
-                                    "Could not apply metadata preset to {} - {e}",
-                                    path.display()
+                                first_error = Some(tr_format!(
+                                    "Could not apply metadata preset to {0} - {1}",
+                                    path.display(),
+                                    e
                                 ));
                             }
                         }
                     }
                 }
                 BulkEditOutcome {
-                    summary: format!(
-                        "Applied metadata preset \"{}\" to {count} photo(s).",
-                        preset.name
+                    summary: tr_format!(
+                        "Applied metadata preset \"{0}\" to {1} photo(s).",
+                        preset.name,
+                        count
                     ),
                     first_error,
                     modified_paths,
@@ -9798,9 +10187,10 @@ impl RawrApp {
             if self.selected.as_deref() == Some(path.as_path()) {
                 preset.apply_to(&mut self.sidecar.curation);
                 if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                    self.error = Some(format!(
-                        "Could not apply metadata preset to {} - {e}",
-                        path.display()
+                    self.error = Some(tr_format!(
+                        "Could not apply metadata preset to {0} - {1}",
+                        path.display(),
+                        e
                     ));
                 } else {
                     count += 1;
@@ -9815,9 +10205,10 @@ impl RawrApp {
         }
         self.refresh();
         if count > 0 {
-            self.status_banner = Some(format!(
-                "Applied metadata preset \"{}\" to {count} photo(s).",
-                preset.name
+            self.status_banner = Some(tr_format!(
+                "Applied metadata preset \"{0}\" to {1} photo(s).",
+                preset.name,
+                count
             ));
         }
     }
@@ -9828,28 +10219,31 @@ impl RawrApp {
             PainterMode::Rating => {
                 let rating = self.library_view_state.painter_rating.min(5);
                 self.curate(Some(path), |c| c.rating = rating);
-                self.status_banner = Some(format!("Painted {rating}-star rating."));
+                self.status_banner = Some(tr_format!("Painted {0}-star rating.", rating));
             }
             PainterMode::Flag => {
                 let flag = self.library_view_state.painter_flag;
                 self.curate(Some(path), |c| c.flag = flag);
                 let label = match flag {
-                    PickFlag::Picked => "Picked",
-                    PickFlag::Rejected => "Rejected",
-                    PickFlag::Unflagged => "Unflagged",
+                    PickFlag::Picked => tr("Picked"),
+                    PickFlag::Rejected => tr("Rejected"),
+                    PickFlag::Unflagged => tr("Unflagged"),
                 };
-                self.status_banner = Some(format!("Painted flag: {label}."));
+                self.status_banner = Some(tr_format!("Painted flag: {0}.", label));
             }
             PainterMode::Label => {
                 let color = self.library_view_state.painter_label;
                 self.curate(Some(path), |c| c.color_label = color);
-                self.status_banner = Some(format!("Painted color label: {color:?}."));
+                self.status_banner = Some(tr_format!(
+                    "Painted color label: {0}.",
+                    tr(color.to_xmp_str().unwrap_or("None"))
+                ));
             }
             PainterMode::Keyword => {
                 let kw = self.library_view_state.painter_keyword.trim().to_owned();
                 if kw.is_empty() {
                     self.status_banner =
-                        Some("Enter a keyword in the Painter bar first.".to_owned());
+                        Some(tr("Enter a keyword in the Painter bar first.").to_owned());
                     return;
                 }
                 self.curate(Some(path), |c| {
@@ -9857,7 +10251,7 @@ impl RawrApp {
                         c.keywords.push(kw.clone());
                     }
                 });
-                self.status_banner = Some(format!("Painted keyword \"{kw}\"."));
+                self.status_banner = Some(tr_format!("Painted keyword \"{0}\".", kw));
             }
             PainterMode::Preset => {
                 let Some(preset) = self
@@ -9866,14 +10260,15 @@ impl RawrApp {
                     .get(self.library_view_state.painter_preset_idx)
                     .cloned()
                 else {
-                    self.status_banner = Some("No preset selected for Painter tool.".to_owned());
+                    self.status_banner =
+                        Some(tr("No preset selected for Painter tool.").to_owned());
                     return;
                 };
                 if self.selected.as_deref() == Some(path) {
                     preset.apply_to(&mut self.recipe);
                     self.push_history_with_label(
                         self.recipe.clone(),
-                        format!("Paint Preset: {}", preset.name),
+                        tr_format!("Paint Preset: {0}", preset.name),
                     );
                     self.sidecar.active_recipe_mut().clone_from(&self.recipe);
                     self.gpu_dirty = true;
@@ -9882,15 +10277,16 @@ impl RawrApp {
                     let mut doc = load_sidecar(path);
                     preset.apply_to(doc.active_recipe_mut());
                     if let Err(e) = self.catalog.persist_sidecar(path, &doc) {
-                        self.error = Some(format!(
-                            "Could not paint preset onto {} - {e}",
-                            path.display()
+                        self.error = Some(tr_format!(
+                            "Could not paint preset onto {0} - {1}",
+                            path.display(),
+                            e
                         ));
                         return;
                     }
                     self.refresh();
                 }
-                self.status_banner = Some(format!("Painted preset \"{}\".", preset.name));
+                self.status_banner = Some(tr_format!("Painted preset \"{0}\".", preset.name));
             }
         }
     }
@@ -9910,7 +10306,7 @@ impl RawrApp {
                 && !self.entries.iter().any(|e| &e.path == p && e.is_video)
         });
         if targets.is_empty() {
-            self.status_banner = Some("No photos selected for Batch AI Denoise.".to_owned());
+            self.status_banner = Some(tr("No photos selected for Batch AI Denoise.").to_owned());
             return;
         }
 
@@ -9926,7 +10322,10 @@ impl RawrApp {
             cancel_flag: Arc::clone(&cancel_flag),
             rx,
         });
-        self.set_batch_denoise_status(Some(format!("Batch Denoise 0/{total_photos}: Starting...")));
+        self.set_batch_denoise_status(Some(tr_format!(
+            "Batch Denoise 0/{0}: Starting...",
+            total_photos
+        )));
         self.error = None;
 
         let ctx = ctx.clone();
@@ -9947,8 +10346,11 @@ impl RawrApp {
                     .file_name()
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_else(|| path.display().to_string());
-                let _ = tx.send(BatchDenoiseMsg::Progress(format!(
-                    "Batch Denoise {step}/{total_photos}: {file_name}..."
+                let _ = tx.send(BatchDenoiseMsg::Progress(tr_format!(
+                    "Batch Denoise {0}/{1}: {2}...",
+                    step,
+                    total_photos,
+                    file_name
                 )));
                 ctx.request_repaint();
 
@@ -9966,8 +10368,13 @@ impl RawrApp {
                     &model_manager,
                     &cancel_flag,
                     |done, total| {
-                        let _ = progress_tx.send(BatchDenoiseMsg::Progress(format!(
-                            "Batch Denoise {step}/{total_photos}: {progress_name} ({done}/{total})..."
+                        let _ = progress_tx.send(BatchDenoiseMsg::Progress(tr_format!(
+                            "Batch Denoise {0}/{1}: {2} ({3}/{4})...",
+                            step,
+                            total_photos,
+                            progress_name,
+                            done,
+                            total
                         )));
                         progress_ctx.request_repaint();
                     },
@@ -10015,7 +10422,7 @@ impl RawrApp {
     fn cancel_batch_ai_denoise(&mut self) {
         if let Some(job) = &self.pending_batch_denoise {
             job.cancel_flag.store(true, Ordering::Release);
-            let msg = "Cancelling Batch AI Denoise...".to_owned();
+            let msg = tr("Cancelling Batch AI Denoise...").to_owned();
             self.set_batch_denoise_status(Some(msg.clone()));
             self.status_banner = Some(msg);
         }
@@ -10060,13 +10467,13 @@ impl RawrApp {
                     self.select(self.entries.first().map(|e| e.path.clone()), ctx);
                 }
                 self.error = None;
-                self.status_banner = Some(format!(
-                    "Moved {} photo(s) to {}.",
+                self.status_banner = Some(tr_format!(
+                    "Moved {0} photo(s) to {1}.",
                     map.len(),
                     dest.display()
                 ));
             }
-            Err(e) => self.error = Some(format!("Failed to move photos: {e}")),
+            Err(e) => self.error = Some(tr_format!("Failed to move photos: {0}", e)),
         }
     }
 
@@ -10086,7 +10493,8 @@ impl RawrApp {
         }
         if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
             if self.pending_bulk_edit.is_some() {
-                self.status_banner = Some("Bulk photo update already in progress...".to_owned());
+                self.status_banner =
+                    Some(tr("Bulk photo update already in progress...").to_owned());
                 return;
             }
             let total = targets.len();
@@ -10110,7 +10518,8 @@ impl RawrApp {
                         active_saved = 1;
                     }
                     Err(e) => {
-                        active_error = Some(format!("Could not tag {} - {e}", sel.display()));
+                        active_error =
+                            Some(tr_format!("Could not tag {0} - {1}", sel.display(), e));
                     }
                 }
                 targets.retain(|p| p != &sel);
@@ -10133,13 +10542,13 @@ impl RawrApp {
                         Err(e) => {
                             if first_error.is_none() {
                                 first_error =
-                                    Some(format!("Could not tag {} - {e}", path.display()));
+                                    Some(tr_format!("Could not tag {0} - {1}", path.display(), e));
                             }
                         }
                     }
                 }
                 BulkEditOutcome {
-                    summary: format!("Tagged \"{kw}\" on {tagged} photo(s)."),
+                    summary: tr_format!("Tagged \"{0}\" on {1} photo(s).", kw, tagged),
                     first_error,
                     modified_paths,
                 }
@@ -10156,7 +10565,7 @@ impl RawrApp {
             if self.selected.as_deref() == Some(path.as_path()) {
                 add_kw(&mut self.sidecar.curation);
                 if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                    self.error = Some(format!("Could not tag {} - {e}", path.display()));
+                    self.error = Some(tr_format!("Could not tag {0} - {1}", path.display(), e));
                 } else {
                     tagged += 1;
                 }
@@ -10169,13 +10578,17 @@ impl RawrApp {
         }
         self.refresh();
         if tagged > 0 {
-            self.status_banner = Some(format!("Tagged \"{trimmed}\" on {tagged} photo(s)."));
+            self.status_banner = Some(tr_format!(
+                "Tagged \"{0}\" on {1} photo(s).",
+                trimmed,
+                tagged
+            ));
         }
     }
 
     fn build_smart_previews_for_paths(&mut self, requested: Vec<PathBuf>, ctx: &Context) {
         if self.pending_smart_preview_build.is_some() {
-            self.status_banner = Some("Smart Preview build is already running...".into());
+            self.status_banner = Some(tr("Smart Preview build is already running...").into());
             return;
         }
         let targets: Vec<PathBuf> = if !requested.is_empty() {
@@ -10193,14 +10606,14 @@ impl RawrApp {
             }
         };
         if targets.is_empty() {
-            self.status_banner = Some("No photos selected for Smart Previews.".into());
+            self.status_banner = Some(tr("No photos selected for Smart Previews.").into());
             return;
         }
         let cache_root = self.catalog.cache_root().to_path_buf();
         let total = targets.len();
         let (tx, rx) = mpsc::channel();
         self.pending_smart_preview_build = Some(rx);
-        self.status_banner = Some(format!("Building {total} Smart Preview(s)..."));
+        self.status_banner = Some(tr_format!("Building {0} Smart Preview(s)...", total));
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let mut built_paths = Vec::with_capacity(targets.len());
@@ -10224,7 +10637,7 @@ impl RawrApp {
 
     fn edit_in_external_editor(&mut self, path: PathBuf, ctx: &Context) {
         if self.pending_external_edit.is_some() {
-            self.status_banner = Some("External editor export is already running...".into());
+            self.status_banner = Some(tr("External editor export is already running...").into());
             return;
         }
         let decode_path = match self.catalog.resolve_editable_path(&path) {
@@ -10244,14 +10657,15 @@ impl RawrApp {
         let (tx, rx) = mpsc::channel();
         self.pending_external_edit = Some(rx);
         self.error = None;
-        self.status_banner = Some("Rendering 16-bit TIFF for external editor...".into());
+        self.status_banner = Some(tr("Rendering 16-bit TIFF for external editor...").into());
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let res: Result<ExternalEditResult, String> = (|| {
                 let decoded = DecodeChain::new().decode_path(&decode_path).map_err(|e| {
-                    format!(
-                        "Could not decode {} for external editing: {e}",
-                        path.display()
+                    tr_format!(
+                        "Could not decode {0} for external editing: {1}",
+                        path.display(),
+                        e
                     )
                 })?;
                 let sidecar = active_sidecar.unwrap_or_else(|| load_sidecar(&path));
@@ -10271,7 +10685,7 @@ impl RawrApp {
                 let (w, h, rgba16_srgb) = match render_res {
                     Some(buf) => buf,
                     None => decoded_image_to_rgba16_srgb(&decoded).ok_or_else(|| {
-                        "Failed to render 16-bit TIFF copy for external edit.".to_owned()
+                        tr("Failed to render 16-bit TIFF copy for external edit.").to_owned()
                     })?,
                 };
                 let parent = path
@@ -10315,10 +10729,10 @@ impl RawrApp {
                     &settings,
                     Some(&metadata),
                 )
-                .map_err(|e| format!("Edit In External failed: {e}"))?;
+                .map_err(|e| tr_format!("Edit In External failed: {0}", e))?;
                 let open_warning = open_in_os_default(&tif_path)
                     .err()
-                    .map(|e| format!("could not launch external editor: {e}"));
+                    .map(|e| tr_format!("could not launch external editor: {0}", e));
                 Ok(ExternalEditResult {
                     original_path: path,
                     tif_path,
@@ -10332,7 +10746,7 @@ impl RawrApp {
 
     fn run_ai_focus_cull(&mut self, ctx: &Context) {
         if self.pending_focus_cull.is_some() {
-            self.status_banner = Some("AI Focus & Blink analysis is already running...".into());
+            self.status_banner = Some(tr("AI Focus & Blink analysis is already running...").into());
             return;
         }
         let cache = self.catalog.thumbnail_cache().clone();
@@ -10345,7 +10759,10 @@ impl RawrApp {
         let count = candidates.len();
         let (tx, rx) = mpsc::channel();
         self.pending_focus_cull = Some((self.scope_session_id, rx));
-        self.status_banner = Some(format!("Analyzing focus & blinks for {count} photo(s)..."));
+        self.status_banner = Some(tr_format!(
+            "Analyzing focus & blinks for {0} photo(s)...",
+            count
+        ));
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let results: Vec<FocusCullEntry> = candidates
@@ -10370,7 +10787,7 @@ impl RawrApp {
 
     fn run_duplicate_finder(&mut self, ctx: &Context) {
         if self.pending_duplicate_scan.is_some() {
-            self.status_banner = Some("Duplicate scan is already running...".into());
+            self.status_banner = Some(tr("Duplicate scan is already running...").into());
             return;
         }
         let cache = self.catalog.thumbnail_cache().clone();
@@ -10383,7 +10800,7 @@ impl RawrApp {
         let count = paths.len();
         let (tx, rx) = mpsc::channel();
         self.pending_duplicate_scan = Some((self.scope_session_id, rx));
-        self.status_banner = Some(format!("Scanning {count} photo(s) for duplicates..."));
+        self.status_banner = Some(tr_format!("Scanning {0} photo(s) for duplicates...", count));
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let hashes: Vec<(PathBuf, u64)> = paths
@@ -10416,7 +10833,10 @@ impl RawrApp {
             .collect();
         let (tx, rx) = mpsc::channel();
         self.pending_face_scan = Some((self.scope_session_id, rx));
-        self.status_banner = Some(format!("Scanning {} photo(s) for faces...", paths.len()));
+        self.status_banner = Some(tr_format!(
+            "Scanning {0} photo(s) for faces...",
+            paths.len()
+        ));
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let per_photo: Vec<(Vec<(PathBuf, rawr_ai::DetectedFace)>, &'static str)> = paths
@@ -10471,9 +10891,10 @@ impl RawrApp {
         ctx: &Context,
     ) {
         if let Err(e) = std::fs::create_dir_all(&capture_dir) {
-            self.error = Some(format!(
-                "Could not prepare tether capture folder '{}': {e}",
-                capture_dir.display()
+            self.error = Some(tr_format!(
+                "Could not prepare tether capture folder '{0}': {1}",
+                capture_dir.display(),
+                e
             ));
             return;
         }
@@ -10505,14 +10926,14 @@ impl RawrApp {
         match watcher_res {
             Ok(mut watcher) => {
                 if let Err(e) = watcher.watch(&capture_dir, RecursiveMode::NonRecursive) {
-                    self.error = Some(format!("Failed to watch tether folder: {e}"));
+                    self.error = Some(tr_format!("Failed to watch tether folder: {0}", e));
                     return;
                 }
                 self.tether_watcher = Some(watcher);
                 self.tether_rx = Some(rx);
             }
             Err(e) => {
-                self.error = Some(format!("Failed to initialize tether watcher: {e}"));
+                self.error = Some(tr_format!("Failed to initialize tether watcher: {0}", e));
                 return;
             }
         }
@@ -10539,8 +10960,9 @@ impl RawrApp {
         };
         self.sync_preset_name_lists();
         self.error = None;
-        self.status_banner = Some(format!(
-            "Tether session \"{session_name}\" active - watching {}.",
+        self.status_banner = Some(tr_format!(
+            "Tether session \"{0}\" active - watching {1}.",
+            session_name,
             capture_dir.display()
         ));
     }
@@ -10563,14 +10985,14 @@ impl RawrApp {
         self.pending_tether_settings = None;
         self.pending_tether_config = None;
         self.pending_tether_capture = None;
-        self.status_banner = Some("Stopped tethered capture session.".into());
+        self.status_banner = Some(tr("Stopped tethered capture session.").into());
     }
 
     fn start_detect_tether_camera(&mut self, ctx: &Context) {
         if self.pending_tether_detect.is_some() {
             return;
         }
-        self.tether_state.tether_status = Some("Scanning for USB cameras...".to_owned());
+        self.tether_state.tether_status = Some(tr("Scanning for USB cameras...").to_owned());
         let (tx, rx) = mpsc::channel();
         self.pending_tether_detect = Some(rx);
         let ctx = ctx.clone();
@@ -10595,7 +11017,7 @@ impl RawrApp {
         if self.pending_tether_settings.is_some() {
             return;
         }
-        self.tether_state.tether_status = Some("Reading camera settings...".to_owned());
+        self.tether_state.tether_status = Some(tr("Reading camera settings...").to_owned());
         let cam = self.tether_state.connected_camera.clone();
         let (tx, rx) = mpsc::channel();
         self.pending_tether_settings = Some(rx);
@@ -10617,7 +11039,7 @@ impl RawrApp {
         let Some(cam) = self.tether_state.connected_camera.clone() else {
             return;
         };
-        self.tether_state.tether_status = Some(format!("Setting {key} = {value}..."));
+        self.tether_state.tether_status = Some(tr_format!("Setting {0} = {1}...", key, value));
         let (tx, rx) = mpsc::channel();
         self.pending_tether_config = Some(rx);
         let ctx = ctx.clone();
@@ -10640,7 +11062,7 @@ impl RawrApp {
         let capture_dir = self.tether_state.capture_dir.clone();
         let prefix = self.tether_state.session_name.clone();
         let camera = self.tether_state.connected_camera.clone();
-        self.tether_state.tether_status = Some("Capturing via USB...".to_owned());
+        self.tether_state.tether_status = Some(tr("Capturing via USB...").to_owned());
         let (tx, rx) = mpsc::channel();
         self.pending_tether_capture = Some(rx);
         let ctx = ctx.clone();
@@ -10662,7 +11084,7 @@ impl RawrApp {
             if self.tether_state.connected_camera.is_some() {
                 self.start_tether_capture_usb(ctx);
             } else {
-                let msg = "No USB camera or shutter trigger command configured.".to_owned();
+                let msg = tr("No USB camera or shutter trigger command configured.").to_owned();
                 self.tether_state.tether_status = Some(msg.clone());
                 self.status_banner = Some(msg);
             }
@@ -10674,8 +11096,9 @@ impl RawrApp {
         let cwd = self.tether_state.capture_dir.clone();
         let (tx, rx) = mpsc::channel();
         self.pending_tether_shutter = Some(rx);
-        self.tether_state.tether_status = Some("Triggering tether shutter command...".to_owned());
-        self.status_banner = Some("Triggering tether shutter command...".into());
+        self.tether_state.tether_status =
+            Some(tr("Triggering tether shutter command...").to_owned());
+        self.status_banner = Some(tr("Triggering tether shutter command...").into());
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             #[cfg(target_os = "windows")]
@@ -10690,8 +11113,14 @@ impl RawrApp {
                 .status();
             let outcome = match status_res {
                 Ok(st) if st.success() => Ok(()),
-                Ok(st) => Err(format!("Tether shutter command exited with status {st}")),
-                Err(e) => Err(format!("Failed to launch tether shutter command: {e}")),
+                Ok(st) => Err(tr_format!(
+                    "Tether shutter command exited with status {0}",
+                    st
+                )),
+                Err(e) => Err(tr_format!(
+                    "Failed to launch tether shutter command: {0}",
+                    e
+                )),
             };
             let _ = tx.send(outcome);
             ctx_bg.request_repaint();
@@ -10723,7 +11152,7 @@ impl RawrApp {
             }
         }
         if let Err(e) = self.catalog.index_paths(std::slice::from_ref(&path)) {
-            self.error = Some(format!("Tether index failed: {e}"));
+            self.error = Some(tr_format!("Tether index failed: {0}", e));
             return;
         }
         self.tether_state.shot_count += 1;
@@ -10732,8 +11161,8 @@ impl RawrApp {
             self.select(Some(path.clone()), ctx);
             self.set_mode(WorkspaceMode::Develop, ctx);
         }
-        self.status_banner = Some(format!(
-            "Tether shot #{}: {}",
+        self.status_banner = Some(tr_format!(
+            "Tether shot #{0}: {1}",
             self.tether_state.shot_count,
             path.file_name()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -10806,7 +11235,7 @@ impl RawrApp {
         job: impl FnOnce(modules_view::PhotoRgbaLoader<'_>) -> Result<String, String> + Send + 'static,
     ) {
         if self.pending_module_export.is_some() {
-            self.status_banner = Some("A print/book export is already running...".to_owned());
+            self.status_banner = Some(tr("A print/book export is already running...").to_owned());
             return;
         }
         let ai_cache_dir = self.ai_cache_dir.clone();
@@ -10857,7 +11286,7 @@ impl RawrApp {
                             self.refresh();
                             self.error = None;
                             self.status_banner =
-                                Some(format!("Tagged \"{name}\" on {n} photo(s)."));
+                                Some(tr_format!("Tagged \"{0}\" on {1} photo(s).", name, n));
                         }
                         Err(e) => self.error = Some(e.to_string()),
                     }
@@ -10874,7 +11303,7 @@ impl RawrApp {
             match self.catalog.rename_person(id, &new_name) {
                 Ok(()) => {
                     self.refresh();
-                    self.status_banner = Some(format!("Renamed person to \"{new_name}\"."));
+                    self.status_banner = Some(tr_format!("Renamed person to \"{0}\".", new_name));
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
@@ -10887,35 +11316,13 @@ impl RawrApp {
                         self.set_scope(next_scope);
                     }
                     self.refresh();
-                    self.status_banner = Some("Deleted person.".into());
+                    self.status_banner = Some(tr("Deleted person.").into());
                 }
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
-        if let Some(id) = a.download_face_model
-            && self.pending_face_download.is_none()
-        {
-            let cancel_flag = Arc::new(AtomicBool::new(false));
-            let (tx, rx) = mpsc::channel();
-            self.pending_face_download = Some(PendingFaceDownload {
-                id,
-                _cancel_flag: Arc::clone(&cancel_flag),
-                rx,
-            });
-            self.people_state.face_download_status = Some(format!("Downloading {}...", id.label()));
-            self.error = None;
-            let model_manager = self.develop_state.model_manager.clone();
-            let ctx = ctx.clone();
-            std::thread::spawn(move || {
-                let progress_tx = tx.clone();
-                let progress_ctx = ctx.clone();
-                let res = model_manager.download_face_model(id, &cancel_flag, |dl, tot| {
-                    let _ = progress_tx.send(FaceDownloadMsg::Progress(dl, tot));
-                    progress_ctx.request_repaint();
-                });
-                let _ = tx.send(FaceDownloadMsg::Done(res));
-                ctx.request_repaint();
-            });
+        if let Some(id) = a.download_face_model {
+            self.start_model_downloads(vec![ModelDownloadTarget::Face(id)], ctx);
         }
         if let Some(id) = a.delete_face_model
             && self.pending_face_download.is_none()
@@ -10925,10 +11332,10 @@ impl RawrApp {
                     self.sync_face_model_status();
                     self.develop_state.invalidate_model_status_cache();
                     self.error = None;
-                    self.status_banner = Some(format!("Removed {}.", id.label()));
+                    self.status_banner = Some(tr_format!("Removed {0}.", tr(id.label())));
                 }
                 Err(e) => {
-                    self.error = Some(format!("Failed to delete {}: {e}", id.label()));
+                    self.error = Some(tr_format!("Failed to delete {0}: {1}", tr(id.label()), e));
                 }
             }
         }
@@ -10974,8 +11381,8 @@ impl RawrApp {
         }
         if a.import_gpx
             && let Some(path) = rfd::FileDialog::new()
-                .set_title("Import GPX Tracklog (.gpx)")
-                .add_filter("GPX Tracklog", &["gpx"])
+                .set_title(tr("Import GPX Tracklog (.gpx)"))
+                .add_filter(tr("GPX Tracklog"), &["gpx"])
                 .pick_file()
         {
             match std::fs::read_to_string(&path) {
@@ -10985,14 +11392,15 @@ impl RawrApp {
                             geotag_entries_from_gpx(&self.catalog, &self.entries, &track, 300);
                         self.refresh();
                         self.error = None;
-                        self.status_banner = Some(format!(
-                            "Loaded {} GPX trackpoints; geotagged {matched} photo(s).",
-                            track.len()
+                        self.status_banner = Some(tr_format!(
+                            "Loaded {0} GPX trackpoints; geotagged {1} photo(s).",
+                            track.len(),
+                            matched
                         ));
                     }
-                    Err(e) => self.error = Some(format!("Invalid GPX tracklog: {e}")),
+                    Err(e) => self.error = Some(tr_format!("Invalid GPX tracklog: {0}", e)),
                 },
-                Err(e) => self.error = Some(format!("Could not read GPX file: {e}")),
+                Err(e) => self.error = Some(tr_format!("Could not read GPX file: {0}", e)),
             }
         }
         if let Some(path) = a.select_photo {
@@ -11004,30 +11412,36 @@ impl RawrApp {
                 c.gps_lon = lon;
             });
             self.status_banner = Some(match (lat, lon) {
-                (Some(la), Some(lo)) => format!("Updated GPS coordinates ({la:.4}, {lo:.4})."),
-                _ => "Cleared GPS coordinates.".to_owned(),
+                (Some(la), Some(lo)) => tr_format!(
+                    "Updated GPS coordinates ({0}, {1}).",
+                    format_args!("{:.4}", la),
+                    format_args!("{:.4}", lo)
+                ),
+                _ => tr("Cleared GPS coordinates.").to_owned(),
             });
         }
         if a.export_print_pdf {
             if self.pending_module_export.is_some() {
-                self.status_banner = Some("A print/book export is already running...".to_owned());
+                self.status_banner =
+                    Some(tr("A print/book export is already running...").to_owned());
             } else if let Some(out_path) = rfd::FileDialog::new()
-                .set_title("Export Print PDF")
-                .add_filter("PDF Document", &["pdf"])
+                .set_title(tr("Export Print PDF"))
+                .add_filter(tr("PDF Document"), &["pdf"])
                 .set_file_name("contact_sheet.pdf")
                 .save_file()
             {
                 let print_state = self.print_state.clone();
                 let entries = self.entries.clone();
-                self.spawn_module_export("Exporting Print PDF...", ctx, move |loader| {
+                self.spawn_module_export(tr("Exporting Print PDF..."), ctx, move |loader| {
                     let pages = modules_view::compose_print_pages_pdf_with_loader(
                         &print_state,
                         &entries,
                         &out_path,
                         loader,
                     )?;
-                    Ok(format!(
-                        "Exported {pages}-page Print PDF to {}.",
+                    Ok(tr_format!(
+                        "Exported {0}-page Print PDF to {1}.",
+                        pages,
                         out_path.display()
                     ))
                 });
@@ -11035,8 +11449,8 @@ impl RawrApp {
         }
         if a.pick_print_icc
             && let Some(path) = rfd::FileDialog::new()
-                .set_title("Select Printer / Paper ICC Profile")
-                .add_filter("ICC Profile", &["icc", "icm"])
+                .set_title(tr("Select Printer / Paper ICC Profile"))
+                .add_filter(tr("ICC Profile"), &["icc", "icm"])
                 .pick_file()
         {
             let name = path
@@ -11045,30 +11459,31 @@ impl RawrApp {
                 .unwrap_or_else(|| path.display().to_string());
             self.print_state.printer_icc_path = Some(path);
             self.error = None;
-            self.status_banner = Some(format!("Selected printer ICC profile: {name}"));
+            self.status_banner = Some(tr_format!("Selected printer ICC profile: {0}", name));
         }
         if a.clear_print_icc {
             self.print_state.printer_icc_path = None;
-            self.status_banner = Some("Cleared printer ICC profile (using sRGB).".to_owned());
+            self.status_banner = Some(tr("Cleared printer ICC profile (using sRGB).").to_owned());
         }
         if a.export_print_tiff {
             if self.pending_module_export.is_some() {
-                self.status_banner = Some("A print/book export is already running...".to_owned());
+                self.status_banner =
+                    Some(tr("A print/book export is already running...").to_owned());
             } else if self.entries.is_empty() {
-                self.error = Some("No photos available to export print TIFF".to_owned());
+                self.error = Some(tr("No photos available to export print TIFF").to_owned());
             } else if let Some(out_path) = rfd::FileDialog::new()
-                .set_title("Export Print Sheet TIFF")
-                .add_filter("TIFF Image", &["tif", "tiff"])
+                .set_title(tr("Export Print Sheet TIFF"))
+                .add_filter(tr("TIFF Image"), &["tif", "tiff"])
                 .set_file_name("print_sheet.tif")
                 .save_file()
             {
                 let print_state = self.print_state.clone();
                 let entries = self.entries.clone();
-                self.spawn_module_export("Exporting Print Sheet TIFF...", ctx, move |loader| {
+                self.spawn_module_export(tr("Exporting Print Sheet TIFF..."), ctx, move |loader| {
                     let icc_bytes: Option<Vec<u8>> = match &print_state.printer_icc_path {
-                        Some(icc_path) => std::fs::read(icc_path)
-                            .map(Some)
-                            .map_err(|e| format!("Could not read printer ICC profile: {e}"))?,
+                        Some(icc_path) => std::fs::read(icc_path).map(Some).map_err(|e| {
+                            tr_format!("Could not read printer ICC profile: {0}", e)
+                        })?,
                         None => OutputColorSpace::Srgb.encode_icc_bytes().ok(),
                     };
                     let (w, h, rgba8) = modules_view::compose_print_sheet_rgba_with_loader(
@@ -11084,8 +11499,8 @@ impl RawrApp {
                         print_state.dpi,
                         icc_bytes.as_deref(),
                     ) {
-                        Ok(()) => Ok(format!(
-                            "Exported Print TIFF ({} DPI) to {}.",
+                        Ok(()) => Ok(tr_format!(
+                            "Exported Print TIFF ({0} DPI) to {1}.",
                             print_state.dpi,
                             out_path.display()
                         )),
@@ -11097,9 +11512,16 @@ impl RawrApp {
                                 loader,
                             )
                             .map_err(|fallback_err| {
-                                format!("Failed to export Print TIFF: {e} ({fallback_err})")
+                                tr_format!(
+                                    "Failed to export Print TIFF: {0} ({1})",
+                                    e,
+                                    fallback_err
+                                )
                             })?;
-                            Ok(format!("Exported Print TIFF to {}.", out_path.display()))
+                            Ok(tr_format!(
+                                "Exported Print TIFF to {0}.",
+                                out_path.display()
+                            ))
                         }
                     }
                 });
@@ -11112,7 +11534,7 @@ impl RawrApp {
             let print_state = self.print_state.clone();
             let entries = self.entries.clone();
             self.spawn_module_export(
-                "Preparing print sheet for OS dialog...",
+                tr("Preparing print sheet for OS dialog..."),
                 ctx,
                 move |loader| {
                     modules_view::compose_print_pages_pdf_with_loader(
@@ -11122,7 +11544,7 @@ impl RawrApp {
                         loader,
                     )?;
                     rawr_platform::open_in_os_print_dialog(&tmp_pdf)
-                        .map_err(|e| format!("Could not open OS print dialog: {e}"))
+                        .map_err(|e| tr_format!("Could not open OS print dialog: {0}", e))
                 },
             );
         }
@@ -11133,7 +11555,7 @@ impl RawrApp {
             let print_state = self.print_state.clone();
             let entries = self.entries.clone();
             self.spawn_module_export(
-                "Sending print sheet to system printer...",
+                tr("Sending print sheet to system printer..."),
                 ctx,
                 move |loader| {
                     modules_view::compose_print_pages_pdf_with_loader(
@@ -11143,7 +11565,7 @@ impl RawrApp {
                         loader,
                     )?;
                     rawr_platform::send_to_system_printer(&tmp_pdf)
-                        .map_err(|e| format!("Direct print failed: {e}"))
+                        .map_err(|e| tr_format!("Direct print failed: {0}", e))
                 },
             );
         }
@@ -11151,29 +11573,31 @@ impl RawrApp {
             match self.save_print_templates() {
                 Ok(()) => {
                     self.error = None;
-                    self.status_banner = Some("Saved print templates.".to_owned());
+                    self.status_banner = Some(tr("Saved print templates.").to_owned());
                 }
                 Err(e) => self.error = Some(e),
             }
         }
         if a.export_book_pdf {
             if self.pending_module_export.is_some() {
-                self.status_banner = Some("A print/book export is already running...".to_owned());
+                self.status_banner =
+                    Some(tr("A print/book export is already running...").to_owned());
             } else if let Some(out_path) = rfd::FileDialog::new()
-                .set_title("Export Photo Book PDF")
-                .add_filter("PDF Document", &["pdf"])
+                .set_title(tr("Export Photo Book PDF"))
+                .add_filter(tr("PDF Document"), &["pdf"])
                 .set_file_name("photo_book.pdf")
                 .save_file()
             {
                 let book_state = self.book_state.clone();
-                self.spawn_module_export("Exporting Photo Book PDF...", ctx, move |loader| {
+                self.spawn_module_export(tr("Exporting Photo Book PDF..."), ctx, move |loader| {
                     let pages = modules_view::export_book_to_pdf_with_loader(
                         &book_state,
                         &out_path,
                         loader,
                     )?;
-                    Ok(format!(
-                        "Exported {pages}-page Photo Book PDF to {}.",
+                    Ok(tr_format!(
+                        "Exported {0}-page Photo Book PDF to {1}.",
+                        pages,
                         out_path.display()
                     ))
                 });
@@ -11190,10 +11614,10 @@ impl RawrApp {
                 .map(|e| e.path.clone())
                 .collect();
             if slide_sources.is_empty() {
-                self.error = Some("No photos available to export slideshow MP4.".to_owned());
+                self.error = Some(tr("No photos available to export slideshow MP4.").to_owned());
             } else if let Some(out_mp4) = rfd::FileDialog::new()
-                .set_title("Export Slideshow MP4")
-                .add_filter("MP4 Video", &["mp4"])
+                .set_title(tr("Export Slideshow MP4"))
+                .add_filter(tr("MP4 Video"), &["mp4"])
                 .set_file_name("slideshow.mp4")
                 .save_file()
             {
@@ -11204,8 +11628,8 @@ impl RawrApp {
                 let (tx, rx) = mpsc::channel();
                 self.slideshow_export_rx = Some(rx);
                 self.slideshow_state.exporting_mp4 = true;
-                self.status_banner = Some(format!(
-                    "Exporting {}-slide MP4 video...",
+                self.status_banner = Some(tr_format!(
+                    "Exporting {0}-slide MP4 video...",
                     slide_sources.len()
                 ));
                 let ctx_export = ctx.clone();
@@ -11224,8 +11648,9 @@ impl RawrApp {
                     let temp_dir = std::env::temp_dir()
                         .join(format!("rawr_slideshow_mp4_{}_{stamp}", std::process::id()));
                     let res: SlideshowExportPayload = (|| {
-                        std::fs::create_dir_all(&temp_dir)
-                            .map_err(|e| format!("Failed to create slideshow temp dir: {e}"))?;
+                        std::fs::create_dir_all(&temp_dir).map_err(|e| {
+                            tr_format!("Failed to create slideshow temp dir: {0}", e)
+                        })?;
                         let _cleanup = TempDirCleanup(temp_dir.clone());
                         let mut gpu_slot: Option<HeadlessGpu> = None;
                         let mut slide_paths = Vec::with_capacity(slide_sources.len());
@@ -11241,13 +11666,13 @@ impl RawrApp {
                             {
                                 let frame_path = temp_dir.join(format!("slide_{idx:04}.png"));
                                 img.save(&frame_path).map_err(|e| {
-                                    format!("Failed to save slide frame {idx}: {e}")
+                                    tr_format!("Failed to save slide frame {0}: {1}", idx, e)
                                 })?;
                                 slide_paths.push(frame_path);
                             }
                         }
                         if slide_paths.is_empty() {
-                            return Err("Failed to render any slideshow frames.".to_owned());
+                            return Err(tr("Failed to render any slideshow frames.").to_owned());
                         }
                         let count = slide_paths.len();
                         rawr_platform::export_slideshow_mp4(
@@ -11275,7 +11700,7 @@ impl RawrApp {
         if let Some(path) = a.open_video_external
             && let Err(e) = open_in_os_default(&path)
         {
-            self.error = Some(format!("Could not open video externally: {e}"));
+            self.error = Some(tr_format!("Could not open video externally: {0}", e));
         }
         if let Some((path, time_sec)) = a.seek_video_time {
             let clamped = time_sec.max(0.0);
@@ -11296,8 +11721,8 @@ impl RawrApp {
                 .unwrap_or("video_still");
             let default_name = format!("{stem}_{:.1}s.png", time_sec.max(0.0));
             let mut dlg = rfd::FileDialog::new()
-                .set_title("Capture Video Still (PNG)")
-                .add_filter("PNG Image", &["png"])
+                .set_title(tr("Capture Video Still (PNG)"))
+                .add_filter(tr("PNG Image"), &["png"])
                 .set_file_name(&default_name);
             if let Some(parent) = path.parent() {
                 dlg = dlg.set_directory(parent);
@@ -11305,7 +11730,8 @@ impl RawrApp {
             if let Some(out_path) = dlg.save_file() {
                 let (tx, rx) = mpsc::channel();
                 self.video_still_rx = Some(rx);
-                self.video_player.status_message = Some("Capturing full-res still...".to_owned());
+                self.video_player.status_message =
+                    Some(tr("Capturing full-res still...").to_owned());
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
                     let res = rawr_platform::capture_video_still(
@@ -11330,8 +11756,8 @@ impl RawrApp {
                 .unwrap_or("graded_video");
             let default_name = format!("{stem}_graded.mp4");
             let mut dlg = rfd::FileDialog::new()
-                .set_title("Export Graded MP4 Video")
-                .add_filter("MP4 Video", &["mp4"])
+                .set_title(tr("Export Graded MP4 Video"))
+                .add_filter(tr("MP4 Video"), &["mp4"])
                 .set_file_name(&default_name);
             if let Some(parent) = path.parent() {
                 dlg = dlg.set_directory(parent);
@@ -11353,9 +11779,9 @@ impl RawrApp {
                 self.video_export_rx = Some(rx);
                 self.video_player.exporting = true;
                 self.video_player.status_message = Some(if apply_grade {
-                    "Generating 3D LUT and exporting graded MP4...".to_owned()
+                    tr("Generating 3D LUT and exporting graded MP4...").to_owned()
                 } else {
-                    "Exporting trimmed MP4...".to_owned()
+                    tr("Exporting trimmed MP4...").to_owned()
                 });
                 let ctx = ctx.clone();
                 std::thread::spawn(move || {
@@ -11394,7 +11820,7 @@ impl RawrApp {
             if enabled && self.tether_state.active && self.tether_state.connected_camera.is_some() {
                 self.tether_state.live_view_active = true;
                 self.tether_live_view_last_req = 0.0;
-                self.tether_state.tether_status = Some("Live View (EVF) active.".to_owned());
+                self.tether_state.tether_status = Some(tr("Live View (EVF) active.").to_owned());
                 if self.mode != WorkspaceMode::Develop {
                     self.set_mode(WorkspaceMode::Develop, ctx);
                 }
@@ -11452,7 +11878,7 @@ impl RawrApp {
 
         let mut should_close = false;
         let mut secondary_viewport = egui::ViewportBuilder::default()
-            .with_title("RAWr - Secondary Display")
+            .with_title(tr("RAWr - Secondary Display"))
             .with_inner_size([1024.0, 720.0]);
         if let Some(icon) = &self.app_icon {
             secondary_viewport = secondary_viewport.with_icon(Arc::clone(icon));
@@ -11476,7 +11902,7 @@ impl RawrApp {
                             let title = active_entry
                                 .as_ref()
                                 .map(|e| e.file_name.as_str())
-                                .unwrap_or("No active photo");
+                                .unwrap_or(tr("No active photo"));
                             ui.label(
                                 RichText::new(title)
                                     .size(12.5)
@@ -11485,9 +11911,9 @@ impl RawrApp {
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let flag_txt = match flag {
-                                    PickFlag::Picked => "PICKED",
-                                    PickFlag::Rejected => "REJECTED",
-                                    PickFlag::Unflagged => "UNFLAGGED",
+                                    PickFlag::Picked => tr("PICKED"),
+                                    PickFlag::Rejected => tr("REJECTED"),
+                                    PickFlag::Unflagged => tr("UNFLAGGED"),
                                 };
                                 let flag_col = match flag {
                                     PickFlag::Picked => Color32::from_rgb(34, 197, 94),
@@ -11501,7 +11927,7 @@ impl RawrApp {
                                 let stars = if rating > 0 {
                                     "*".repeat(rating.min(5) as usize)
                                 } else {
-                                    "Unrated".to_owned()
+                                    tr("Unrated").to_owned()
                                 };
                                 ui.label(
                                     RichText::new(stars)
@@ -11529,7 +11955,7 @@ impl RawrApp {
                             painter.text(
                                 rect.center(),
                                 Align2::CENTER_CENTER,
-                                "Select a photo to preview on Secondary Display",
+                                tr("Select a photo to preview on Secondary Display"),
                                 FontId::proportional(14.0),
                                 theme::TEXT_MUTED,
                             );
@@ -11672,9 +12098,9 @@ impl RawrApp {
             Ok(_) => {
                 self.error = None;
                 self.reload_presets();
-                self.status_banner = Some(format!("Saved preset \"{name}\"."));
+                self.status_banner = Some(tr_format!("Saved preset \"{0}\".", name));
             }
-            Err(e) => self.error = Some(format!("Failed to save preset: {e}")),
+            Err(e) => self.error = Some(tr_format!("Failed to save preset: {0}", e)),
         }
     }
 
@@ -11687,20 +12113,23 @@ impl RawrApp {
                 }
                 self.error = None;
                 self.reload_presets();
-                self.status_banner = Some("Deleted user preset.".into());
+                self.status_banner = Some(tr("Deleted user preset.").into());
             }
-            Err(e) => self.error = Some(format!("Failed to delete preset: {e}")),
+            Err(e) => self.error = Some(tr_format!("Failed to delete preset: {0}", e)),
         }
     }
 
     fn pick_and_import_xmp_preset(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .set_title("Import Presets (.xmp, .lrtemplate, .zip, .json)")
-            .add_filter("RAWr & XMP Presets", &["xmp", "lrtemplate", "zip", "json"])
-            .add_filter("XMP Develop Preset", &["xmp"])
-            .add_filter("Legacy Template Preset", &["lrtemplate"])
-            .add_filter("Preset Pack (.zip)", &["zip"])
-            .add_filter("rawr JSON Preset", &["json"])
+            .set_title(tr("Import Presets (.xmp, .lrtemplate, .zip, .json)"))
+            .add_filter(
+                tr("RAWr & XMP Presets"),
+                &["xmp", "lrtemplate", "zip", "json"],
+            )
+            .add_filter(tr("XMP Develop Preset"), &["xmp"])
+            .add_filter(tr("Legacy Template Preset"), &["lrtemplate"])
+            .add_filter(tr("Preset Pack (.zip)"), &["zip"])
+            .add_filter(tr("rawr JSON Preset"), &["json"])
             .pick_files()
         {
             self.import_presets_from_paths(&paths);
@@ -11709,7 +12138,7 @@ impl RawrApp {
 
     fn pick_and_import_preset_folder(&mut self) {
         if let Some(dir) = rfd::FileDialog::new()
-            .set_title("Import Preset Folder / Pack")
+            .set_title(tr("Import Preset Folder / Pack"))
             .pick_folder()
         {
             self.import_presets_from_paths(&[dir]);
@@ -11728,7 +12157,7 @@ impl RawrApp {
         self.active_preset_base = Some((base, preset.clone()));
         self.develop_state.active_preset_id = Some(preset.id.clone());
         self.recipe = next;
-        self.commit_with_label_preserving_preset(format!("Preset: {}", preset.name));
+        self.commit_with_label_preserving_preset(tr_format!("Preset: {0}", preset.name));
         self.gpu_dirty = true;
     }
 
@@ -11740,9 +12169,10 @@ impl RawrApp {
             self.gpu_dirty = true;
             if commit {
                 let pct = (self.develop_state.preset_amount * 100.0).round();
-                self.commit_with_label_preserving_preset(format!(
-                    "Preset: {} ({pct:.0}%)",
-                    preset.name
+                self.commit_with_label_preserving_preset(tr_format!(
+                    "Preset: {0} ({1}%)",
+                    preset.name,
+                    format_args!("{:.0}", pct)
                 ));
             }
         }
@@ -11819,7 +12249,7 @@ impl RawrApp {
         if let Some(recipe) = out.restore_recipe {
             self.recipe = recipe;
             self.reset_tool();
-            self.commit_with_label("Restore Snapshot");
+            self.commit_with_label(tr("Restore Snapshot"));
             self.gpu_dirty = true;
         }
         if out.create_virtual_copy || out.switch_virtual_copy.is_some() {
@@ -11827,8 +12257,10 @@ impl RawrApp {
             if let Some(id) = out.switch_virtual_copy {
                 self.sidecar.active_copy_id = id;
             } else {
-                self.sidecar
-                    .create_virtual_copy(format!("Copy {}", self.sidecar.virtual_copies.len() + 1));
+                self.sidecar.create_virtual_copy(tr_format!(
+                    "Copy {0}",
+                    self.sidecar.virtual_copies.len() + 1
+                ));
             }
             self.reset_version();
             self.persist();
@@ -11921,7 +12353,7 @@ impl RawrApp {
             let (label, ext) = if lut {
                 ("3D LUT", "cube")
             } else {
-                ("Camera profile", "dcp")
+                (tr("Camera profile"), "dcp")
             };
             if let Some(path) = rfd::FileDialog::new().add_filter(label, &[ext]).pick_file() {
                 let valid = if lut {
@@ -11979,8 +12411,10 @@ impl RawrApp {
             if let Some(id) = a.switch_virtual_copy {
                 self.sidecar.active_copy_id = id;
             } else {
-                self.sidecar
-                    .create_virtual_copy(format!("Copy {}", self.sidecar.virtual_copies.len() + 1));
+                self.sidecar.create_virtual_copy(tr_format!(
+                    "Copy {0}",
+                    self.sidecar.virtual_copies.len() + 1
+                ));
             }
             self.reset_version();
             self.persist();
@@ -12009,7 +12443,7 @@ impl RawrApp {
             self.copy_paste_dialog.open_sync(
                 self.clipboard_mask,
                 count,
-                "current scope".to_owned(),
+                tr("current scope").to_owned(),
             );
         }
         if let Some(preset) = a.apply_preset {
@@ -12052,16 +12486,16 @@ impl RawrApp {
             self.cancel_ai_job();
         }
         if let Some((kind, tier)) = a.download_ai_model {
-            self.start_model_download(kind, tier, ctx);
+            self.start_model_downloads(vec![ModelDownloadTarget::Catalog(kind, tier)], ctx);
         }
         if let Some(tier) = a.download_all_mask_models {
             self.start_download_all_mask_models(tier, ctx);
         }
         if let Some(id) = a.download_denoise_model {
-            self.start_denoise_model_download(id, ctx);
+            self.start_model_downloads(vec![ModelDownloadTarget::Denoise(id)], ctx);
         }
         if a.cancel_ai_download {
-            self.cancel_model_download();
+            self.cancel_model_downloads();
         }
         if let Some((kind, tier)) = a.import_ai_model {
             self.import_local_model(kind, tier);
@@ -12163,7 +12597,7 @@ impl RawrApp {
                 self.request_resolve_active_ai_layer(ctx);
                 self.error = None;
                 self.status_banner =
-                    Some("AI Denoise layer disabled (showing active base).".to_owned());
+                    Some(tr("AI Denoise layer disabled (showing active base).").to_owned());
             }
         }
         if a.clear_ai_denoise_layer {
@@ -12179,7 +12613,7 @@ impl RawrApp {
             self.request_resolve_active_ai_layer(ctx);
             self.error = None;
             self.status_banner =
-                Some("Cleared cached AI Denoise layer (restored original RAW).".to_owned());
+                Some(tr("Cleared cached AI Denoise layer (restored original RAW).").to_owned());
         }
         if let Some(enable) = a.toggle_ai_remove_layer {
             if enable {
@@ -12189,7 +12623,7 @@ impl RawrApp {
                 self.persist();
                 self.request_resolve_active_ai_layer(ctx);
                 self.error = None;
-                self.status_banner = Some("AI Remove layer disabled.".to_owned());
+                self.status_banner = Some(tr("AI Remove layer disabled.").to_owned());
             }
         }
         if a.clear_ai_remove_layer {
@@ -12203,7 +12637,7 @@ impl RawrApp {
             self.persist();
             self.request_resolve_active_ai_layer(ctx);
             self.error = None;
-            self.status_banner = Some("Cleared cached AI Remove layer.".to_owned());
+            self.status_banner = Some(tr("Cleared cached AI Remove layer.").to_owned());
         }
         if let Some(enable) = a.toggle_ai_super_res_layer {
             if enable {
@@ -12213,7 +12647,7 @@ impl RawrApp {
                 self.persist();
                 self.request_resolve_active_ai_layer(ctx);
                 self.error = None;
-                self.status_banner = Some("AI Super-Res 2x layer disabled.".to_owned());
+                self.status_banner = Some(tr("AI Super-Res 2x layer disabled.").to_owned());
             }
         }
         if a.clear_ai_super_res_layer {
@@ -12227,11 +12661,12 @@ impl RawrApp {
             self.persist();
             self.request_resolve_active_ai_layer(ctx);
             self.error = None;
-            self.status_banner = Some("Cleared cached AI Super-Res 2x layer.".to_owned());
+            self.status_banner = Some(tr("Cleared cached AI Super-Res 2x layer.").to_owned());
         }
         if a.save_enhanced_dng_requested {
             if self.pending_dng_export.is_some() {
-                self.status_banner = Some("Enhanced DNG export already in progress...".to_owned());
+                self.status_banner =
+                    Some(tr("Enhanced DNG export already in progress...").to_owned());
             } else {
                 let stem = self
                     .selected
@@ -12242,8 +12677,8 @@ impl RawrApp {
                     .unwrap_or("photo");
                 let default_name = format!("{stem}-Enhanced.dng");
                 let mut dlg = rfd::FileDialog::new()
-                    .set_title("Save Enhanced Linear DNG")
-                    .add_filter("Adobe Linear DNG", &["dng"])
+                    .set_title(tr("Save Enhanced Linear DNG"))
+                    .add_filter(tr("Adobe Linear DNG"), &["dng"])
                     .set_file_name(&default_name);
                 if let Some(parent) = self.selected.as_deref().and_then(Path::parent) {
                     dlg = dlg.set_directory(parent);
@@ -12257,11 +12692,11 @@ impl RawrApp {
 
     fn save_enhanced_dng_to_path(&mut self, out_path: &Path, ctx: &Context) {
         if self.pending_dng_export.is_some() {
-            self.status_banner = Some("Enhanced DNG export is already running...".to_owned());
+            self.status_banner = Some(tr("Enhanced DNG export is already running...").to_owned());
             return;
         }
         let Some(img) = self.decoded.clone() else {
-            self.error = Some("No active photo loaded to save as Enhanced DNG.".to_owned());
+            self.error = Some(tr("No active photo loaded to save as Enhanced DNG.").to_owned());
             return;
         };
         let active_entry = self
@@ -12280,7 +12715,7 @@ impl RawrApp {
         let (tx, rx) = mpsc::channel();
         self.pending_dng_export = Some(rx);
         self.error = None;
-        self.status_banner = Some("Saving Enhanced Linear DNG...".to_owned());
+        self.status_banner = Some(tr("Saving Enhanced Linear DNG...").to_owned());
         let ctx_bg = ctx.clone();
         std::thread::spawn(move || {
             let res: Result<PathBuf, String> = (|| {
@@ -12293,7 +12728,7 @@ impl RawrApp {
                     }
                 };
                 let DecodedPixels::LinearRec2020F16 { rgba_f16 } = &linear_img.pixels else {
-                    return Err("Failed to convert active image to Linear Rec.2020.".to_owned());
+                    return Err(tr("Failed to convert active image to Linear Rec.2020.").to_owned());
                 };
                 let mut meta = Self::build_export_metadata(
                     selected_path.as_deref(),
@@ -12310,7 +12745,7 @@ impl RawrApp {
                     Some(&meta),
                 )
                 .map(|()| out_path)
-                .map_err(|e| format!("Failed to save Enhanced DNG: {e}"))
+                .map_err(|e| tr_format!("Failed to save Enhanced DNG: {0}", e))
             })();
             let _ = tx.send(res);
             ctx_bg.request_repaint();
@@ -12334,7 +12769,10 @@ impl RawrApp {
 
     fn import_lens_profile_file(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Lens Profiles (Lensfun XML / Adobe LCP)", &["xml", "lcp"])
+            .add_filter(
+                tr("Lens Profiles (Lensfun XML / Adobe LCP)"),
+                &["xml", "lcp"],
+            )
             .pick_file()
         else {
             return;
@@ -12350,7 +12788,7 @@ impl RawrApp {
             self.profiles_dir.join("lensfun")
         };
         if let Err(e) = std::fs::create_dir_all(&target_subdir) {
-            self.error = Some(format!("Could not create profiles directory: {e}"));
+            self.error = Some(tr_format!("Could not create profiles directory: {0}", e));
             return;
         }
         let Some(fname) = path.file_name() else {
@@ -12358,7 +12796,7 @@ impl RawrApp {
         };
         let dest = target_subdir.join(fname);
         if let Err(e) = std::fs::copy(&path, &dest) {
-            self.error = Some(format!("Failed to copy lens profile: {e}"));
+            self.error = Some(tr_format!("Failed to copy lens profile: {0}", e));
             return;
         }
         let reloaded = Arc::new(LensDatabase::load_with_user_dirs(Some(&self.profiles_dir)));
@@ -12368,17 +12806,17 @@ impl RawrApp {
             self.commit();
         }
         self.error = None;
-        self.status_banner = Some(format!(
-            "Imported lens profile {} ({} cameras, {} lenses).",
+        self.status_banner = Some(tr_format!(
+            "Imported lens profile {0} ({1} cameras, {2} lenses).",
             fname.to_string_lossy(),
             self.lens_db.camera_count(),
-            self.lens_db.lens_count(),
+            self.lens_db.lens_count()
         ));
     }
 
     fn pick_custom_lcp_file(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("Adobe Lens Profile (.lcp)", &["lcp"])
+            .add_filter(tr("Adobe Lens Profile (.lcp)"), &["lcp"])
             .pick_file()
         else {
             return;
@@ -12390,7 +12828,8 @@ impl RawrApp {
                 self.commit();
                 self.gpu_dirty = true;
                 self.error = None;
-                self.status_banner = Some(format!("Loaded Adobe .lcp profile: {}", prof.lens_name));
+                self.status_banner =
+                    Some(tr_format!("Loaded Adobe .lcp profile: {0}", prof.lens_name));
             }
             Err(e) => {
                 self.error = Some(e);
@@ -12433,7 +12872,8 @@ impl RawrApp {
     }
 
     fn any_modal_open(&self) -> bool {
-        self.shortcuts_overlay.open
+        self.quick_start.open
+            || self.shortcuts_overlay.open
             || self.export.open
             || self.web_gallery_dialog.open
             || self.import_dialog.open
@@ -12447,7 +12887,9 @@ impl RawrApp {
     }
 
     fn close_top_modal(&mut self) {
-        if self.shortcuts_overlay.open {
+        if self.quick_start.open {
+            self.quick_start.open = false;
+        } else if self.shortcuts_overlay.open {
             self.shortcuts_overlay.open = false;
         } else if self.focus_stack_dialog_open {
             self.focus_stack_dialog_open = false;
@@ -12477,7 +12919,15 @@ impl RawrApp {
     }
 
     fn shortcuts(&mut self, ctx: &Context) {
-        if self.any_modal_open() {
+        let modal_open = self.any_modal_open();
+        if (!modal_open || self.quick_start.open)
+            && let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+        {
+            self.open(path, ctx);
+            return;
+        }
+        if modal_open {
             if self.shortcuts_overlay.open
                 && ctx.input(|i| {
                     i.events.iter().any(|ev| match ev {
@@ -12499,14 +12949,12 @@ impl RawrApp {
                 self.shortcuts_overlay.open = false;
                 return;
             }
-            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if ctx.input(|i| i.key_pressed(Key::Escape))
+                && !(self.quick_start.open && egui::Popup::is_any_open(ctx))
+            {
                 self.close_top_modal();
             }
             return;
-        }
-        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
-        {
-            self.open(path, ctx);
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -12621,14 +13069,14 @@ impl RawrApp {
                                 .iter()
                                 .filter(|p| Some(*p) != self.selected.as_ref())
                                 .count();
-                            (c, "selected photos".to_owned())
+                            (c, tr("selected photos").to_owned())
                         } else {
                             let c = self
                                 .all
                                 .iter()
                                 .filter(|e| Some(&e.path) != self.selected.as_ref())
                                 .count();
-                            (c, "current scope".to_owned())
+                            (c, tr("current scope").to_owned())
                         };
                     if count > 0 {
                         self.copy_paste_dialog
@@ -12638,13 +13086,13 @@ impl RawrApp {
                 (Key::R, true, true) => self.reset_all_develop_settings(),
                 (Key::Quote, true, false) if self.selected.is_some() || self.decoded.is_some() => {
                     self.persist_sidecar_if_dirty();
-                    self.sidecar.create_virtual_copy(format!(
-                        "Copy {}",
+                    self.sidecar.create_virtual_copy(tr_format!(
+                        "Copy {0}",
                         self.sidecar.virtual_copies.len() + 1
                     ));
                     self.reset_version();
                     self.persist();
-                    self.status_banner = Some("Created virtual copy.".into());
+                    self.status_banner = Some(tr("Created virtual copy.").into());
                 }
                 (Key::G, true, false) => {
                     let paths = self.ordered_selected_paths();
@@ -12653,7 +13101,7 @@ impl RawrApp {
                             Ok(_) => {
                                 self.refresh();
                                 self.status_banner =
-                                    Some(format!("Stacked {} photos.", paths.len()));
+                                    Some(tr_format!("Stacked {0} photos.", paths.len()));
                             }
                             Err(e) => self.error = Some(e.to_string()),
                         }
@@ -12665,7 +13113,7 @@ impl RawrApp {
                         match self.catalog.unstack_photos(&paths) {
                             Ok(()) => {
                                 self.refresh();
-                                self.status_banner = Some("Unstacked photo(s).".into());
+                                self.status_banner = Some(tr("Unstacked photo(s).").into());
                             }
                             Err(e) => self.error = Some(e.to_string()),
                         }
@@ -12856,6 +13304,14 @@ impl RawrApp {
         }
     }
 
+    fn apply_language(&mut self, ctx: &Context) {
+        crate::i18n::select(self.prefs.language.as_deref());
+        crate::i18n::install_fonts(ctx, crate::i18n::current().code);
+        crate::macos_menu::install_menu_bar(ctx.clone());
+        self.save_preferences();
+        ctx.request_repaint();
+    }
+
     fn top_bar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         #[cfg(target_os = "macos")]
@@ -12902,23 +13358,28 @@ impl RawrApp {
                             .size(15.0)
                             .color(Color32::from_gray(224)),
                     );
+                    ui.add_space(6.0);
+                    if crate::i18n::picker(ui, &mut self.prefs.language) {
+                        self.apply_language(&ctx);
+                    }
                     #[cfg(not(target_os = "macos"))]
                     {
                         ui.add_space(10.0);
                         let trigger = |ui: &mut Ui, label| {
                             studio_button(ui, label, 11.0, Color32::from_gray(156), Color32::WHITE)
                         };
-                        egui::Popup::menu(&trigger(ui, "File")).show(|ui| self.file_menu(ui, &ctx));
-                        egui::Popup::menu(&trigger(ui, "View")).show(|ui| self.view_menu(ui));
-                        egui::Popup::menu(&trigger(ui, "Proof")).show(|ui| self.proof_menu(ui));
-                        egui::Popup::menu(&trigger(ui, "More")).show(|ui| self.more_menu(ui));
+                        egui::Popup::menu(&trigger(ui, tr("File")))
+                            .show(|ui| self.file_menu(ui, &ctx));
+                        egui::Popup::menu(&trigger(ui, tr("View"))).show(|ui| self.view_menu(ui));
+                        egui::Popup::menu(&trigger(ui, tr("Proof"))).show(|ui| self.proof_menu(ui));
+                        egui::Popup::menu(&trigger(ui, tr("More"))).show(|ui| self.more_menu(ui));
                         let running = self.export.is_running();
                         let can_export = running
                             || self.selected.is_some()
                             || self.decoded.is_some()
                             || !self.entries.is_empty();
                         if ui
-                            .add_enabled_ui(can_export, |ui| trigger(ui, "Export"))
+                            .add_enabled_ui(can_export, |ui| trigger(ui, tr("Export")))
                             .inner
                             .on_hover_text("Ctrl/Cmd E")
                             .clicked()
@@ -12949,31 +13410,63 @@ impl RawrApp {
                         let modes = WorkspaceMode::PRIMARY
                             .into_iter()
                             .chain(WorkspaceMode::MODULES);
-                        for (i, mode) in modes.rev().enumerate() {
-                            let active = mode == self.mode;
-                            let response = studio_button(
-                                ui,
-                                mode.label(),
-                                size,
-                                Color32::from_gray(if active { 242 } else { 150 }),
-                                Color32::from_gray(if active { 242 } else { 216 }),
-                            );
-                            if response.clicked() {
-                                self.set_mode(mode, &ctx);
-                            }
-                            if let Some(key) = match mode {
-                                WorkspaceMode::Library => Some("G"),
-                                WorkspaceMode::Develop => Some("D"),
-                                WorkspaceMode::Compare => Some("C"),
-                                WorkspaceMode::Survey => Some("N"),
-                                _ => None,
-                            } {
-                                response.on_hover_text(key);
-                            }
-                            if i + 1 < WorkspaceMode::ALL.len() {
-                                let (rule, _) =
-                                    ui.allocate_exact_size(vec2(1.0, 13.0), egui::Sense::hover());
-                                ui.painter().rect_filled(rule, 0, Color32::from_gray(72));
+                        let needed = modes
+                            .clone()
+                            .map(|mode| {
+                                ui.painter()
+                                    .layout_no_wrap(
+                                        tr(mode.label()).to_owned(),
+                                        FontId::proportional(size),
+                                        Color32::PLACEHOLDER,
+                                    )
+                                    .size()
+                                    .x
+                                    + 13.0
+                            })
+                            .sum::<f32>();
+                        if needed > avail {
+                            egui::ComboBox::from_id_salt("workspace_picker")
+                                .width(avail.clamp(90.0, 180.0))
+                                .selected_text(tr(self.mode.label()))
+                                .show_ui(ui, |ui| {
+                                    for mode in modes {
+                                        if ui
+                                            .selectable_label(mode == self.mode, tr(mode.label()))
+                                            .clicked()
+                                        {
+                                            self.set_mode(mode, &ctx);
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(tr("Workspaces"));
+                        } else {
+                            for (i, mode) in modes.rev().enumerate() {
+                                let active = mode == self.mode;
+                                let response = studio_button(
+                                    ui,
+                                    tr(mode.label()),
+                                    size,
+                                    Color32::from_gray(if active { 242 } else { 150 }),
+                                    Color32::from_gray(if active { 242 } else { 216 }),
+                                );
+                                if response.clicked() {
+                                    self.set_mode(mode, &ctx);
+                                }
+                                if let Some(key) = match mode {
+                                    WorkspaceMode::Library => Some("G"),
+                                    WorkspaceMode::Develop => Some("D"),
+                                    WorkspaceMode::Compare => Some("C"),
+                                    WorkspaceMode::Survey => Some("N"),
+                                    _ => None,
+                                } {
+                                    response.on_hover_text(key);
+                                }
+                                if i + 1 < WorkspaceMode::ALL.len() {
+                                    let (rule, _) = ui
+                                        .allocate_exact_size(vec2(1.0, 13.0), egui::Sense::hover());
+                                    ui.painter().rect_filled(rule, 0, Color32::from_gray(72));
+                                }
                             }
                         }
 
@@ -13009,6 +13502,9 @@ impl RawrApp {
     fn handle_mac_menu_command(&mut self, cmd: crate::macos_menu::MacMenuCommand, ctx: &Context) {
         use crate::macos_menu::MacMenuCommand;
 
+        if self.quick_start.open {
+            return;
+        }
         if (ctx.egui_wants_keyboard_input() || self.any_modal_open())
             && matches!(
                 cmd,
@@ -13161,8 +13657,8 @@ impl RawrApp {
             }
             MacMenuCommand::SoftProofCustomIcc => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Select Printer / Paper ICC Profile")
-                    .add_filter("ICC Profile", &["icc", "icm"])
+                    .set_title(tr("Select Printer / Paper ICC Profile"))
+                    .add_filter(tr("ICC Profile"), &["icc", "icm"])
                     .pick_file()
                 {
                     self.set_soft_proof_custom_icc(&path);
@@ -13177,8 +13673,8 @@ impl RawrApp {
             MacMenuCommand::DisplayIccAuto => self.set_display_icc_auto(),
             MacMenuCommand::DisplayIccCustom => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Select Monitor Display ICC Profile")
-                    .add_filter("ICC Profile", &["icc", "icm"])
+                    .set_title(tr("Select Monitor Display ICC Profile"))
+                    .add_filter(tr("ICC Profile"), &["icc", "icm"])
                     .pick_file()
                 {
                     self.set_display_icc_custom(&path);
@@ -13187,6 +13683,11 @@ impl RawrApp {
             MacMenuCommand::DisplayIccStandard => self.clear_display_icc(),
             MacMenuCommand::ToggleShortcuts => {
                 self.shortcuts_overlay.open = !self.shortcuts_overlay.open;
+            }
+            MacMenuCommand::ShowQuickStart => {
+                if !self.any_modal_open() {
+                    self.quick_start.show_guide();
+                }
             }
         }
     }
@@ -13229,22 +13730,22 @@ impl RawrApp {
 
     #[cfg(not(target_os = "macos"))]
     fn file_menu(&mut self, ui: &mut Ui, ctx: &Context) {
-        if ui.button("Import...   Ctrl/Cmd Shift I").clicked() {
+        if ui.button(tr("Import...   Ctrl/Cmd Shift I")).clicked() {
             self.import_dialog
                 .open_with_defaults(self.catalog.active_folder().map(Path::to_path_buf));
             ui.close();
         }
-        if ui.button("Open Folder...   Ctrl/Cmd Shift O").clicked() {
+        if ui.button(tr("Open Folder...   Ctrl/Cmd Shift O")).clicked() {
             self.pick(true, ctx);
             ui.close();
         }
-        if ui.button("Open RAW...   Ctrl/Cmd O").clicked() {
+        if ui.button(tr("Open RAW...   Ctrl/Cmd O")).clicked() {
             self.pick(false, ctx);
             ui.close();
         }
         if ui
-            .button("Test RAW")
-            .on_hover_text("Generate a 14-bit Bayer test image")
+            .button(tr("Test RAW"))
+            .on_hover_text(tr("Generate a 14-bit Bayer test image"))
             .clicked()
         {
             self.test_raw(ctx);
@@ -13253,20 +13754,20 @@ impl RawrApp {
         ui.separator();
         let busy = self.pending_merge.is_some();
         if ui
-            .add_enabled(!busy, egui::Button::new("HDR Merge..."))
-            .on_hover_text(
+            .add_enabled(!busy, egui::Button::new(tr("HDR Merge...")))
+            .on_hover_text(tr(
                 "Align and fuse 2+ exposure-bracketed photos into unbounded Linear Rec.2020 HDR",
-            )
+            ))
             .clicked()
         {
             self.start_hdr_merge(ctx);
             ui.close();
         }
         if ui
-            .add_enabled(!busy, egui::Button::new("Panorama Stitch..."))
-            .on_hover_text(
+            .add_enabled(!busy, egui::Button::new(tr("Panorama Stitch...")))
+            .on_hover_text(tr(
                 "Align, equalize, and feather-blend 2+ overlapping photos into a panorama",
-            )
+            ))
             .clicked()
         {
             self.start_panorama_stitch(ctx);
@@ -13274,10 +13775,10 @@ impl RawrApp {
         }
         let fs_busy = self.focus_stack_rx.is_some();
         if ui
-            .add_enabled(!fs_busy, egui::Button::new("Focus Stack Selected..."))
-            .on_hover_text(
+            .add_enabled(!fs_busy, egui::Button::new(tr("Focus Stack Selected...")))
+            .on_hover_text(tr(
                 "Align and Laplacian-fuse 2+ selected focus-bracketed photos into a Linear DNG",
-            )
+            ))
             .clicked()
         {
             self.focus_stack_dialog_open = true;
@@ -13285,15 +13786,17 @@ impl RawrApp {
         }
         ui.separator();
         if ui
-            .button("Export Multi-Layer PSD...")
-            .on_hover_text("Export Compose layers, blend modes, and masks as a multi-layer PSD")
+            .button(tr("Export Multi-Layer PSD..."))
+            .on_hover_text(tr(
+                "Export Compose layers, blend modes, and masks as a multi-layer PSD",
+            ))
             .clicked()
         {
             self.export_compose_multilayer_psd(ctx);
             ui.close();
         }
         if busy || fs_busy {
-            ui.label("Merging...");
+            ui.label(tr("Merging..."));
         }
     }
 
@@ -13306,7 +13809,7 @@ impl RawrApp {
                 (self.history.can_undo(), self.history.can_redo())
             };
             if ui
-                .add_enabled(can_undo, egui::Button::new("Undo   Ctrl/Cmd Z"))
+                .add_enabled(can_undo, egui::Button::new(tr("Undo   Ctrl/Cmd Z")))
                 .clicked()
             {
                 if self.mode == WorkspaceMode::Compose {
@@ -13317,7 +13820,7 @@ impl RawrApp {
                 ui.close();
             }
             if ui
-                .add_enabled(can_redo, egui::Button::new("Redo   Ctrl/Cmd Shift Z"))
+                .add_enabled(can_redo, egui::Button::new(tr("Redo   Ctrl/Cmd Shift Z")))
                 .clicked()
             {
                 if self.mode == WorkspaceMode::Compose {
@@ -13330,9 +13833,9 @@ impl RawrApp {
             ui.separator();
         }
         let sec_label = if self.secondary_window_open {
-            "Close Secondary Display   F11"
+            tr("Close Secondary Display   F11")
         } else {
-            "Secondary Display   F11"
+            tr("Secondary Display   F11")
         };
         if ui
             .selectable_label(self.secondary_window_open, sec_label)
@@ -13341,16 +13844,23 @@ impl RawrApp {
             self.secondary_window_open = !self.secondary_window_open;
             ui.close();
         }
-        if ui.button("Tethered Capture...").clicked() {
+        if ui.button(tr("Tethered Capture...")).clicked() {
             self.tether_setup_dialog
                 .open_with_dir(self.catalog.active_folder().map(Path::to_path_buf));
             ui.close();
         }
-        if ui.button("Export Web Gallery...").clicked() {
+        if ui.button(tr("Export Web Gallery...")).clicked() {
             self.open_web_gallery_dialog();
             ui.close();
         }
-        if ui.button("Keyboard Shortcuts   ? / Ctrl+/").clicked() {
+        if ui
+            .add_enabled(!self.any_modal_open(), egui::Button::new(tr("Quick Start")))
+            .clicked()
+        {
+            self.quick_start.show_guide();
+            ui.close();
+        }
+        if ui.button(tr("Keyboard Shortcuts   ? / Ctrl+/")).clicked() {
             self.shortcuts_overlay.open = !self.shortcuts_overlay.open;
             ui.close();
         }
@@ -13374,56 +13884,65 @@ impl RawrApp {
     #[cfg(not(target_os = "macos"))]
     fn view_menu(&mut self, ui: &mut Ui) {
         if self.mode == WorkspaceMode::Develop {
-            ui.checkbox(&mut self.overlays.show_clipping, "Clipping   J");
-            ui.checkbox(&mut self.overlays.focus_peaking, "Focus peaking   Shift P");
-            ui.checkbox(&mut self.overlays.visualize_spots, "Visualize spots   A");
+            ui.checkbox(&mut self.overlays.show_clipping, tr("Clipping   J"));
+            ui.checkbox(
+                &mut self.overlays.focus_peaking,
+                tr("Focus peaking   Shift P"),
+            );
+            ui.checkbox(
+                &mut self.overlays.visualize_spots,
+                tr("Visualize spots   A"),
+            );
             let mut mask = self.overlays.selected_mask_overlay.is_some();
-            if ui.checkbox(&mut mask, "Selected mask   O").changed() {
+            if ui.checkbox(&mut mask, tr("Selected mask   O")).changed() {
                 self.mask_overlay();
             }
-            ui.checkbox(&mut self.canvas.hud, "Photo info   I");
+            ui.checkbox(&mut self.canvas.hud, tr("Photo info   I"));
             ui.separator();
-            if ui.button("Fit / 100%   Space").clicked() {
+            if ui.button(tr("Fit / 100%   Space")).clicked() {
                 self.canvas.toggle_fit();
                 ui.close();
             }
             let view = match self.canvas.compare {
-                CompareMode::After => "After",
-                CompareMode::Before => "Before",
-                CompareMode::Split => "Split",
+                CompareMode::After => tr("After"),
+                CompareMode::Before => tr("Before"),
+                CompareMode::Split => tr("Split"),
             };
-            if ui.button(format!("Before / after ({view})   \\")).clicked() {
+            if ui
+                .button(tr_format!("Before / after ({0})   \\", view))
+                .clicked()
+            {
                 self.canvas.cycle_compare();
                 ui.close();
             }
             ui.separator();
         }
         ui.label(
-            RichText::new("PANELS")
+            RichText::new(tr("PANELS"))
                 .size(10.0)
                 .strong()
                 .color(theme::TEXT_MUTED),
         );
         if ui
-            .checkbox(&mut self.show_top_bar, "Top Bar   F5")
+            .checkbox(&mut self.show_top_bar, tr("Top Bar   F5"))
             .changed()
         {
             self.save_preferences();
         }
         if ui
-            .checkbox(&mut self.show_filmstrip, "Filmstrip   F6")
+            .checkbox(&mut self.show_filmstrip, tr("Filmstrip   F6"))
             .changed()
         {
             self.save_preferences();
         }
         if ui
-            .checkbox(&mut self.show_left_panel, "Left Panel   F7")
+            .checkbox(&mut self.show_left_panel, tr("Left Panel   F7"))
             .changed()
         {
             self.save_preferences();
         }
         if ui
-            .checkbox(&mut self.show_right_panel, "Right Panel   F8")
+            .checkbox(&mut self.show_right_panel, tr("Right Panel   F8"))
             .changed()
         {
             self.save_preferences();
@@ -13431,10 +13950,11 @@ impl RawrApp {
         ui.separator();
         let edr_open = self.edr_window.is_some();
         if ui
-            .selectable_label(edr_open, "10-bit XDR / HDR Window")
-            .on_hover_text(format!(
-                "Toggle native 16-bit float XDR/EDR preview window ({}, max {:.1}x)",
-                self.edr_info.display_label, self.edr_info.potential_headroom
+            .selectable_label(edr_open, tr("10-bit XDR / HDR Window"))
+            .on_hover_text(tr_format!(
+                "Toggle native 16-bit float XDR/EDR preview window ({0}, max {1}x)",
+                self.edr_info.display_label,
+                format_args!("{:.1}", self.edr_info.potential_headroom)
             ))
             .clicked()
         {
@@ -13444,9 +13964,9 @@ impl RawrApp {
         ui.separator();
         let mut auto_proxy = self.viewport_proxy_mode == ViewportProxyMode::AutoProxy;
         if ui
-            .checkbox(&mut auto_proxy, "Fast Viewport Proxy (Auto 1:1 Full-Res)")
+            .checkbox(&mut auto_proxy, tr("Fast Viewport Proxy (Auto 1:1 Full-Res)"))
             .on_hover_text(
-                "Uses <=2560px GPU proxy at Fit-to-Screen (~80% less VRAM); automatically promotes to full native resolution at 1:1 zoom and Export",
+                tr("Uses <=2560px GPU proxy at Fit-to-Screen (~80% less VRAM); automatically promotes to full native resolution at 1:1 zoom and Export"),
             )
             .changed()
         {
@@ -13463,13 +13983,13 @@ impl RawrApp {
     #[cfg(not(target_os = "macos"))]
     fn proof_menu(&mut self, ui: &mut Ui) {
         ui.label(
-            RichText::new("SOFT PROOF TARGET   (S)")
+            RichText::new(tr("SOFT PROOF TARGET   (S)"))
                 .size(10.0)
                 .strong()
                 .color(theme::TEXT_MUTED),
         );
         if ui
-            .selectable_label(self.soft_proof_target == SoftProofTarget::Off, "Off")
+            .selectable_label(self.soft_proof_target == SoftProofTarget::Off, tr("Off"))
             .clicked()
         {
             self.set_soft_proof_space(None);
@@ -13495,9 +14015,9 @@ impl RawrApp {
         }
         let custom_proof_label = match &self.soft_proof_target {
             SoftProofTarget::CustomIcc(name) => {
-                format!("Custom Printer .icc ({name})...")
+                tr_format!("Custom Printer .icc ({0})...", name)
             }
-            _ => "Custom Printer .icc...".to_owned(),
+            _ => tr("Custom Printer .icc...").to_owned(),
         };
         if ui
             .selectable_label(
@@ -13507,8 +14027,8 @@ impl RawrApp {
             .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()
-                .set_title("Select Printer / Paper ICC Profile")
-                .add_filter("ICC Profile", &["icc", "icm"])
+                .set_title(tr("Select Printer / Paper ICC Profile"))
+                .add_filter(tr("ICC Profile"), &["icc", "icm"])
                 .pick_file()
             {
                 self.set_soft_proof_custom_icc(&path);
@@ -13517,15 +14037,20 @@ impl RawrApp {
         }
         ui.separator();
         let mut gamut = self.gamut_warning;
-        if ui.checkbox(&mut gamut, "Gamut Warning   Shift S").changed() {
+        if ui
+            .checkbox(&mut gamut, tr("Gamut Warning   Shift S"))
+            .changed()
+        {
             self.set_gamut_warning(gamut);
         }
         if ui
             .checkbox(
                 &mut self.soft_proof_simulate_paper_ink,
-                "Simulate Paper & Ink",
+                tr("Simulate Paper & Ink"),
             )
-            .on_hover_text("Simulate matte paper white point and ink black point compression")
+            .on_hover_text(tr(
+                "Simulate matte paper white point and ink black point compression",
+            ))
             .changed()
         {
             self.rebuild_active_soft_proof();
@@ -13533,8 +14058,8 @@ impl RawrApp {
         if self.soft_proof_target.is_active()
             && (self.selected.is_some() || self.decoded.is_some())
             && ui
-                .button("Create Proof Copy")
-                .on_hover_text("Create a virtual copy for proof-specific adjustments")
+                .button(tr("Create Proof Copy"))
+                .on_hover_text(tr("Create a virtual copy for proof-specific adjustments"))
                 .clicked()
         {
             self.create_proof_copy();
@@ -13542,16 +14067,16 @@ impl RawrApp {
         }
         ui.separator();
         ui.label(
-            RichText::new("MONITOR DISPLAY ICC")
+            RichText::new(tr("MONITOR DISPLAY ICC"))
                 .size(10.0)
                 .strong()
                 .color(theme::TEXT_MUTED),
         );
         let auto_label = match &self.display_icc {
             DisplayIccState::AutoSystem(name) => {
-                format!("Auto System Profile ({name})")
+                tr_format!("Auto System Profile ({0})", name)
             }
-            _ => "Auto System Profile".to_owned(),
+            _ => tr("Auto System Profile").to_owned(),
         };
         if ui
             .selectable_label(
@@ -13565,9 +14090,9 @@ impl RawrApp {
         }
         let custom_mon_label = match &self.display_icc {
             DisplayIccState::CustomIcc(name) => {
-                format!("Load Monitor .icc ({name})...")
+                tr_format!("Load Monitor .icc ({0})...", name)
             }
-            _ => "Load Monitor .icc...".to_owned(),
+            _ => tr("Load Monitor .icc...").to_owned(),
         };
         if ui
             .selectable_label(
@@ -13577,8 +14102,8 @@ impl RawrApp {
             .clicked()
         {
             if let Some(path) = rfd::FileDialog::new()
-                .set_title("Select Monitor Display ICC Profile")
-                .add_filter("ICC Profile", &["icc", "icm"])
+                .set_title(tr("Select Monitor Display ICC Profile"))
+                .add_filter(tr("ICC Profile"), &["icc", "icm"])
                 .pick_file()
             {
                 self.set_display_icc_custom(&path);
@@ -13588,7 +14113,7 @@ impl RawrApp {
         if ui
             .selectable_label(
                 self.display_icc == DisplayIccState::StandardSrgb,
-                "Standard sRGB (Off)",
+                tr("Standard sRGB (Off)"),
             )
             .clicked()
         {
@@ -13598,9 +14123,9 @@ impl RawrApp {
         ui.separator();
         let edr_open = self.edr_window.is_some();
         if ui
-            .selectable_label(edr_open, "10-bit XDR / HDR Window")
-            .on_hover_text(format!(
-                "Toggle native 16-bit float XDR/EDR preview window ({})",
+            .selectable_label(edr_open, tr("10-bit XDR / HDR Window"))
+            .on_hover_text(tr_format!(
+                "Toggle native 16-bit float XDR/EDR preview window ({0})",
                 self.edr_info.display_label
             ))
             .clicked()
@@ -13652,7 +14177,6 @@ impl RawrApp {
                     self.video_player = VideoPlayerState {
                         loaded_path: Some(video_entry.path.clone()),
                         current_time_sec: init_time,
-                        status_message: Some("Probing video...".to_owned()),
                         apply_develop_grade_on_export: keep_grade,
                         ..Default::default()
                     };
@@ -13766,7 +14290,7 @@ impl RawrApp {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.label(
-                                        RichText::new("LIVE VIEW (EVF)")
+                                        RichText::new(tr("LIVE VIEW (EVF)"))
                                             .size(11.0)
                                             .strong()
                                             .color(Color32::from_rgb(134, 239, 172)),
@@ -13774,7 +14298,7 @@ impl RawrApp {
                                     if ui
                                         .add(
                                             egui::Button::new(
-                                                RichText::new("Stop")
+                                                RichText::new(tr("Stop"))
                                                     .size(10.5)
                                                     .strong()
                                                     .color(Color32::WHITE),
@@ -13859,7 +14383,7 @@ impl RawrApp {
                             .detected_people
                             .iter()
                             .find(|p| p.index == idx)
-                            .map(|p| (p.face_box_uv, format!("Person {}", p.index + 1)))
+                            .map(|p| (p.face_box_uv, tr_format!("Person {0}", p.index + 1)))
                     })
             } else {
                 None
@@ -13971,7 +14495,7 @@ impl RawrApp {
             .as_deref()
             .and_then(Path::file_name)
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "No reference selected".to_owned());
+            .unwrap_or_else(|| tr("No reference selected").to_owned());
 
         let mut close_clicked = false;
         ui.scope_builder(
@@ -13985,7 +14509,7 @@ impl RawrApp {
                     .inner_margin(egui::Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("REFERENCE")
+                            RichText::new(tr("REFERENCE"))
                                 .size(9.5)
                                 .strong()
                                 .color(Color32::WHITE),
@@ -13993,7 +14517,7 @@ impl RawrApp {
                     });
                 ui.add_space(4.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
+                    if ui.small_button(tr("Close")).clicked() {
                         close_clicked = true;
                     }
                     ui.add(
@@ -14034,7 +14558,7 @@ impl RawrApp {
                 stage_painter.text(
                     stage_rect.center(),
                     Align2::CENTER_CENTER,
-                    "Loading reference preview...",
+                    tr("Loading reference preview..."),
                     FontId::proportional(11.5),
                     theme::TEXT_MUTED,
                 );
@@ -14043,7 +14567,7 @@ impl RawrApp {
             stage_painter.text(
                 stage_rect.center(),
                 Align2::CENTER_CENTER,
-                "Right-click a photo in Library -> Set as Reference Photo",
+                tr("Right-click a photo in Library -> Set as Reference Photo"),
                 FontId::proportional(11.5),
                 theme::TEXT_MUTED,
             );
@@ -14061,25 +14585,25 @@ impl RawrApp {
             }
             if self.pending.is_some() {
                 ui.spinner();
-                ui.label("Developing photo...");
+                ui.label(tr("Developing photo..."));
                 return;
             }
             ui.label(
-                RichText::new("Drop a photo or folder here")
+                RichText::new(tr("Drop a photo or folder here"))
                     .size(23.)
                     .strong(),
             );
             ui.add_space(4.);
-            let hint = "Open a folder to cull a shoot, or a single photo to start editing.";
+            let hint = tr("Open a folder to cull a shoot, or a single photo to start editing.");
             ui.label(RichText::new(hint).color(theme::TEXT_MUTED));
             ui.add_space(16.);
             if ui
-                .add_sized([164., 32.], egui::Button::new("Open RAW"))
+                .add_sized([164., 32.], egui::Button::new(tr("Open RAW")))
                 .clicked()
             {
                 self.pick(false, &ctx);
             }
-            if ui.button("Browse a folder").clicked() {
+            if ui.button(tr("Browse a folder")).clicked() {
                 self.pick(true, &ctx);
             }
         });
@@ -14119,9 +14643,9 @@ impl RawrApp {
             screen.right_bottom() + vec2(-12., -12.),
             Align2::RIGHT_BOTTOM,
             if self.lights_out == 1 {
-                "Lights Dim (L)"
+                tr("Lights Dim (L)")
             } else {
-                "Lights Out (L)"
+                tr("Lights Out (L)")
             },
             Color32::from_white_alpha(40),
         );
@@ -14136,7 +14660,7 @@ impl RawrApp {
             egui::Panel::top("rawr_edge_toggle_top"),
             Vec2::UP,
             &mut self.show_top_bar,
-            "Top Bar (F5)",
+            tr("Top Bar (F5)"),
         );
         if !matches!(self.mode, WorkspaceMode::Library | WorkspaceMode::Slideshow) {
             changed |= panel_rail(
@@ -14144,7 +14668,7 @@ impl RawrApp {
                 egui::Panel::bottom("rawr_edge_toggle_bottom"),
                 Vec2::DOWN,
                 &mut self.show_filmstrip,
-                "Filmstrip (F6)",
+                tr("Filmstrip (F6)"),
             );
         }
         if changed {
@@ -14161,7 +14685,7 @@ impl RawrApp {
             egui::Panel::left("rawr_edge_toggle_left"),
             Vec2::LEFT,
             &mut self.show_left_panel,
-            "Left Panel (F7)",
+            tr("Left Panel (F7)"),
         );
         if self.mode == WorkspaceMode::Develop || self.show_metadata_panel {
             changed |= panel_rail(
@@ -14169,11 +14693,65 @@ impl RawrApp {
                 egui::Panel::right("rawr_edge_toggle_right"),
                 Vec2::RIGHT,
                 &mut self.show_right_panel,
-                "Right Panel (F8)",
+                tr("Right Panel (F8)"),
             );
         }
         if changed {
             self.save_preferences();
+        }
+    }
+
+    fn model_transfer(&self) -> Option<quick_start::Transfer> {
+        let (mut label, fraction, flag) = if let Some(download) = &self.pending_download {
+            let progress = self.develop_state.active_download?;
+            let mb = progress.bytes_downloaded as f64 / 1_048_576.0;
+            let name = download.target.display_name();
+            let total = progress.total_bytes.filter(|&n| n > 0);
+            let label = if let Some(bytes) = total {
+                format!("{name}  {mb:.1} / {:.1} MB", bytes as f64 / 1_048_576.0)
+            } else {
+                format!("{name}  {mb:.1} MB")
+            };
+            let fraction = total.map(|bytes| progress.bytes_downloaded as f32 / bytes as f32);
+            (label, fraction, &download.cancel_flag)
+        } else {
+            let download = self.pending_face_download.as_ref()?;
+            (
+                self.people_state.face_download_status.clone()?,
+                None,
+                &download.cancel_flag,
+            )
+        };
+        let queued = self.pending_download_queue.len();
+        if queued > 0 {
+            label.push_str("  /  ");
+            label.push_str(&tr_format!("{0} queued", queued));
+        }
+        Some(quick_start::Transfer {
+            label,
+            fraction,
+            cancelling: flag.load(Ordering::Acquire),
+        })
+    }
+
+    fn quick_start_action(&mut self, action: QuickStartAction, ctx: &Context) {
+        use QuickStartAction::*;
+        // A cancelled picker keeps the guide open. A successful pick closes it in open().
+        if matches!(action, Import | Sample | Workspace(_) | Export | Shortcuts) {
+            self.quick_start.open = false;
+        }
+        match action {
+            OpenFolder => self.pick(true, ctx),
+            OpenPhoto => self.pick(false, ctx),
+            Import => self
+                .import_dialog
+                .open_with_defaults(self.catalog.active_folder().map(Path::to_path_buf)),
+            Sample => self.test_raw(ctx),
+            Workspace(mode) => self.set_mode(mode, ctx),
+            Export => self.open_export(false),
+            Shortcuts => self.shortcuts_overlay.open = true,
+            Download(targets) => self.start_model_downloads(targets, ctx),
+            CancelDownloads => self.cancel_model_downloads(),
         }
     }
 
@@ -14187,6 +14765,21 @@ impl RawrApp {
         if self.show_top_bar {
             self.top_bar(ui);
         }
+        let transfer = self.model_transfer();
+        if let Some(transfer) = &transfer
+            && !self.any_modal_open()
+        {
+            egui::Panel::bottom("model_transfer").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(tr("AI Models...")).clicked() {
+                        self.quick_start.show_models();
+                    }
+                    if transfer.show(ui) {
+                        self.cancel_model_downloads();
+                    }
+                });
+            });
+        }
         let mut mod_action = ModulesAction::default();
         if self.tether_state.active {
             mod_action.merge(modules_view::render_tether_bar(ui, &mut self.tether_state));
@@ -14195,7 +14788,7 @@ impl RawrApp {
             let close = egui::Panel::bottom("error")
                 .show(ui, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close = ui.button("Dismiss").clicked();
+                        let close = ui.button(tr("Dismiss")).clicked();
                         ui.add(
                             egui::Label::new(RichText::new(error).color(Color32::LIGHT_RED))
                                 .truncate(),
@@ -14207,6 +14800,9 @@ impl RawrApp {
                 })
                 .inner;
             if close {
+                if self.error == self.model_download_error {
+                    self.model_download_error = None;
+                }
                 self.error = None;
             }
         }
@@ -14214,7 +14810,7 @@ impl RawrApp {
             let close = egui::Panel::bottom("status_banner")
                 .show(ui, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close = ui.button("Dismiss").clicked();
+                        let close = ui.button(tr("Dismiss")).clicked();
                         ui.add(
                             egui::Label::new(
                                 RichText::new(status).color(Color32::from_rgb(134, 239, 172)),
@@ -14334,7 +14930,7 @@ impl RawrApp {
             );
             if wg_action.choose_output_dir
                 && let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Choose Web Gallery Output Folder")
+                    .set_title(tr("Choose Web Gallery Output Folder"))
                     .pick_folder()
             {
                 self.web_gallery_dialog.output_dir = Some(dir);
@@ -14366,7 +14962,8 @@ impl RawrApp {
                     match self.catalog.create_smart_collection(&name, &rule) {
                         Ok(_) => {
                             self.refresh();
-                            self.status_banner = Some(format!("Created smart album \"{name}\"."));
+                            self.status_banner =
+                                Some(tr_format!("Created smart album \"{0}\".", name));
                         }
                         Err(e) => self.error = Some(e.to_string()),
                     }
@@ -14375,7 +14972,8 @@ impl RawrApp {
                     match self.catalog.update_smart_collection(id, &name, &rule) {
                         Ok(()) => {
                             self.refresh();
-                            self.status_banner = Some(format!("Updated smart album \"{name}\"."));
+                            self.status_banner =
+                                Some(tr_format!("Updated smart album \"{0}\".", name));
                         }
                         Err(e) => self.error = Some(e.to_string()),
                     }
@@ -14390,11 +14988,13 @@ impl RawrApp {
                 Ok(stacks) => {
                     self.refresh();
                     self.error = None;
-                    self.status_banner = Some(format!(
-                        "Auto-stacked into {stacks} stack(s) (<= {max_gap_secs}s gap)."
+                    self.status_banner = Some(tr_format!(
+                        "Auto-stacked into {0} stack(s) (<= {1}s gap).",
+                        stacks,
+                        max_gap_secs
                     ));
                 }
-                Err(e) => self.error = Some(format!("Auto-stack failed: {e}")),
+                Err(e) => self.error = Some(tr_format!("Auto-stack failed: {0}", e)),
             }
         }
         if let Some(cull_action) = self.ai_cull_dialog.show(&ctx) {
@@ -14404,7 +15004,7 @@ impl RawrApp {
                     if count > BULK_EDIT_ASYNC_THRESHOLD {
                         if self.pending_bulk_edit.is_some() {
                             self.status_banner =
-                                Some("Bulk photo update already in progress...".to_owned());
+                                Some(tr("Bulk photo update already in progress...").to_owned());
                         } else {
                             let mut active_saved = 0usize;
                             let mut active_error = None;
@@ -14418,9 +15018,10 @@ impl RawrApp {
                                         active_saved = 1;
                                     }
                                     Err(e) => {
-                                        active_error = Some(format!(
-                                            "Could not save rejection for {} - {e}",
-                                            sel.display()
+                                        active_error = Some(tr_format!(
+                                            "Could not save rejection for {0} - {1}",
+                                            sel.display(),
+                                            e
                                         ));
                                     }
                                 }
@@ -14440,17 +15041,19 @@ impl RawrApp {
                                         }
                                         Err(e) => {
                                             if first_error.is_none() {
-                                                first_error = Some(format!(
-                                                    "Could not save rejection for {} - {e}",
-                                                    path.display()
+                                                first_error = Some(tr_format!(
+                                                    "Could not save rejection for {0} - {1}",
+                                                    path.display(),
+                                                    e
                                                 ));
                                             }
                                         }
                                     }
                                 }
                                 BulkEditOutcome {
-                                    summary: format!(
-                                        "Flagged {rejected} blurry photo(s) as Rejected."
+                                    summary: tr_format!(
+                                        "Flagged {0} blurry photo(s) as Rejected.",
+                                        rejected
                                     ),
                                     first_error,
                                     modified_paths,
@@ -14462,9 +15065,10 @@ impl RawrApp {
                             if self.selected.as_deref() == Some(path.as_path()) {
                                 self.sidecar.curation.flag = PickFlag::Rejected;
                                 if let Err(e) = self.catalog.persist_sidecar(path, &self.sidecar) {
-                                    self.error = Some(format!(
-                                        "Could not save rejection for {} - {e}",
-                                        path.display()
+                                    self.error = Some(tr_format!(
+                                        "Could not save rejection for {0} - {1}",
+                                        path.display(),
+                                        e
                                     ));
                                 }
                             } else if let Err(e) = self
@@ -14475,15 +15079,17 @@ impl RawrApp {
                             }
                         }
                         self.refresh();
-                        self.status_banner =
-                            Some(format!("Flagged {count} blurry photo(s) as Rejected."));
+                        self.status_banner = Some(tr_format!(
+                            "Flagged {0} blurry photo(s) as Rejected.",
+                            count
+                        ));
                     }
                 }
                 AiCullDialogAction::SelectPaths(paths) => {
                     self.selected_paths = paths.iter().cloned().collect();
                     let first = paths.first().cloned();
                     self.set_active_photo(first, &ctx);
-                    self.status_banner = Some(format!("Selected {} photo(s).", paths.len()));
+                    self.status_banner = Some(tr_format!("Selected {0} photo(s).", paths.len()));
                 }
             }
         }
@@ -14496,6 +15102,26 @@ impl RawrApp {
         self.show_secondary_window(&ctx);
         self.paint_lights_out_overlay(&ctx);
         self.shortcuts_overlay.show(&ctx);
+        if self.quick_start.open {
+            let has_photo = self.selected.is_some() || self.decoded.is_some();
+            let previous_language = self.prefs.language.clone();
+            let setup = quick_start::Setup {
+                language: &mut self.prefs.language,
+                develop: &mut self.develop_state,
+                people: &self.people_state,
+                transfer: transfer.as_ref(),
+                error: self.model_download_error.as_deref(),
+                can_export: has_photo || self.export.is_running() || !self.entries.is_empty(),
+                can_try_sample: !has_photo && self.pending.is_none(),
+            };
+            if let Some(action) = self.quick_start.show(&ctx, setup) {
+                self.quick_start_action(action, &ctx);
+                ctx.request_repaint();
+            }
+            if previous_language != self.prefs.language {
+                self.apply_language(&ctx);
+            }
+        }
         crate::macos_menu::sync_menu_state(&self.mac_menu_state());
         if self.config_dir.is_some()
             && !ctx.input(|i| i.pointer.any_down())
@@ -15113,7 +15739,7 @@ fn panel_rail(
                 ink,
                 Stroke::NONE,
             ));
-            let verb = if *visible { "Hide" } else { "Show" };
+            let verb = if *visible { tr("Hide") } else { tr("Show") };
             if response.on_hover_text(format!("{verb} {label}")).clicked() {
                 *visible = !*visible;
                 return true;
@@ -15337,39 +15963,39 @@ fn apply_quick_develop_op(recipe: &mut EditRecipe, op: &QuickDevelopOp) -> Strin
     match op {
         QuickDevelopOp::ExposureDelta(delta) => {
             recipe.exposure = (recipe.exposure + delta).clamp(-5.0, 5.0);
-            format!("Exposure {:+.2} EV", delta)
+            tr_format!("Exposure {0} EV", format_args!("{:+.2}", delta))
         }
         QuickDevelopOp::ContrastDelta(delta) => {
             recipe.contrast = (recipe.contrast + delta).clamp(-100.0, 100.0);
-            format!("Contrast {:+.0}", delta)
+            tr_format!("Contrast {0}", format_args!("{:+.0}", delta))
         }
         QuickDevelopOp::TempDelta(delta) => {
             recipe.temperature = (recipe.temperature + delta).clamp(-100.0, 100.0);
-            format!("Temp {:+.0}", delta)
+            tr_format!("Temp {0}", format_args!("{:+.0}", delta))
         }
         QuickDevelopOp::VibranceDelta(delta) => {
             recipe.vibrance = (recipe.vibrance + delta).clamp(-100.0, 100.0);
-            format!("Vibrance {:+.0}", delta)
+            tr_format!("Vibrance {0}", format_args!("{:+.0}", delta))
         }
         QuickDevelopOp::ApplyPreset(preset) => {
             preset.apply_to(recipe);
-            format!("Preset: {}", preset.name)
+            tr_format!("Preset: {0}", preset.name)
         }
         QuickDevelopOp::AutoTone => {
             apply_auto_tone_to_recipe(recipe, None);
-            "Auto Tone".to_owned()
+            tr("Auto Tone").to_owned()
         }
         QuickDevelopOp::ToggleBw => {
             recipe.bw.enabled = !recipe.bw.enabled;
             if recipe.bw.enabled {
-                "Black & White".to_owned()
+                tr("Black & White").to_owned()
             } else {
-                "Color".to_owned()
+                tr("Color").to_owned()
             }
         }
         QuickDevelopOp::ResetAll => {
             recipe.reset_adjustments();
-            "Reset All Settings".to_owned()
+            tr("Reset All Settings").to_owned()
         }
     }
 }
@@ -15402,7 +16028,7 @@ fn load_matrix(path: &Path) -> Result<Mat3, String> {
     DcpProfile::from_file(path)
         .map_err(|e| e.to_string())?
         .camera_to_rec2020()
-        .ok_or_else(|| "No usable DCP color matrix".to_owned())
+        .ok_or_else(|| tr("No usable DCP color matrix").to_owned())
 }
 
 fn confirm(title: &str, description: String) -> bool {
@@ -15607,6 +16233,128 @@ mod tests {
         ink == Color32::from_black_alpha(190)
             && title == label
             && other == rect.translate(vec2(1.0, 1.0))
+    }
+
+    #[test]
+    fn localized_workspace_switcher_fits_the_minimum_window() {
+        test_app("localized_layout", |app, _| {
+            let ctx = Context::default();
+            theme::apply_darkroom_theme(&ctx);
+            crate::i18n::install_fonts(&ctx, "en");
+            for language in &crate::i18n::LANGUAGES {
+                let code = language.code;
+                crate::i18n::select(Some(code));
+                for width in [860.0, 1440.0] {
+                    let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 560.0));
+                    let mut output = ctx.run_ui(
+                        RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ui| app.top_bar(ui),
+                    );
+                    output.textures_delta.clear();
+                    let mut labels = Vec::new();
+                    for clipped in output.shapes {
+                        if let Shape::Text(text) = clipped.shape {
+                            let rect = text.galley.rect.translate(text.pos.to_vec2());
+                            let label = text.galley.text();
+                            assert!(
+                                screen.expand(1.0).contains_rect(rect),
+                                "{code} {width} {label} {rect:?}"
+                            );
+                            for (previous, other) in &labels {
+                                assert!(
+                                    !rect.shrink(1.0).intersects(*previous),
+                                    "{code} {width} {label} overlaps {other}"
+                                );
+                            }
+                            labels.push((rect, label.to_owned()));
+                        }
+                    }
+                    assert!(
+                        labels.iter().any(|(_, s)| s == tr(app.mode.label())),
+                        "{code} {width} {labels:?}"
+                    );
+                    assert!(
+                        labels.iter().any(|(_, s)| s == &code.to_uppercase()),
+                        "{code} picker missing"
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn language_changes_preserve_edits_and_survive_restart() {
+        test_app("language", |app, folder| {
+            let ctx = Context::default();
+            app.config_dir = Some(folder.to_owned());
+            theme::apply_darkroom_theme(&ctx);
+            crate::i18n::install_fonts(&ctx, "en");
+            app.recipe.exposure = 1.25;
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(860., 560.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.top_bar(ui),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            for label in ["EN", "Deutsch"] {
+                frame(vec![]);
+                let pos = frame(vec![])
+                    .into_iter()
+                    .find_map(|s| match s.shape {
+                        Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing language control {label}"));
+                for pressed in [true, false] {
+                    frame(vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
+            }
+            assert_eq!(tr("Language"), "Sprache");
+            assert_eq!(AppPreferences::load(folder).language.as_deref(), Some("de"));
+            app.compose.add_group_layer();
+            let index = app
+                .compose
+                .doc
+                .layers
+                .iter()
+                .position(|layer| layer.name == "Gruppe")
+                .expect("new layer names should follow the selected language");
+            app.compose.doc.layers[index].name = "Summer {1}".to_owned();
+            app.compose.duplicate_selected_layer();
+            assert_eq!(app.compose.doc.layers[index + 1].name, "Summer {1} Kopie");
+            for (code, expected) in [("ja", "日本語"), ("uk", "Українська"), ("en", "English")]
+            {
+                app.prefs.language = Some(code.to_owned());
+                app.apply_language(&ctx);
+                assert_eq!(crate::i18n::current().name, expected);
+                assert_eq!(AppPreferences::load(folder).language.as_deref(), Some(code));
+                assert_eq!(app.recipe.exposure, 1.25);
+                assert_eq!(app.compose.doc.layers[index].name, "Summer {1}");
+                assert_eq!(app.compose.doc.layers[index + 1].name, "Summer {1} Kopie");
+            }
+            app.prefs.language = None;
+            app.apply_language(&ctx);
+            assert_eq!(AppPreferences::load(folder).language, None);
+        });
     }
 
     #[test]
@@ -16257,6 +17005,34 @@ mod tests {
     }
 
     #[test]
+    fn people_mask_status_localizes_the_part_and_person_number() {
+        crate::i18n::select(Some("ja"));
+        let label = RawrApp::people_mask_label(PeopleMaskPart::FaceSkin, Some(1));
+        assert!(label.contains("顔の肌"));
+        assert!(label.contains(&tr_format!("Person {0}", 2)));
+        assert_eq!(
+            RawrApp::people_mask_label(PeopleMaskPart::FaceSkin, None),
+            "顔の肌"
+        );
+        crate::i18n::select(Some("en"));
+    }
+
+    #[test]
+    fn localized_proof_badge_includes_the_gamut_warning_and_keeps_profile_name() {
+        test_app("proof_locale", |app, _| {
+            crate::i18n::select(Some("ja"));
+            app.soft_proof_target = SoftProofTarget::CustomIcc("Photo {1}.icc".into());
+            app.soft_proof_simulate_paper_ink = true;
+            app.gamut_warning = true;
+            let badge = app.proof_badge_text().unwrap();
+            assert!(badge.contains("Photo {1}.icc"));
+            assert!(badge.contains(tr("  |  PAPER & INK")));
+            assert!(badge.contains(tr("GAMUT WARNING")));
+            assert!(!badge.contains("SOFT PROOF"));
+        });
+    }
+
+    #[test]
     fn soft_proof_and_gamut_warning_state_transitions() {
         test_app("soft_proof", |app, _| {
             assert_eq!(app.soft_proof_target, SoftProofTarget::Off);
@@ -16300,6 +17076,100 @@ mod tests {
                 app.proof_badge_text().as_deref(),
                 Some("SOFT PROOF: sRGB  \u{b7}  GAMUT WARNING")
             );
+        });
+    }
+
+    #[test]
+    fn model_download_queue_deduplicates_and_rechecks_installed_files() {
+        test_app("model_queue", |app, _| {
+            use ModelDownloadTarget::{Catalog, Denoise, Face};
+            let ctx = Context::default();
+            let dir = app.develop_state.model_manager.models_dir.clone();
+            std::fs::create_dir_all(&dir).unwrap();
+            let installed = Catalog(AiModelKind::SkySegmentation, ModelTier::Standard);
+            std::fs::write(dir.join(installed.default_filename()), [1]).unwrap();
+            let active = Catalog(AiModelKind::NeuralDenoise, ModelTier::Standard);
+            let (tx, rx) = mpsc::channel();
+            app.pending_download = Some(PendingModelDownload {
+                target: active,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+                rx,
+            });
+            let denoise = Denoise(DenoiseModelId::RawForgeTreeNet);
+            let face = Face(FaceModelId::YuNetDetector);
+            let portrait = Catalog(AiModelKind::PeopleSegment, ModelTier::Standard);
+            app.start_model_downloads(
+                vec![
+                    installed,
+                    active,
+                    Denoise(DenoiseModelId::ScunetPsnr),
+                    Denoise(DenoiseModelId::Auto),
+                    Denoise(DenoiseModelId::BuiltinNlm),
+                    denoise,
+                    face,
+                    portrait,
+                    Catalog(AiModelKind::PeopleSegment, ModelTier::NvidiaCuda),
+                ],
+                &ctx,
+            );
+            app.start_model_downloads(vec![face, denoise], &ctx);
+            assert_eq!(app.pending_download_queue, [denoise, face, portrait]);
+
+            // Simulate files installed externally while the first worker was busy.
+            for target in [active, denoise, face, portrait] {
+                std::fs::write(dir.join(target.default_filename()), [1]).unwrap();
+            }
+            let path = dir.join(active.default_filename());
+            tx.send(ModelDownloadMsg::Done(Ok(path))).unwrap();
+            app.poll(&ctx);
+            assert!(app.pending_download_queue.is_empty());
+            assert!(app.pending_download.is_none());
+            assert!(app.pending_face_download.is_none());
+            assert!(app.model_download_error.is_none());
+        });
+    }
+
+    #[test]
+    fn model_download_queue_stops_on_face_failure_and_cancellation() {
+        test_app("model_queue_stop", |app, _| {
+            let ctx = Context::default();
+            let (tx, rx) = mpsc::channel();
+            let id = FaceModelId::YuNetDetector;
+            app.pending_face_download = Some(PendingFaceDownload {
+                id,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+                rx,
+            });
+            app.start_download_all_mask_models(ModelTier::Standard, &ctx);
+            assert_eq!(app.pending_download_queue.len(), 6);
+            tx.send(FaceDownloadMsg::Done(Err(AiError::Http("offline".into()))))
+                .unwrap();
+            app.poll(&ctx);
+            assert!(app.pending_face_download.is_none());
+            assert!(app.pending_download_queue.is_empty());
+            assert!(
+                app.model_download_error
+                    .as_deref()
+                    .is_some_and(|s| s.contains("YuNet") && s.contains("offline"))
+            );
+
+            let (tx, rx) = mpsc::channel();
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            app.pending_face_download = Some(PendingFaceDownload {
+                id,
+                cancel_flag: Arc::clone(&cancel_flag),
+                rx,
+            });
+            app.start_download_all_mask_models(ModelTier::Standard, &ctx);
+            app.cancel_model_downloads();
+            assert!(cancel_flag.load(Ordering::Acquire));
+            assert!(app.pending_download_queue.is_empty());
+            tx.send(FaceDownloadMsg::Done(Err(AiError::Cancelled)))
+                .unwrap();
+            app.poll(&ctx);
+            assert!(app.pending_face_download.is_none());
+            assert!(app.people_state.face_download_status.is_none());
+            assert!(app.pending_download.is_none());
         });
     }
 
@@ -17226,6 +18096,131 @@ mod tests {
     }
 
     #[test]
+    fn quick_start_only_appears_on_an_empty_first_launch() {
+        test_app("quick_start_launch", |app, folder| {
+            let ctx = Context::default();
+            let config = folder.with_file_name("config");
+            app.config_dir = Some(config.clone());
+            app.start_session(AppPreferences::load(&config), &ctx, None);
+            assert!(app.quick_start.open);
+            assert_eq!(app.mode, WorkspaceMode::Library);
+            app.close_top_modal();
+            app.save_preferences();
+
+            app.start_session(AppPreferences::load(&config), &ctx, None);
+            assert!(!app.quick_start.open);
+
+            let fresh_config = folder.with_file_name("fresh");
+            app.config_dir = Some(fresh_config.clone());
+            app.start_session(
+                AppPreferences::load(&fresh_config),
+                &ctx,
+                Some(folder.into()),
+            );
+            assert!(!app.quick_start.open);
+            assert_eq!(app.catalog.active_folder(), Some(folder));
+        });
+    }
+
+    #[test]
+    fn quick_start_opens_the_requested_workspace_or_dialog() {
+        test_app("quick_start_actions", |app, _| {
+            let ctx = Context::default();
+            let launch = |app: &mut RawrApp, action| {
+                app.library_action(
+                    LibraryAction {
+                        open_quick_start: true,
+                        ..Default::default()
+                    },
+                    &ctx,
+                );
+                assert!(app.quick_start.open);
+                app.quick_start_action(action, &ctx);
+                assert!(!app.quick_start.open);
+            };
+            launch(app, QuickStartAction::Import);
+            assert!(app.import_dialog.open);
+            app.close_top_modal();
+            launch(app, QuickStartAction::Shortcuts);
+            assert!(app.shortcuts_overlay.open);
+            app.close_top_modal();
+            launch(app, QuickStartAction::Workspace(WorkspaceMode::Library));
+            assert_eq!(app.mode, WorkspaceMode::Library);
+            launch(app, QuickStartAction::Sample);
+            assert_eq!(app.mode, WorkspaceMode::Develop);
+            let start = Instant::now();
+            while app.pending.is_some() && start.elapsed() < Duration::from_secs(10) {
+                app.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(app.decoded.is_some() && app.selected.is_none());
+            launch(app, QuickStartAction::Workspace(WorkspaceMode::Compose));
+            assert_eq!(app.mode, WorkspaceMode::Compose);
+            launch(app, QuickStartAction::Export);
+            assert!(app.export.open);
+            assert_eq!(app.export.scope, ExportScope::Current);
+        });
+    }
+
+    #[test]
+    fn quick_start_blocks_background_actions_and_handles_escape_and_drop() {
+        use crate::macos_menu::MacMenuCommand;
+
+        #[derive(Debug)]
+        struct DroppedFolder(PathBuf);
+        impl egui::DroppedFile for DroppedFolder {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                unreachable!("folder drops only need a path")
+            }
+        }
+
+        test_app("quick_start_modal", |app, folder| {
+            let ctx = Context::default();
+            let key_input = |key| RawInput {
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            app.shortcuts_overlay.open = true;
+            app.handle_mac_menu_command(MacMenuCommand::ShowQuickStart, &ctx);
+            assert!(!app.quick_start.open);
+            app.close_top_modal();
+            app.handle_mac_menu_command(MacMenuCommand::ShowQuickStart, &ctx);
+            assert!(app.quick_start.open && app.any_modal_open());
+            app.handle_mac_menu_command(MacMenuCommand::ToggleShortcuts, &ctx);
+            assert!(!app.shortcuts_overlay.open);
+            ctx.run_ui(key_input(Key::F5), |ui| app.shortcuts(ui.ctx()))
+                .textures_delta
+                .clear();
+            assert!(app.show_top_bar);
+            ctx.run_ui(key_input(Key::Escape), |ui| app.shortcuts(ui.ctx()))
+                .textures_delta
+                .clear();
+            assert!(!app.any_modal_open());
+
+            app.quick_start.show_guide();
+            let dropped = RawInput {
+                dropped_files: vec![Arc::new(DroppedFolder(folder.into()))],
+                ..Default::default()
+            };
+            ctx.run_ui(dropped, |ui| app.shortcuts(ui.ctx()))
+                .textures_delta
+                .clear();
+            assert!(!app.quick_start.open);
+            assert_eq!(app.catalog.active_folder(), Some(folder));
+        });
+    }
+
+    #[test]
     fn app_preferences_persist_and_restore_across_sessions() {
         let root = std::env::temp_dir().join(format!(
             "rawr_prefs_session_{}_{}",
@@ -17299,7 +18294,8 @@ mod tests {
             let catalog = CatalogService::new(&root.join("cache_2")).unwrap();
             let mut app = RawrApp::with_catalog(catalog, None);
             app.config_dir = Some(config_dir.clone());
-            app.apply_preferences(loaded_prefs, Some(&ctx), true);
+            app.start_session(loaded_prefs, &ctx, None);
+            assert!(!app.quick_start.open);
             for _ in 0..200 {
                 app.poll(&ctx);
                 if app.pending_fs_rescan.is_none() {
@@ -17825,6 +18821,12 @@ mod tests {
             );
 
             // 3. Guided Upright + Auto Upright
+            app.recipe.geometry.upright_guides = vec![rawr_core::UprightGuide::default()];
+            app.handle_canvas_action(CanvasAction::SolveGuidedUpright, &ctx);
+            assert_eq!(
+                app.status_banner.as_deref(),
+                Some("Draw 2-4 reference lines along straight architectural edges")
+            );
             app.recipe.geometry.upright_guides = vec![
                 rawr_core::UprightGuide {
                     start: [0.15, 0.55],
@@ -18992,6 +19994,7 @@ mod tests {
             "macos_edr.rs",
             "macos_menu.rs",
             "modules_view.rs",
+            "quick_start.rs",
             "web_gallery_dialog.rs",
         ] {
             let path = src_dir.join(file);

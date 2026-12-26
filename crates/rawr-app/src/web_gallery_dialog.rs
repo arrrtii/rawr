@@ -3,6 +3,7 @@
 //! Configures [`rawr_export::WebGalleryOptions`], target folder selection,
 //! and post-export browser launch using the neutral darkroom theme.
 
+use crate::i18n::tr;
 use crate::theme;
 use egui::{Align, Align2, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use rawr_export::{WebGalleryOptions, WebGalleryTheme};
@@ -59,7 +60,8 @@ pub fn render_web_gallery_dialog(
         .fill(theme::BG_PANEL)
         .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
-    egui::Window::new("Export HTML Web Gallery")
+    egui::Window::new(tr("Export HTML Web Gallery"))
+        .id(egui::Id::unique("rawr_web_gallery_modal"))
         .open(&mut open)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .collapsible(false)
@@ -72,8 +74,9 @@ pub fn render_web_gallery_dialog(
 
             // Summary header
             ui.label(
-                RichText::new(format!(
-                    "Exporting {photo_count} photo(s) into a self-contained static website"
+                RichText::new(tr_format!(
+                    "Exporting {0} photo(s) into a self-contained static website",
+                    photo_count
                 ))
                 .size(12.0)
                 .color(theme::TEXT_MUTED),
@@ -81,57 +84,57 @@ pub fn render_web_gallery_dialog(
             ui.add_space(10.0);
 
             ui.add_enabled_ui(!exporting, |ui| {
-                section_label(ui, "GALLERY DETAILS & LAYOUT");
+                section_label(ui, tr("GALLERY DETAILS & LAYOUT"));
                 egui::Grid::new("rawr_web_gallery_grid")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
                     .min_col_width(140.0)
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Title").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Title")).color(theme::TEXT_MUTED));
                         ui.add(
                             egui::TextEdit::singleline(&mut state.options.title)
-                                .hint_text("Photo Gallery")
+                                .hint_text(tr("Photo Gallery"))
                                 .desired_width(300.0),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Subtitle").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Subtitle")).color(theme::TEXT_MUTED));
                         ui.add(
                             egui::TextEdit::singleline(&mut state.options.subtitle)
-                                .hint_text("Optional gallery subtitle")
+                                .hint_text(tr("Optional gallery subtitle"))
                                 .desired_width(300.0),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Photographer").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Photographer")).color(theme::TEXT_MUTED));
                         ui.add(
                             egui::TextEdit::singleline(&mut state.options.photographer)
-                                .hint_text("Optional photographer credit")
+                                .hint_text(tr("Optional photographer credit"))
                                 .desired_width(300.0),
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Theme").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Theme")).color(theme::TEXT_MUTED));
                         egui::ComboBox::from_id_salt("rawr_web_gallery_theme")
                             .width(300.0)
-                            .selected_text(state.options.theme.label())
+                            .selected_text(tr(state.options.theme.label()))
                             .show_ui(ui, |ui| {
                                 for theme_opt in WebGalleryTheme::ALL {
                                     ui.selectable_value(
                                         &mut state.options.theme,
                                         theme_opt,
-                                        theme_opt.label(),
+                                        tr(theme_opt.label()),
                                     );
                                 }
                             });
                         ui.end_row();
 
-                        ui.label(RichText::new("Grid Columns").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Grid Columns")).color(theme::TEXT_MUTED));
                         state.options.columns = state.options.columns.clamp(2, 6);
                         ui.add(egui::Slider::new(&mut state.options.columns, 2..=6));
                         ui.end_row();
 
-                        ui.label(RichText::new("Full Long Edge (px)").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Full Long Edge (px)")).color(theme::TEXT_MUTED));
                         state.options.full_max_edge = state.options.full_max_edge.clamp(640, 4096);
                         ui.add(
                             egui::Slider::new(&mut state.options.full_max_edge, 640..=4096)
@@ -139,7 +142,7 @@ pub fn render_web_gallery_dialog(
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("Thumb Size (px)").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("Thumb Size (px)")).color(theme::TEXT_MUTED));
                         state.options.thumb_max_edge =
                             state.options.thumb_max_edge.clamp(200, 1200);
                         ui.add(
@@ -148,7 +151,7 @@ pub fn render_web_gallery_dialog(
                         );
                         ui.end_row();
 
-                        ui.label(RichText::new("JPEG Quality").color(theme::TEXT_MUTED));
+                        ui.label(RichText::new(tr("JPEG Quality")).color(theme::TEXT_MUTED));
                         state.options.jpeg_quality = state.options.jpeg_quality.clamp(50, 100);
                         ui.add(
                             egui::Slider::new(&mut state.options.jpeg_quality, 50..=100)
@@ -158,23 +161,26 @@ pub fn render_web_gallery_dialog(
                     });
 
                 ui.add_space(10.0);
-                section_label(ui, "DISPLAY & OUTPUT OPTIONS");
+                section_label(ui, tr("DISPLAY & OUTPUT OPTIONS"));
 
                 egui::Grid::new("rawr_web_gallery_checks")
                     .num_columns(2)
                     .spacing([18.0, 5.0])
                     .show(ui, |ui| {
-                        ui.checkbox(&mut state.options.show_exif, "Show EXIF");
-                        ui.checkbox(&mut state.options.show_captions, "Show Captions");
+                        ui.checkbox(&mut state.options.show_exif, tr("Show EXIF"));
+                        ui.checkbox(&mut state.options.show_captions, tr("Show Captions"));
                         ui.end_row();
 
-                        ui.checkbox(&mut state.options.allow_download, "Allow Full-Res Download");
-                        ui.checkbox(&mut state.open_in_browser, "Open index.html in Browser");
+                        ui.checkbox(
+                            &mut state.options.allow_download,
+                            tr("Allow Full-Res Download"),
+                        );
+                        ui.checkbox(&mut state.open_in_browser, tr("Open index.html in Browser"));
                         ui.end_row();
                     });
 
                 ui.add_space(10.0);
-                section_label(ui, "OUTPUT FOLDER");
+                section_label(ui, tr("OUTPUT FOLDER"));
 
                 ui.horizontal(|ui| {
                     let has_dir = state
@@ -185,7 +191,10 @@ pub fn render_web_gallery_dialog(
                         .output_dir
                         .as_ref()
                         .filter(|p| !p.as_os_str().is_empty())
-                        .map_or_else(|| "Not selected".to_owned(), |p| p.display().to_string());
+                        .map_or_else(
+                            || tr("Not selected").to_owned(),
+                            |p| p.display().to_string(),
+                        );
 
                     egui::Frame::new()
                         .fill(theme::BG_CANVAS)
@@ -209,7 +218,7 @@ pub fn render_web_gallery_dialog(
                             .on_hover_text(&dir_display);
                         });
 
-                    if ui.button("Choose Folder...").clicked() {
+                    if ui.button(tr("Choose Folder...")).clicked() {
                         action.choose_output_dir = true;
                     }
                 });
@@ -231,7 +240,7 @@ pub fn render_web_gallery_dialog(
                                 let msg = state
                                     .progress_text
                                     .as_deref()
-                                    .unwrap_or("Exporting web gallery...");
+                                    .unwrap_or(tr("Exporting web gallery..."));
                                 ui.label(RichText::new(msg).size(11.5).color(theme::TEXT_PRIMARY));
                             });
                         } else if let Some(progress) = &state.progress_text {
@@ -266,7 +275,7 @@ pub fn render_web_gallery_dialog(
                             .is_some_and(|p| !p.as_os_str().is_empty());
 
                     let export_btn = egui::Button::new(
-                        RichText::new("Export Web Gallery")
+                        RichText::new(tr("Export Web Gallery"))
                             .strong()
                             .color(Color32::WHITE),
                     )
@@ -277,7 +286,7 @@ pub fn render_web_gallery_dialog(
                     }
 
                     if ui
-                        .add_enabled(!state.exporting, egui::Button::new("Cancel"))
+                        .add_enabled(!state.exporting, egui::Button::new(tr("Cancel")))
                         .clicked()
                     {
                         cancel_clicked = true;

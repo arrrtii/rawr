@@ -12,6 +12,8 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppPreferences {
+    /// BCP 47 interface language override. None follows the OS language list.
+    pub language: Option<String>,
     pub last_folder: Option<PathBuf>,
     pub include_subfolders: bool,
     pub thumb_size: f32,
@@ -34,6 +36,7 @@ pub struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
+            language: None,
             last_folder: None,
             include_subfolders: false,
             thumb_size: 192.0,
@@ -54,6 +57,15 @@ impl Default for AppPreferences {
 }
 
 impl AppPreferences {
+    /// Only a missing preferences file indicates a new installation. Existing
+    /// users may have an older, unreadable or damaged file.
+    pub fn is_first_launch(config_dir: &Path) -> bool {
+        matches!(
+            config_dir.join(PREFERENCES_FILENAME).try_exists(),
+            Ok(false)
+        )
+    }
+
     /// Loads preferences from `config_dir/preferences.json`.
     ///
     /// Gracefully returns [`Self::default`] when the file is missing, unreadable,
@@ -135,6 +147,7 @@ mod tests {
         let dir = temp_test_dir("roundtrip");
 
         let prefs = AppPreferences {
+            language: Some("zh-Hant".to_owned()),
             last_folder: Some(PathBuf::from("/photos/2026/iceland")),
             include_subfolders: true,
             thumb_size: 256.0,
@@ -177,11 +190,13 @@ mod tests {
         let dir = temp_test_dir("fallback");
 
         // Missing directory & file.
+        assert!(AppPreferences::is_first_launch(&dir));
         assert_eq!(AppPreferences::load(&dir), AppPreferences::default());
 
         // Malformed JSON.
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("preferences.json"), b"{ not valid json !!!").unwrap();
+        assert!(!AppPreferences::is_first_launch(&dir));
         assert_eq!(AppPreferences::load(&dir), AppPreferences::default());
 
         // Partial JSON fills remaining fields from Default via #[serde(default)].
@@ -191,6 +206,8 @@ mod tests {
         )
         .unwrap();
         let partial = AppPreferences::load(&dir);
+        assert_eq!(partial.language, None);
+        assert!(!AppPreferences::is_first_launch(&dir));
         assert!(partial.solo_mode);
         assert_eq!(partial.thumb_size, 320.0);
         assert!(partial.show_left_panel);

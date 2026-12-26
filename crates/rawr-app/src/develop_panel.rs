@@ -8,6 +8,7 @@
 //! - Presets tab (Curated built-in, user-saved, and imported `.xmp` / `.lrtemplate` looks with Amount scaling and live hover preview)
 //! - Versions tab (Virtual Copies, Named Snapshots, and Quick/Selective Batch Folder Sync)
 
+use crate::i18n::tr;
 use crate::theme;
 use crate::widgets::{self, SliderResult, TrackStyle};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -330,7 +331,7 @@ impl DevelopPanelState {
 
     /// Refreshes the cached ONNX model install status snapshot only when marked dirty
     /// (or immediately after an active download completes).
-    fn ensure_model_status_cache(&mut self) {
+    pub(crate) fn ensure_model_status_cache(&mut self) {
         let dl_now = self.active_download.is_some();
         if self.prev_active_download && !dl_now {
             self.model_status_dirty = true;
@@ -382,7 +383,7 @@ impl DevelopPanelState {
         self.model_status_dirty = false;
     }
 
-    fn cached_is_installed_for_tier(&self, kind: AiModelKind, tier: ModelTier) -> bool {
+    pub(crate) fn cached_is_installed_for_tier(&self, kind: AiModelKind, tier: ModelTier) -> bool {
         self.model_status_cache
             .tier_models
             .get(&(kind, tier))
@@ -396,7 +397,7 @@ impl DevelopPanelState {
             .and_then(|&(_, size)| size)
     }
 
-    fn cached_is_denoise_installed(&self, id: DenoiseModelId) -> bool {
+    pub(crate) fn cached_is_denoise_installed(&self, id: DenoiseModelId) -> bool {
         self.model_status_cache
             .denoise_models
             .get(&id)
@@ -537,7 +538,7 @@ pub fn render_develop_inspector(
         open = !open;
         ui.data_mut(|data| data.insert_temp(hist_id, open));
     }
-    paint_section_header(ui, header, "Histogram", 11.0, open, theme::TEXT_MUTED);
+    paint_section_header(ui, header, tr("Histogram"), 11.0, open, theme::TEXT_MUTED);
     if open {
         render_interactive_histogram(ui, state, recipe, hist, overlays, &mut out);
         if let Some(meta) = metadata {
@@ -626,27 +627,27 @@ fn histogram_zone_readout(zone: u8, recipe: &EditRecipe) -> String {
         0 => {
             let v = recipe.blacks;
             let sign = if v > 0.05 { "+" } else { "" };
-            format!("Blacks  {sign}{v:.0}")
+            tr_format!("Blacks  {0}{1}", sign, format_args!("{:.0}", v))
         }
         1 => {
             let v = recipe.shadows;
             let sign = if v > 0.05 { "+" } else { "" };
-            format!("Shadows  {sign}{v:.0}")
+            tr_format!("Shadows  {0}{1}", sign, format_args!("{:.0}", v))
         }
         2 => {
             let v = recipe.exposure;
             let sign = if v > 0.0005 { "+" } else { "" };
-            format!("Exposure  {sign}{v:.2} EV")
+            tr_format!("Exposure  {0}{1} EV", sign, format_args!("{:.2}", v))
         }
         3 => {
             let v = recipe.highlights;
             let sign = if v > 0.05 { "+" } else { "" };
-            format!("Highlights  {sign}{v:.0}")
+            tr_format!("Highlights  {0}{1}", sign, format_args!("{:.0}", v))
         }
         _ => {
             let v = recipe.whites;
             let sign = if v > 0.05 { "+" } else { "" };
-            format!("Whites  {sign}{v:.0}")
+            tr_format!("Whites  {0}{1}", sign, format_args!("{:.0}", v))
         }
     }
 }
@@ -893,7 +894,7 @@ fn draw_hdr_split_histogram(
             painter.text(
                 sdr_inner.center(),
                 egui::Align2::CENTER_CENTER,
-                "No image loaded",
+                tr("No image loaded"),
                 egui::FontId::proportional(11.5),
                 theme::TEXT_MUTED,
             );
@@ -1129,14 +1130,17 @@ fn render_interactive_histogram(
         } else {
             0.0
         };
-        format!(
-            "Drag SDR region (left) horizontally to adjust Blacks / Shadows / Exposure / Highlights / Whites | Double-click to reset\nClick corner dots (or press J) to toggle clipping overlay\nShadows clipped: {:.2}%  |  Highlights clipped: {:.2}%\nHDR Headroom (+0..+4 EV): {:.2}% pixels above SDR white (+1 Cyan, +2 Green, +3 Yellow, +4 Red)",
-            hist.shadow_clip_pct, hist.highlight_clip_pct, hdr_pct
+        tr_format!(
+            "Drag SDR region (left) horizontally to adjust Blacks / Shadows / Exposure / Highlights / Whites | Double-click to reset\nClick corner dots (or press J) to toggle clipping overlay\nShadows clipped: {0}%  |  Highlights clipped: {1}%\nHDR Headroom (+0..+4 EV): {2}% pixels above SDR white (+1 Cyan, +2 Green, +3 Yellow, +4 Red)",
+            format_args!("{:.2}", hist.shadow_clip_pct),
+            format_args!("{:.2}", hist.highlight_clip_pct),
+            format_args!("{:.2}", hdr_pct)
         )
     } else {
-        format!(
-            "Drag horizontally to adjust Blacks / Shadows / Exposure / Highlights / Whites | Double-click to reset\nClick corner dots (or press J) to toggle clipping overlay\nShadows clipped: {:.2}%  |  Highlights clipped: {:.2}%",
-            hist.shadow_clip_pct, hist.highlight_clip_pct
+        tr_format!(
+            "Drag horizontally to adjust Blacks / Shadows / Exposure / Highlights / Whites | Double-click to reset\nClick corner dots (or press J) to toggle clipping overlay\nShadows clipped: {0}%  |  Highlights clipped: {1}%",
+            format_args!("{:.2}", hist.shadow_clip_pct),
+            format_args!("{:.2}", hist.highlight_clip_pct)
         )
     };
     drag_resp.on_hover_text(hover_text);
@@ -1313,32 +1317,32 @@ fn render_tool_strip(
     let tools = [
         (
             Crop,
-            "Crop Overlay (R)",
+            tr("Crop Overlay (R)"),
             *active_tool == ActiveCanvasTool::Crop,
         ),
         (
             Heal,
-            "Spot Heal / Clone (Q)",
+            tr("Spot Heal / Clone (Q)"),
             matches!(active_tool, ActiveCanvasTool::SpotHeal { .. }),
         ),
         (
             Eye,
-            "Red-Eye Removal",
+            tr("Red-Eye Removal"),
             matches!(active_tool, ActiveCanvasTool::RedEye { .. }),
         ),
         (
             Linear,
-            "Linear Gradient Mask",
+            tr("Linear Gradient Mask"),
             matches!(active_tool, ActiveCanvasTool::MaskLinear(_)),
         ),
         (
             Radial,
-            "Radial Gradient Mask",
+            tr("Radial Gradient Mask"),
             matches!(active_tool, ActiveCanvasTool::MaskRadial(_)),
         ),
         (
             Brush,
-            "Mask Brush (K)",
+            tr("Mask Brush (K)"),
             matches!(active_tool, ActiveCanvasTool::MaskBrush { .. }),
         ),
     ];
@@ -1350,7 +1354,7 @@ fn render_tool_strip(
             && matches!(icon, Linear | Radial | Brush)
             && recipe.masks.len() >= MAX_LOCAL_MASKS;
         let tip = if full {
-            "Mask limit reached. Edit or remove an existing mask."
+            tr("Mask limit reached. Edit or remove an existing mask.")
         } else {
             tip
         };
@@ -1413,7 +1417,7 @@ fn render_tool_strip(
         "HDR",
         recipe.hdr_edit,
     )
-    .on_hover_text("Enable HDR editing headroom (+4 EV)")
+    .on_hover_text(tr("Enable HDR editing headroom (+4 EV)"))
     .clicked()
     {
         recipe.hdr_edit = !recipe.hdr_edit;
@@ -1430,10 +1434,12 @@ fn render_tool_strip(
             ui,
             row.with_max_x(row.left() + 58.),
             id.with("viz"),
-            "HDR Viz",
+            tr("HDR Viz"),
             overlays.show_hdr_visualization,
         )
-        .on_hover_text("Color-code HDR headroom stops (+1 Cyan, +2 Green, +3 Yellow, +4 Red)")
+        .on_hover_text(tr(
+            "Color-code HDR headroom stops (+1 Cyan, +2 Green, +3 Yellow, +4 Red)",
+        ))
         .clicked()
         {
             overlays.show_hdr_visualization = !overlays.show_hdr_visualization;
@@ -1444,11 +1450,11 @@ fn render_tool_strip(
             row.with_min_x(row.left() + 58.)
                 .with_max_x(row.left() + 118.),
             id.with("xdr"),
-            "XDR Win",
+            tr("XDR Win"),
             state.edr_window_open,
         )
-        .on_hover_text(format!(
-            "Toggle native 10-bit/16-bit float EDR/HDR window ({})",
+        .on_hover_text(tr_format!(
+            "Toggle native 10-bit/16-bit float EDR/HDR window ({0})",
             state.edr_info_label
         ))
         .clicked()
@@ -1488,13 +1494,19 @@ fn quiet_button(
     } else {
         theme::TEXT_MUTED
     };
-    ui.painter().text(
-        rect.center(),
+    let elided = widgets::paint_label(
+        ui.painter(),
+        rect.shrink(1.),
         egui::Align2::CENTER_CENTER,
         label,
-        egui::FontId::proportional(10.5),
+        10.5,
         color,
     );
+    let resp = if elided {
+        resp.on_hover_text(label)
+    } else {
+        resp
+    };
     if active || resp.has_focus() {
         ui.painter().hline(
             rect.shrink(5.0).x_range(),
@@ -1516,7 +1528,7 @@ fn render_photo_status(
         .virtual_copies
         .iter()
         .find(|v| sidecar.active_copy_id.as_ref() == Some(&v.id));
-    let name = copy.map_or("Original Photo", |v| v.name.as_str());
+    let name = copy.map_or(tr("Original Photo"), |v| v.name.as_str());
     let icon = Rect::from_center_size(row.left_center() + Vec2::new(10.0, 0.0), Vec2::splat(9.0));
     let painter = ui.painter();
     painter.rect_stroke(
@@ -1538,7 +1550,7 @@ fn render_photo_status(
     );
     if ui
         .interact(status, id.with("copy"), Sense::click())
-        .on_hover_text(format!("{name}\nView virtual copies and snapshots"))
+        .on_hover_text(tr_format!("{0}\nView virtual copies and snapshots", name))
         .clicked()
     {
         state.active_tab = DevelopTab::History;
@@ -1552,10 +1564,10 @@ fn render_photo_status(
         ui,
         area(154.0, 122.0),
         id.with("reference"),
-        "Ref",
+        tr("Ref"),
         state.reference_view_active,
     )
-    .on_hover_text("Reference View (Shift+R)")
+    .on_hover_text(tr("Reference View (Shift+R)"))
     .clicked()
     {
         out.toggle_reference_view = true;
@@ -1564,14 +1576,20 @@ fn render_photo_status(
         ui,
         area(122.0, 65.0),
         id.with("curation"),
-        "Curation",
+        tr("Curation"),
         false,
     );
-    let metadata = quiet_button(ui, area(65.0, 0.0), id.with("metadata"), "Metadata", false)
-        .on_hover_text(format!(
-            "Title, caption and {} keywords",
-            sidecar.curation.keywords.len()
-        ));
+    let metadata = quiet_button(
+        ui,
+        area(65.0, 0.0),
+        id.with("metadata"),
+        tr("Metadata"),
+        false,
+    )
+    .on_hover_text(tr_format!(
+        "Title, caption and {0} keywords",
+        sidecar.curation.keywords.len()
+    ));
     let popup = |response: &egui::Response| {
         egui::Popup::from_toggle_button_response(response)
             .width(row.width().max(312.0))
@@ -1618,14 +1636,20 @@ fn render_develop_footer(
                     .on_hover_text(tip)
                     .clicked()
                 };
-                out.paste_settings |=
-                    button("Paste", has_clipboard, "Paste Settings (Ctrl+Shift+V)");
-                out.open_sync_folder_dialog |=
-                    button("Sync...", true, "Sync Selective Settings (Ctrl+Shift+S)");
+                out.paste_settings |= button(
+                    tr("Paste"),
+                    has_clipboard,
+                    tr("Paste Settings (Ctrl+Shift+V)"),
+                );
+                out.open_sync_folder_dialog |= button(
+                    tr("Sync..."),
+                    true,
+                    tr("Sync Selective Settings (Ctrl+Shift+S)"),
+                );
                 out.reset_all_requested |= button(
-                    "Reset",
+                    tr("Reset"),
                     !recipe.is_neutral(),
-                    "Reset All Develop Settings (Ctrl+Shift+R)",
+                    tr("Reset All Develop Settings (Ctrl+Shift+R)"),
                 );
             });
         })
@@ -1652,7 +1676,7 @@ fn render_exif_card(ui: &mut Ui, meta: &PhotoMetadata) {
                 .trim_end_matches("sec")
                 .trim_end_matches('s')
                 .trim();
-            format!("{time} sec")
+            tr_format!("{0} sec", time)
         }),
     ];
     let cell_w = row.width() / 4.0;
@@ -1672,8 +1696,8 @@ fn render_exif_card(ui: &mut Ui, meta: &PhotoMetadata) {
             );
     }
     response.on_hover_text(
-        format!(
-            "{}\n{} x {} | {}-bit | {}\n{} {}\n{}",
+        tr_format!(
+            "{0}\n{1} x {2} | {3}-bit | {4}\n{5} {6}\n{7}",
             meta.display_name,
             meta.width,
             meta.height,
@@ -1694,8 +1718,8 @@ fn render_keywords_metadata_editor(
     out: &mut DevelopPanelOutput,
 ) {
     ui.label(
-        egui::RichText::new(format!(
-            "Keywords & Metadata ({})",
+        egui::RichText::new(tr_format!(
+            "Keywords & Metadata ({0})",
             sidecar.curation.keywords.len()
         ))
         .size(11.0)
@@ -1703,14 +1727,14 @@ fn render_keywords_metadata_editor(
     );
     // Title
     ui.label(
-        egui::RichText::new("Title")
+        egui::RichText::new(tr("Title"))
             .size(10.0)
             .color(theme::TEXT_MUTED),
     );
     let mut title_buf = sidecar.curation.title.clone().unwrap_or_default();
     let title_resp = ui.add(
         egui::TextEdit::singleline(&mut title_buf)
-            .hint_text("Photo title...")
+            .hint_text(tr("Photo title..."))
             .desired_width(ui.available_width()),
     );
     if title_resp.changed() {
@@ -1734,14 +1758,14 @@ fn render_keywords_metadata_editor(
     ui.add_space(4.0);
     // Caption
     ui.label(
-        egui::RichText::new("Caption")
+        egui::RichText::new(tr("Caption"))
             .size(10.0)
             .color(theme::TEXT_MUTED),
     );
     let mut caption_buf = sidecar.curation.caption.clone().unwrap_or_default();
     let caption_resp = ui.add(
         egui::TextEdit::multiline(&mut caption_buf)
-            .hint_text("Caption or notes...")
+            .hint_text(tr("Caption or notes..."))
             .desired_rows(2)
             .desired_width(ui.available_width()),
     );
@@ -1766,7 +1790,7 @@ fn render_keywords_metadata_editor(
     ui.add_space(4.0);
     // Keywords pills
     ui.label(
-        egui::RichText::new("Keywords")
+        egui::RichText::new(tr("Keywords"))
             .size(10.0)
             .color(theme::TEXT_MUTED),
     );
@@ -1786,7 +1810,7 @@ fn render_keywords_metadata_editor(
                     .corner_radius(CornerRadius::same(10));
                     if ui
                         .add(pill)
-                        .on_hover_text(format!("Remove keyword \"{kw}\""))
+                        .on_hover_text(tr_format!("Remove keyword \"{0}\"", kw))
                         .clicked()
                     {
                         remove_idx = Some(idx);
@@ -1807,7 +1831,7 @@ fn render_keywords_metadata_editor(
         let input_w = (ui.available_width() - 28.0).max(80.0);
         let kw_resp = ui.add(
             egui::TextEdit::singleline(&mut state.new_keyword_input)
-                .hint_text("Add keyword...")
+                .hint_text(tr("Add keyword..."))
                 .desired_width(input_w),
         );
         let enter_pressed =
@@ -1819,7 +1843,7 @@ fn render_keywords_metadata_editor(
                 egui::Button::new(egui::RichText::new("+").strong().size(11.5))
                     .min_size(Vec2::new(24.0, 22.0)),
             )
-            .on_hover_text("Add keyword")
+            .on_hover_text(tr("Add keyword"))
             .clicked();
 
         if enter_pressed || add_clicked {
@@ -1854,11 +1878,11 @@ fn render_subtab_bar(
 ) {
     let (id, row) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
     let tabs = [
-        (DevelopTab::Edit, "Edit", 0),
-        (DevelopTab::Masks, "Masks", mask_count),
-        (DevelopTab::Heal, "Heal", spot_count),
-        (DevelopTab::Presets, "Presets", 0),
-        (DevelopTab::History, "History", 0),
+        (DevelopTab::Edit, tr("Edit"), 0),
+        (DevelopTab::Masks, tr("Masks"), mask_count),
+        (DevelopTab::Heal, tr("Heal"), spot_count),
+        (DevelopTab::Presets, tr("Presets"), 0),
+        (DevelopTab::History, tr("History"), 0),
     ];
     let cell = row.width() / tabs.len() as f32;
     for (index, (tab, label, count)) in tabs.into_iter().enumerate() {
@@ -1965,9 +1989,9 @@ fn studio_section(
             .interact(switch, collapsing_id.with("power"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(if edited {
-                format!("Reset {title}")
+                tr_format!("Reset {0}", title)
             } else {
-                format!("Open {title}")
+                tr_format!("Open {0}", title)
             });
         let track = Rect::from_center_size(switch.center(), Vec2::new(16., 9.));
         ui.painter().rect(
@@ -2002,10 +2026,10 @@ fn studio_section(
             ui,
             rect.with_max_x(toggle_rect.left()),
             collapsing_id.with("solo"),
-            "Solo Mode",
+            tr("Solo Mode"),
             state.solo_mode,
         )
-        .on_hover_text("Expand one panel at a time")
+        .on_hover_text(tr("Expand one panel at a time"))
         .clicked()
         {
             toggle_solo_mode(state);
@@ -2052,8 +2076,8 @@ fn subsection_divider(ui: &mut Ui, label: &str, auto: bool) -> bool {
         .hline(rect.left()..=bounds.left() - 8.0, rect.center().y, stroke);
     ui.painter()
         .hline(bounds.right() + 8.0..=end, rect.center().y, stroke);
-    auto && quiet_button(ui, rect.with_min_x(end), id.with("auto"), "Auto", false)
-        .on_hover_text("Auto Tone (Shift+U)")
+    auto && quiet_button(ui, rect.with_min_x(end), id.with("auto"), tr("Auto"), false)
+        .on_hover_text(tr("Auto Tone (Shift+U)"))
         .clicked()
 }
 
@@ -2085,7 +2109,7 @@ fn render_edit_tab(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("CROP ACTIVE")
+                        egui::RichText::new(tr("CROP ACTIVE"))
                             .size(10.0)
                             .strong()
                             .color(Color32::WHITE),
@@ -2094,7 +2118,7 @@ fn render_edit_tab(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Done Crop")
+                                    egui::RichText::new(tr("Done Crop"))
                                         .size(10.5)
                                         .color(Color32::WHITE),
                                 )
@@ -2111,7 +2135,7 @@ fn render_edit_tab(
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     for (label, target_ratio) in [
-                        ("Full", None),
+                        (tr("Full"), None),
                         ("3:2", Some(3.0 / 2.0)),
                         ("16:9", Some(16.0 / 9.0)),
                         ("4:5", Some(4.0 / 5.0)),
@@ -2129,7 +2153,7 @@ fn render_edit_tab(
                 });
                 let r = widgets::darkroom_slider(
                     ui,
-                    "Straighten",
+                    tr("Straighten"),
                     &mut recipe.geometry.straighten_deg,
                     -45.0..=45.0,
                     0.0,
@@ -2143,21 +2167,33 @@ fn render_edit_tab(
     }
 
     // 1. Basic
-    develop_accordion(ui, state, "BASIC", "Basic", true, |ui, _state| {
+    develop_accordion(ui, state, "BASIC", tr("Basic"), true, |ui, _state| {
         ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.spacing_mut().interact_size.y = 18.0;
         let (id, row) = ui.allocate_space(Vec2::new(ui.available_width(), 20.0));
-        ui.painter().text(
-            row.left_center() + Vec2::new(68., 0.),
+        let caption = row.with_max_x(row.left() + 68.);
+        let treatment = tr("Treatment:");
+        if widgets::paint_label(
+            ui.painter(),
+            caption,
             egui::Align2::RIGHT_CENTER,
-            "Treatment:",
-            egui::FontId::proportional(11.),
+            treatment,
+            11.,
             theme::TEXT_MUTED,
-        );
+        ) {
+            ui.interact(caption, id.with("caption"), Sense::hover())
+                .on_hover_text(treatment);
+        }
+        let color_width = ((row.width() - 82.) / 3.).max(32.);
         for (bw, text, x, width) in [
-            (false, "Color", 74., 40.),
-            (true, "Black & White", 122., 84.),
+            (false, tr("Color"), 74., color_width),
+            (
+                true,
+                tr("Black & White"),
+                82. + color_width,
+                row.width() - 82. - color_width,
+            ),
         ] {
             let rect = row
                 .with_min_x(row.left() + x)
@@ -2165,7 +2201,7 @@ fn render_edit_tab(
             let resp = ui
                 .interact(rect, id.with(bw), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Toggle Black & White (V)");
+                .on_hover_text(tr("Toggle Black & White (V)"));
             let active = recipe.bw.enabled == bw;
             let col = if active {
                 Color32::WHITE
@@ -2174,13 +2210,19 @@ fn render_edit_tab(
             } else {
                 Color32::from_gray(142)
             };
-            ui.painter().text(
-                rect.center(),
+            let elided = widgets::paint_label(
+                ui.painter(),
+                rect,
                 egui::Align2::CENTER_CENTER,
                 text,
-                egui::FontId::proportional(11.),
+                11.,
                 col,
             );
+            let resp = if elided {
+                resp.on_hover_text(text)
+            } else {
+                resp
+            };
             if resp.clicked() && !active {
                 recipe.bw.enabled = bw;
                 out.changed = true;
@@ -2188,7 +2230,7 @@ fn render_edit_tab(
             }
         }
         ui.painter().vline(
-            row.left() + 118.,
+            row.left() + 78. + color_width,
             row.shrink(5.).y_range(),
             Stroke::new(1., theme::TEXT_MUTED),
         );
@@ -2196,23 +2238,32 @@ fn render_edit_tab(
         let drawer_id = ui.make_persistent_id("rawr_profile_drawer");
         let mut show_profiles = ui.data(|data| data.get_temp(drawer_id).unwrap_or(false));
         ui.horizontal(|ui| {
-            let (_, label) = ui.allocate_space(Vec2::new(68., 22.));
-            ui.painter().text(
-                label.right_center(),
+            let (id, label) = ui.allocate_space(Vec2::new(68., 22.));
+            let caption = tr("Profile:");
+            if widgets::paint_label(
+                ui.painter(),
+                label,
                 egui::Align2::RIGHT_CENTER,
-                "Profile:",
-                egui::FontId::proportional(11.),
+                caption,
+                11.,
                 theme::TEXT_MUTED,
-            );
+            ) {
+                ui.interact(label, id, Sense::hover())
+                    .on_hover_text(caption);
+            }
             let combo_w = (ui.available_width() - 28.0).max(80.0);
             let combo = egui::ComboBox::from_id_salt("rawr_camera_profile_combo")
                 .width(combo_w)
                 .wrap_mode(egui::TextWrapMode::Truncate)
-                .selected_text(egui::RichText::new(recipe.camera_profile.label()).size(11.0))
+                .selected_text(egui::RichText::new(tr(recipe.camera_profile.label())).size(11.0))
                 .show_ui(ui, |ui| {
                     for profile in CameraProfileId::ALL {
                         if ui
-                            .selectable_value(&mut recipe.camera_profile, profile, profile.label())
+                            .selectable_value(
+                                &mut recipe.camera_profile,
+                                profile,
+                                tr(profile.label()),
+                            )
                             .changed()
                         {
                             out.changed = true;
@@ -2221,9 +2272,9 @@ fn render_edit_tab(
                     }
                 });
             if has_dcp {
-                combo.response.on_hover_text(
+                combo.response.on_hover_text(tr(
                     "Custom .dcp profile is active and overrides built-in camera looks",
-                );
+                ));
             }
             let (id, icon) = ui.allocate_space(Vec2::splat(22.0));
             if icon_button(
@@ -2232,7 +2283,7 @@ fn render_edit_tab(
                 id,
                 InspectorIcon::Profiles,
                 show_profiles,
-                "Profile options, tone mapper, 3D LUT and DCP",
+                tr("Profile options, tone mapper, 3D LUT and DCP"),
             )
             .clicked()
             {
@@ -2245,7 +2296,7 @@ fn render_edit_tab(
                 ui.spacing_mut().item_spacing.y = 4.0;
                 if has_dcp {
                     ui.label(
-                        egui::RichText::new("Custom .dcp overrides built-in camera looks")
+                        egui::RichText::new(tr("Custom .dcp overrides built-in camera looks"))
                             .size(9.5)
                             .italics()
                             .color(theme::TEXT_MUTED),
@@ -2255,7 +2306,8 @@ fn render_edit_tab(
                 ui.horizontal_wrapped(|ui| {
                     for mapper in ToneMapper::ALL {
                         let selected = recipe.tone_mapper == mapper;
-                        if ui.selectable_label(selected, mapper.label()).clicked() && !selected {
+                        if ui.selectable_label(selected, tr(mapper.label())).clicked() && !selected
+                        {
                             recipe.tone_mapper = mapper;
                             out.changed = true;
                             out.committed = true;
@@ -2270,10 +2322,14 @@ fn render_edit_tab(
                     .lut_path
                     .as_deref()
                     .and_then(|p| Path::new(p).file_name().and_then(|s| s.to_str()))
-                    .unwrap_or(if has_lut { "Loaded .cube" } else { "None" });
+                    .unwrap_or(if has_lut {
+                        tr("Loaded .cube")
+                    } else {
+                        tr("None")
+                    });
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("3D LUT:")
+                        egui::RichText::new(tr("3D LUT:"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
@@ -2291,12 +2347,15 @@ fn render_edit_tab(
                     .on_hover_text(lut_name);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(lut_loaded, egui::Button::new("Clear").small())
+                            .add_enabled(lut_loaded, egui::Button::new(tr("Clear")).small())
                             .clicked()
                         {
                             out.clear_lut_requested = true;
                         }
-                        if ui.add(egui::Button::new("Load .cube").small()).clicked() {
+                        if ui
+                            .add(egui::Button::new(tr("Load .cube")).small())
+                            .clicked()
+                        {
                             out.load_lut_requested = true;
                         }
                     });
@@ -2304,7 +2363,7 @@ fn render_edit_tab(
                 if lut_loaded {
                     let r = widgets::darkroom_slider(
                         ui,
-                        "LUT Strength",
+                        tr("LUT Strength"),
                         &mut recipe.lut_strength,
                         0.0..=100.0,
                         100.0,
@@ -2321,10 +2380,14 @@ fn render_edit_tab(
                     .dcp_path
                     .as_deref()
                     .and_then(|p| Path::new(p).file_name().and_then(|s| s.to_str()))
-                    .unwrap_or(if has_dcp { "Loaded .dcp" } else { "Camera Std" });
+                    .unwrap_or(if has_dcp {
+                        tr("Loaded .dcp")
+                    } else {
+                        tr("Camera Std")
+                    });
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("DCP:")
+                        egui::RichText::new(tr("DCP:"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
@@ -2342,12 +2405,12 @@ fn render_edit_tab(
                     .on_hover_text(dcp_name);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(dcp_loaded, egui::Button::new("Clear").small())
+                            .add_enabled(dcp_loaded, egui::Button::new(tr("Clear")).small())
                             .clicked()
                         {
                             out.clear_dcp_requested = true;
                         }
-                        if ui.add(egui::Button::new("Load .dcp").small()).clicked() {
+                        if ui.add(egui::Button::new(tr("Load .dcp")).small()).clicked() {
                             out.load_dcp_requested = true;
                         }
                     });
@@ -2364,7 +2427,7 @@ fn render_edit_tab(
                 id,
                 InspectorIcon::Dropper,
                 active,
-                "White Balance Eyedropper (W) - click a neutral gray area on the photo",
+                tr("White Balance Eyedropper (W) - click a neutral gray area on the photo"),
             )
             .clicked()
             {
@@ -2374,14 +2437,19 @@ fn render_edit_tab(
                     ActiveCanvasTool::WbEyedropper
                 };
             }
-            let (_, label) = ui.allocate_space(Vec2::new(40., 22.));
-            ui.painter().text(
-                label.right_center(),
+            let (id, label) = ui.allocate_space(Vec2::new(40., 22.));
+            let caption = tr("WB:");
+            if widgets::paint_label(
+                ui.painter(),
+                label,
                 egui::Align2::RIGHT_CENTER,
-                "WB:",
-                egui::FontId::proportional(11.),
+                caption,
+                11.,
                 theme::TEXT_MUTED,
-            );
+            ) {
+                ui.interact(label, id, Sense::hover())
+                    .on_hover_text(caption);
+            }
             // The recipe stores relative shifts from the decoded white balance, not Kelvin.
             let presets = [
                 ("As Shot", 0.0, 0.0),
@@ -2403,15 +2471,16 @@ fn render_edit_tab(
             ));
             let custom = ui.data(|data| data.get_temp::<(f32, f32)>(custom_id));
             egui::ComboBox::from_id_salt("rawr_wb_preset")
+                .wrap_mode(egui::TextWrapMode::Truncate)
                 .width(ui.available_width() - 28.0)
-                .selected_text(egui::RichText::new(selected).size(11.0))
+                .selected_text(egui::RichText::new(tr(selected)).size(11.0))
                 .show_ui(ui, |ui| {
                     if ui
                         .add_enabled(
                             custom.is_some() || selected == "Custom",
-                            egui::Button::selectable(selected == "Custom", "Custom"),
+                            egui::Button::selectable(selected == "Custom", tr("Custom")),
                         )
-                        .on_disabled_hover_text("Adjust Temp or Tint to set a custom balance")
+                        .on_disabled_hover_text(tr("Adjust Temp or Tint to set a custom balance"))
                         .clicked()
                         && selected != "Custom"
                         && let Some((temp, tint)) = custom
@@ -2422,7 +2491,8 @@ fn render_edit_tab(
                         out.committed = true;
                     }
                     for (name, temp, tint) in presets {
-                        if ui.selectable_label(name == selected, name).clicked() && name != selected
+                        if ui.selectable_label(name == selected, tr(name)).clicked()
+                            && name != selected
                         {
                             if selected == "Custom" {
                                 ui.data_mut(|data| {
@@ -2437,13 +2507,13 @@ fn render_edit_tab(
                     }
                 })
                 .response
-                .on_hover_text(
+                .on_hover_text(tr(
                     "White balance shifts relative to As Shot. Adjust Temp or Tint for Custom.",
-                );
+                ));
         });
         let r = widgets::darkroom_slider(
             ui,
-            "Temp",
+            tr("Temp"),
             &mut recipe.temperature,
             -100.0..=100.0,
             0.0,
@@ -2458,7 +2528,7 @@ fn render_edit_tab(
 
         let r = widgets::darkroom_slider(
             ui,
-            "Tint",
+            tr("Tint"),
             &mut recipe.tint,
             -100.0..=100.0,
             0.0,
@@ -2471,14 +2541,14 @@ fn render_edit_tab(
         );
         out.apply_slider(r);
 
-        out.auto_tone_requested |= subsection_divider(ui, "Tone", true);
+        out.auto_tone_requested |= subsection_divider(ui, tr("Tone"), true);
         let specs: [(&str, f32, f32, usize, &str); 6] = [
-            ("Exposure", -5.0, 5.0, 2, " EV"),
-            ("Contrast", -100.0, 100.0, 0, ""),
-            ("Highlights", -100.0, 100.0, 0, ""),
-            ("Shadows", -100.0, 100.0, 0, ""),
-            ("Whites", -100.0, 100.0, 0, ""),
-            ("Blacks", -100.0, 100.0, 0, ""),
+            (tr("Exposure"), -5.0, 5.0, 2, " EV"),
+            (tr("Contrast"), -100.0, 100.0, 0, ""),
+            (tr("Highlights"), -100.0, 100.0, 0, ""),
+            (tr("Shadows"), -100.0, 100.0, 0, ""),
+            (tr("Whites"), -100.0, 100.0, 0, ""),
+            (tr("Blacks"), -100.0, 100.0, 0, ""),
         ];
         let fields: [&mut f32; 6] = [
             &mut recipe.exposure,
@@ -2505,7 +2575,7 @@ fn render_edit_tab(
             out.apply_slider(r);
         }
 
-        subsection_label(ui, "Presence");
+        subsection_label(ui, tr("Presence"));
         for (label, field, track) in [
             ("Texture", &mut recipe.texture, TrackStyle::Neutral),
             ("Clarity", &mut recipe.clarity, TrackStyle::Neutral),
@@ -2532,7 +2602,7 @@ fn render_edit_tab(
             }
             out.apply_slider(widgets::darkroom_slider(
                 ui,
-                label,
+                tr(label),
                 field,
                 -100.0..=100.0,
                 0.0,
@@ -2549,13 +2619,13 @@ fn render_edit_tab(
         ui,
         state,
         "TONE_CURVE",
-        "Tone Curve",
+        tr("Tone Curve"),
         curve_modified,
         Some(recipe.tone_curve != Default::default()),
         |ui, state| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Parametric Zones")
+                    egui::RichText::new(tr("Parametric Zones"))
                         .size(10.0)
                         .strong()
                         .color(theme::TEXT_MUTED),
@@ -2564,7 +2634,7 @@ fn render_edit_tab(
                     let tat_active =
                         *active_tool == ActiveCanvasTool::TargetedAdjustment(TatTarget::ToneCurve);
                     let tat_btn = egui::Button::new(
-                        egui::RichText::new("TAT").size(10.0).strong().color(
+                        egui::RichText::new(tr("TAT")).size(10.0).strong().color(
                             if tat_active {
                                 Color32::WHITE
                             } else {
@@ -2582,7 +2652,7 @@ fn render_edit_tab(
                     if ui
                         .add(tat_btn)
                         .on_hover_text(
-                            "Targeted Adjustment Tool - drag up/down on the image to adjust that tonal zone",
+                            tr("Targeted Adjustment Tool - drag up/down on the image to adjust that tonal zone"),
                         )
                         .clicked()
                     {
@@ -2598,10 +2668,13 @@ fn render_edit_tab(
 
             // Parametric tonal zone sliders
             for (label, field) in [
-                ("Highlights", &mut recipe.tone_curve.parametric_highlights),
-                ("Lights", &mut recipe.tone_curve.parametric_lights),
-                ("Darks", &mut recipe.tone_curve.parametric_darks),
-                ("Shadows", &mut recipe.tone_curve.parametric_shadows),
+                (
+                    tr("Highlights"),
+                    &mut recipe.tone_curve.parametric_highlights,
+                ),
+                (tr("Lights"), &mut recipe.tone_curve.parametric_lights),
+                (tr("Darks"), &mut recipe.tone_curve.parametric_darks),
+                (tr("Shadows"), &mut recipe.tone_curve.parametric_shadows),
             ] {
                 let r = widgets::darkroom_slider(
                     ui,
@@ -2619,7 +2692,7 @@ fn render_edit_tab(
             ui.add_space(4.0);
             // Channel selector: Master / R / G / B
             let channels: [(usize, &str, Color32); 4] = [
-                (0, "Master", Color32::from_rgb(232, 232, 238)),
+                (0, tr("Master"), Color32::from_rgb(232, 232, 238)),
                 (1, "R", Color32::from_rgb(244, 92, 92)),
                 (2, "G", Color32::from_rgb(76, 214, 112)),
                 (3, "B", Color32::from_rgb(92, 152, 250)),
@@ -2646,7 +2719,7 @@ fn render_edit_tab(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let modified = !recipe.tone_curve.is_identity();
                     if ui
-                        .add_enabled(modified, egui::Button::new("Reset Curve").small())
+                        .add_enabled(modified, egui::Button::new(tr("Reset Curve")).small())
                         .clicked()
                     {
                         recipe.tone_curve = ToneCurveSettings::default();
@@ -2689,7 +2762,7 @@ fn render_edit_tab(
         ui,
         state,
         "HSL",
-        "HSL / Color",
+        tr("HSL / Color"),
         false,
         Some(recipe.hsl != Default::default()),
         |ui, state| {
@@ -2699,7 +2772,7 @@ fn render_edit_tab(
                 _ => TatTarget::HslLuminance,
             };
             ui.horizontal(|ui| {
-                for (idx, label) in [(0usize, "Hue"), (1, "Sat"), (2, "Lum")] {
+                for (idx, label) in [(0usize, tr("Hue")), (1, tr("Sat")), (2, tr("Lum"))] {
                     if ui.selectable_label(state.hsl_tab == idx, label).clicked() {
                         state.hsl_tab = idx;
                         if matches!(
@@ -2718,26 +2791,28 @@ fn render_edit_tab(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let target = hsl_tat_target(state.hsl_tab);
                     let tat_active = *active_tool == ActiveCanvasTool::TargetedAdjustment(target);
-                    let tat_btn =
-                        egui::Button::new(egui::RichText::new("TAT").size(10.0).strong().color(
-                            if tat_active {
+                    let tat_btn = egui::Button::new(
+                        egui::RichText::new(tr("TAT"))
+                            .size(10.0)
+                            .strong()
+                            .color(if tat_active {
                                 Color32::WHITE
                             } else {
                                 theme::TEXT_PRIMARY
-                            },
-                        ))
-                        .small()
-                        .corner_radius(CornerRadius::same(4))
-                        .fill(if tat_active {
-                            theme::ACCENT_INDIGO
-                        } else {
-                            theme::BG_CONTROL
-                        });
+                            }),
+                    )
+                    .small()
+                    .corner_radius(CornerRadius::same(4))
+                    .fill(if tat_active {
+                        theme::ACCENT_INDIGO
+                    } else {
+                        theme::BG_CONTROL
+                    });
                     if ui
                         .add(tat_btn)
-                        .on_hover_text(format!(
-                            "Targeted Adjustment Tool ({}) - drag up/down on colors in the photo",
-                            target.label()
+                        .on_hover_text(tr_format!(
+                            "Targeted Adjustment Tool ({0}) - drag up/down on colors in the photo",
+                            tr(target.label())
                         ))
                         .clicked()
                     {
@@ -2780,7 +2855,7 @@ fn render_edit_tab(
         ui,
         state,
         "POINT_COLOR",
-        "Point Color",
+        tr("Point Color"),
         point_color_open,
         |ui, state| {
             if recipe.point_colors.is_empty() {
@@ -2794,25 +2869,27 @@ fn render_edit_tab(
 
             ui.horizontal(|ui| {
                 let picking = *active_tool == ActiveCanvasTool::PointColorPicker;
-                let pick_btn =
-                    egui::Button::new(egui::RichText::new("Pick Color").size(10.5).strong().color(
-                        if picking {
+                let pick_btn = egui::Button::new(
+                    egui::RichText::new(tr("Pick Color"))
+                        .size(10.5)
+                        .strong()
+                        .color(if picking {
                             Color32::WHITE
                         } else {
                             theme::TEXT_PRIMARY
-                        },
-                    ))
-                    .small()
-                    .fill(if picking {
-                        theme::ACCENT_INDIGO
-                    } else {
-                        theme::BG_CONTROL
-                    });
+                        }),
+                )
+                .small()
+                .fill(if picking {
+                    theme::ACCENT_INDIGO
+                } else {
+                    theme::BG_CONTROL
+                });
                 if ui
                     .add(pick_btn)
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Click an exact color on the photo to create a Point Color swatch",
-                    )
+                    ))
                     .clicked()
                 {
                     *active_tool = if picking {
@@ -2824,8 +2901,8 @@ fn render_edit_tab(
 
                 let can_add = recipe.point_colors.len() < 8;
                 if ui
-                    .add_enabled(can_add, egui::Button::new("+ Swatch").small())
-                    .on_hover_text("Add a new Point Color swatch (up to 8)")
+                    .add_enabled(can_add, egui::Button::new(tr("+ Swatch")).small())
+                    .on_hover_text(tr("Add a new Point Color swatch (up to 8)"))
                     .clicked()
                 {
                     let idx = recipe.point_colors.len();
@@ -2873,11 +2950,11 @@ fn render_edit_tab(
                             }
                         }
                         if resp
-                            .on_hover_text(format!(
-                                "Swatch #{} (H {:.0} deg | S {:.0}%)",
+                            .on_hover_text(tr_format!(
+                                "Swatch #{0} (H {1} deg | S {2}%)",
                                 idx + 1,
-                                sw.src_hue_deg,
-                                sw.src_sat * 100.0
+                                format_args!("{:.0}", sw.src_hue_deg),
+                                format_args!("{:.0}", sw.src_sat * 100.0)
                             ))
                             .clicked()
                         {
@@ -2893,14 +2970,14 @@ fn render_edit_tab(
                     let mut remove_selected = false;
                     ui.horizontal(|ui| {
                         if ui
-                            .checkbox(&mut recipe.point_colors[sel].enabled, "Enable")
+                            .checkbox(&mut recipe.point_colors[sel].enabled, tr("Enable"))
                             .changed()
                         {
                             out.changed = true;
                             out.committed = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new("Remove").small()).clicked() {
+                            if ui.add(egui::Button::new(tr("Remove")).small()).clicked() {
                                 remove_selected = true;
                             }
                         });
@@ -2918,10 +2995,10 @@ fn render_edit_tab(
                     } else {
                         let sw = &mut recipe.point_colors[sel];
                         for (label, field, lo, hi, def) in [
-                            ("Hue Shift", &mut sw.hue_shift, -100.0, 100.0, 0.0),
-                            ("Sat Shift", &mut sw.sat_shift, -100.0, 100.0, 0.0),
-                            ("Luma Shift", &mut sw.luma_shift, -100.0, 100.0, 0.0),
-                            ("Range", &mut sw.range, 0.0, 100.0, 50.0),
+                            (tr("Hue Shift"), &mut sw.hue_shift, -100.0, 100.0, 0.0),
+                            (tr("Sat Shift"), &mut sw.sat_shift, -100.0, 100.0, 0.0),
+                            (tr("Luma Shift"), &mut sw.luma_shift, -100.0, 100.0, 0.0),
+                            (tr("Range"), &mut sw.range, 0.0, 100.0, 50.0),
                         ] {
                             let r = widgets::darkroom_slider(
                                 ui,
@@ -2936,7 +3013,7 @@ fn render_edit_tab(
                             out.apply_slider(r);
                         }
                         if ui
-                            .checkbox(&mut sw.visualize_range, "Visualize Range")
+                            .checkbox(&mut sw.visualize_range, tr("Visualize Range"))
                             .changed()
                         {
                             out.changed = true;
@@ -2947,7 +3024,7 @@ fn render_edit_tab(
             } else {
                 ui.add_space(2.0);
                 ui.label(
-                    egui::RichText::new("Pick a color from the photo or add a swatch to target fine hue/sat/luma shifts.")
+                    egui::RichText::new(tr("Pick a color from the photo or add a swatch to target fine hue/sat/luma shifts."))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -2960,28 +3037,28 @@ fn render_edit_tab(
         ui,
         state,
         "COLOR_GRADING",
-        "Color Grading",
+        tr("Color Grading"),
         false,
         Some(recipe.color_grading != Default::default()),
         |ui, _state| {
             ui.columns(3, |cols| {
                 let r0 = widgets::color_wheel_widget(
                     &mut cols[0],
-                    "Shadows",
+                    tr("Shadows"),
                     &mut recipe.color_grading.shadows,
                 );
                 out.apply_slider(r0);
 
                 let r1 = widgets::color_wheel_widget(
                     &mut cols[1],
-                    "Midtones",
+                    tr("Midtones"),
                     &mut recipe.color_grading.midtones,
                 );
                 out.apply_slider(r1);
 
                 let r2 = widgets::color_wheel_widget(
                     &mut cols[2],
-                    "Highlights",
+                    tr("Highlights"),
                     &mut recipe.color_grading.highlights,
                 );
                 out.apply_slider(r2);
@@ -2990,7 +3067,7 @@ fn render_edit_tab(
             ui.add_space(4.0);
             let r = widgets::darkroom_slider(
                 ui,
-                "Blending",
+                tr("Blending"),
                 &mut recipe.color_grading.blending,
                 0.0..=100.0,
                 50.0,
@@ -3002,7 +3079,7 @@ fn render_edit_tab(
 
             let r = widgets::darkroom_slider(
                 ui,
-                "Balance",
+                tr("Balance"),
                 &mut recipe.color_grading.balance,
                 -100.0..=100.0,
                 0.0,
@@ -3020,43 +3097,50 @@ fn render_edit_tab(
 
     // 5. B&W MIX (default open when B&W enabled)
     let bw_enabled = recipe.bw.enabled;
-    develop_accordion(ui, state, "BW_MIX", "B&W Mix", bw_enabled, |ui, _state| {
-        if ui
-            .checkbox(&mut recipe.bw.enabled, "Enable Black & White")
-            .changed()
-        {
-            out.changed = true;
-            out.committed = true;
-        }
-        ui.add_space(2.0);
-        ui.add_enabled_ui(recipe.bw.enabled, |ui| {
-            for (i, val) in recipe.bw.mix.iter_mut().enumerate() {
-                let [r, g, b] = HslSettings::BAND_RGB[i];
-                let res = color_swatch_slider(
-                    ui,
-                    HslSettings::BAND_NAMES[i],
-                    Color32::from_rgb(r, g, b),
-                    val,
-                );
-                out.apply_slider(res);
+    develop_accordion(
+        ui,
+        state,
+        "BW_MIX",
+        tr("B&W Mix"),
+        bw_enabled,
+        |ui, _state| {
+            if ui
+                .checkbox(&mut recipe.bw.enabled, tr("Enable Black & White"))
+                .changed()
+            {
+                out.changed = true;
+                out.committed = true;
             }
-        });
-    });
+            ui.add_space(2.0);
+            ui.add_enabled_ui(recipe.bw.enabled, |ui| {
+                for (i, val) in recipe.bw.mix.iter_mut().enumerate() {
+                    let [r, g, b] = HslSettings::BAND_RGB[i];
+                    let res = color_swatch_slider(
+                        ui,
+                        HslSettings::BAND_NAMES[i],
+                        Color32::from_rgb(r, g, b),
+                        val,
+                    );
+                    out.apply_slider(res);
+                }
+            });
+        },
+    );
 
     // 6. DETAIL
     if studio_section(
         ui,
         state,
         "DETAIL",
-        "Detail",
+        tr("Detail"),
         false,
         Some(recipe.detail != Default::default()),
         |ui, state| {
             let specs: [(&str, f32, f32); 4] = [
-                ("Sharpen Amount", 0.0, 150.0),
-                ("Sharpen Masking", 0.0, 100.0),
-                ("Luminance Denoise", 0.0, 100.0),
-                ("Chroma Denoise", 0.0, 100.0),
+                (tr("Sharpen Amount"), 0.0, 150.0),
+                (tr("Sharpen Masking"), 0.0, 100.0),
+                (tr("Luminance Denoise"), 0.0, 100.0),
+                (tr("Chroma Denoise"), 0.0, 100.0),
             ];
             let fields: [&mut f32; 4] = [
                 &mut recipe.detail.sharpen_amount,
@@ -3105,7 +3189,7 @@ fn render_edit_tab(
 
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("AI / DEEP DENOISE")
+                    egui::RichText::new(tr("AI / DEEP DENOISE"))
                         .size(10.0)
                         .strong()
                         .color(theme::TEXT_MUTED),
@@ -3113,25 +3197,25 @@ fn render_edit_tab(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (pill_text, pill_bg, pill_fg) = if selected_is_missing {
                         (
-                            "Not Installed".to_owned(),
+                            tr("Not Installed").to_owned(),
                             Color32::from_rgb(120, 68, 18),
                             Color32::from_rgb(253, 224, 71),
                         )
                     } else if selected_needs_bayer {
                         (
-                            "Bayer RAW Only".to_owned(),
+                            tr("Bayer RAW Only").to_owned(),
                             Color32::from_rgb(120, 68, 18),
                             Color32::from_rgb(253, 224, 71),
                         )
                     } else if let Some(spec) = &resolved_denoise_spec {
                         (
-                            format!("{} (ONNX)", spec.id.label()),
+                            format!("{} (ONNX)", tr(spec.id.label())),
                             Color32::from_rgb(24, 96, 52),
                             Color32::from_rgb(134, 239, 172),
                         )
                     } else {
                         (
-                            "Built-in NLM".to_owned(),
+                            tr("Built-in NLM").to_owned(),
                             theme::BG_CONTROL,
                             theme::TEXT_MUTED,
                         )
@@ -3144,7 +3228,7 @@ fn render_edit_tab(
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Model")
+                    egui::RichText::new(tr("Model"))
                         .size(11.0)
                         .color(theme::TEXT_MUTED),
                 );
@@ -3157,38 +3241,41 @@ fn render_edit_tab(
                     .collect();
                 egui::ComboBox::from_id_salt("rawr_denoise_model_selector")
                     .width(combo_w)
-                    .selected_text(state.selected_denoise_model.label())
+                    .selected_text(tr(state.selected_denoise_model.label()))
                     .show_ui(ui, |ui| {
                         for &(id, is_installed) in &denoise_installed {
                             let suffix = match id {
                                 DenoiseModelId::Auto => {
                                     if let Some(resolved_id) = auto_resolved_id {
-                                        format!("-> {}", resolved_id.label())
+                                        format!("-> {}", tr(resolved_id.label()))
                                     } else {
-                                        "-> Built-in NLM".to_owned()
+                                        tr("-> Built-in NLM").to_owned()
                                     }
                                 }
-                                DenoiseModelId::BuiltinNlm => "Offline".to_owned(),
+                                DenoiseModelId::BuiltinNlm => tr("Offline").to_owned(),
                                 other => {
+                                    let badge = tr(other.badge());
                                     if is_installed {
-                                        format!("{} | Ready", other.badge())
+                                        tr_format!("{0} | Ready", badge)
                                     } else if let Some(spec) = ModelManager::denoise_spec(other) {
-                                        format!("{} | ~{} MB", other.badge(), spec.approx_size_mb)
+                                        format!("{} | ~{} MB", badge, spec.approx_size_mb)
                                     } else {
-                                        other.badge().to_owned()
+                                        badge.to_owned()
                                     }
                                 }
                             };
-                            let label = format!("{}   [{}]", id.label(), suffix);
+                            let label = format!("{}   [{}]", tr(id.label()), suffix);
                             let resp = ui.selectable_value(
                                 &mut state.selected_denoise_model,
                                 id,
                                 egui::RichText::new(label).size(11.0),
                             );
                             if let Some(spec) = ModelManager::denoise_spec(id) {
-                                resp.on_hover_text(format!(
-                                    "{}\nLicense: {} | ~{} MB",
-                                    spec.description, spec.license, spec.approx_size_mb
+                                resp.on_hover_text(tr_format!(
+                                    "{0}\nLicense: {1} | ~{2} MB",
+                                    tr(&spec.description),
+                                    spec.license,
+                                    spec.approx_size_mb
                                 ));
                             }
                         }
@@ -3224,7 +3311,7 @@ fn render_edit_tab(
                             .desired_width((ui.available_width() - 62.0).max(80.0))
                             .desired_height(16.0),
                     );
-                    if ui.add(egui::Button::new("Cancel").small()).clicked() {
+                    if ui.add(egui::Button::new(tr("Cancel")).small()).clicked() {
                         out.cancel_ai_download = true;
                     }
                 });
@@ -3245,7 +3332,7 @@ fn render_edit_tab(
                         if ui
                             .add_enabled(
                                 can_edit,
-                                egui::Button::new(egui::RichText::new("Replace...").size(9.5))
+                                egui::Button::new(egui::RichText::new(tr("Replace...")).size(9.5))
                                     .small(),
                             )
                             .clicked()
@@ -3256,7 +3343,8 @@ fn render_edit_tab(
                         if ui
                             .add_enabled(
                                 can_edit,
-                                egui::Button::new(egui::RichText::new("Delete").size(9.5)).small(),
+                                egui::Button::new(egui::RichText::new(tr("Delete")).size(9.5))
+                                    .small(),
                             )
                             .clicked()
                         {
@@ -3268,9 +3356,9 @@ fn render_edit_tab(
                             .add_enabled(
                                 can_edit,
                                 egui::Button::new(
-                                    egui::RichText::new(format!(
-                                        "Download {} (~{} MB)",
-                                        spec.id.label(),
+                                    egui::RichText::new(tr_format!(
+                                        "Download {0} (~{1} MB)",
+                                        tr(spec.id.label()),
                                         spec.approx_size_mb
                                     ))
                                     .size(10.0)
@@ -3279,7 +3367,7 @@ fn render_edit_tab(
                                 .small()
                                 .fill(theme::ACCENT_INDIGO),
                             )
-                            .on_hover_text(&spec.description)
+                            .on_hover_text(tr(&spec.description))
                             .clicked()
                         {
                             out.download_denoise_model = Some(spec.id);
@@ -3287,12 +3375,12 @@ fn render_edit_tab(
                         if ui
                             .add_enabled(
                                 can_edit,
-                                egui::Button::new(egui::RichText::new("Import...").size(10.0))
+                                egui::Button::new(egui::RichText::new(tr("Import...")).size(10.0))
                                     .small(),
                             )
-                            .on_hover_text(
+                            .on_hover_text(tr(
                                 "Import an existing local .onnx file for this denoise model",
-                            )
+                            ))
                             .clicked()
                         {
                             out.import_denoise_model = Some(spec.id);
@@ -3303,7 +3391,7 @@ fn render_edit_tab(
                 if selected_needs_bayer {
                     ui.label(
                     egui::RichText::new(
-                        "This photo is already demosaiced or X-Trans - pick Auto, TreeNet RAW Standard, or Okeinla Linear.",
+                        tr("This photo is already demosaiced or X-Trans - pick Auto, TreeNet RAW Standard, or Okeinla Linear."),
                     )
                     .size(9.5)
                     .color(Color32::from_rgb(253, 224, 71)),
@@ -3322,9 +3410,9 @@ fn render_edit_tab(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new(format!(
-                                        "Recommended: Download {} (~{} MB) ->",
-                                        recommended.label(),
+                                    egui::RichText::new(tr_format!(
+                                        "Recommended: Download {0} (~{1} MB) ->",
+                                        tr(recommended.label()),
                                         rec_spec.approx_size_mb
                                     ))
                                     .size(10.0)
@@ -3332,7 +3420,7 @@ fn render_edit_tab(
                                 )
                                 .frame(false),
                             )
-                            .on_hover_text(&rec_spec.description)
+                            .on_hover_text(tr(&rec_spec.description))
                             .clicked()
                         {
                             out.download_denoise_model = Some(recommended);
@@ -3344,7 +3432,7 @@ fn render_edit_tab(
             let mut strength_pct = state.ai_denoise_strength * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "AI Denoise Strength",
+                tr("AI Denoise Strength"),
                 &mut strength_pct,
                 0.0..=100.0,
                 55.0,
@@ -3360,22 +3448,19 @@ fn render_edit_tab(
             let busy = state.ai_busy_label.is_some();
             let can_run_denoise = !busy && !selected_is_missing && !selected_needs_bayer;
             let denoise_tooltip = if selected_is_missing {
-                "Download or import the selected model first (or switch Model to Auto / Built-in NLM)".to_owned()
+                tr("Download or import the selected model first (or switch Model to Auto / Built-in NLM)").to_owned()
             } else if selected_needs_bayer {
-                "Selected model requires an un-demosaiced Bayer RAW photo - switch to TreeNet RAW or Okeinla Linear".to_owned()
+                tr("Selected model requires an un-demosaiced Bayer RAW photo - switch to TreeNet RAW or Okeinla Linear").to_owned()
             } else if let Some(spec) = &resolved_denoise_spec {
-                format!(
-                    "Runs ONNX {} neural denoising on the active RAW image while preserving all edits",
-                    spec.name
-                )
+                tr_format!("Runs ONNX {0} neural denoising on the active RAW image while preserving all edits", spec.name)
             } else {
-                "Runs edge-preserving offline Built-in NLM denoising on the active RAW image while preserving all edits".to_owned()
+                tr("Runs edge-preserving offline Built-in NLM denoising on the active RAW image while preserving all edits").to_owned()
             };
             if ui
                 .add_enabled(
                     can_run_denoise,
                     egui::Button::new(
-                        egui::RichText::new("Run AI Denoise")
+                        egui::RichText::new(tr("Run AI Denoise"))
                             .size(11.0)
                             .color(Color32::WHITE),
                     )
@@ -3389,10 +3474,10 @@ fn render_edit_tab(
             if ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new(egui::RichText::new("AI Super Resolution (2x)").size(11.0)),
+                    egui::Button::new(egui::RichText::new(tr("AI Super Resolution (2x)")).size(11.0)),
                 )
                 .on_hover_text(
-                    "Upscale the active photo 2x using local AI Super Resolution (Real-ESRGAN ONNX / Lanczos3 fallback)",
+                    tr("Upscale the active photo 2x using local AI Super Resolution (Real-ESRGAN ONNX / Lanczos3 fallback)"),
                 )
                 .clicked()
             {
@@ -3412,13 +3497,13 @@ fn render_edit_tab(
                     && ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new("Cancel")
+                                egui::RichText::new(tr("Cancel"))
                                     .size(10.5)
                                     .color(Color32::from_rgb(248, 113, 113)),
                             )
                             .fill(theme::BG_CONTROL),
                         )
-                        .on_hover_text("Cancel the in-progress AI Denoise job")
+                        .on_hover_text(tr("Cancel the in-progress AI Denoise job"))
                         .clicked()
                 {
                     out.cancel_ai_job = true;
@@ -3434,11 +3519,15 @@ fn render_edit_tab(
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Cached");
+                    .unwrap_or(tr("Cached"));
                 let cached_pct = (sidecar.ai_enhance.denoise_strength * 100.0)
                     .round()
                     .clamp(0.0, 100.0) as i32;
-                let layer_label = format!("AI Denoise Layer ({model_name} | {cached_pct}%)");
+                let layer_label = tr_format!(
+                    "AI Denoise Layer ({0} | {1}%)",
+                    crate::i18n::engine_label(model_name),
+                    cached_pct
+                );
                 let frame_stroke = if enabled {
                     Stroke::new(1.0, Color32::from_rgb(34, 132, 74))
                 } else {
@@ -3462,7 +3551,7 @@ fn render_edit_tab(
                                 .size(10.5)
                                 .color(label_color),
                         )
-                        .on_hover_text("Toggle non-destructive cached AI Denoise layer on/off")
+                        .on_hover_text(tr("Toggle non-destructive cached AI Denoise layer on/off"))
                         .changed()
                     {
                         out.toggle_ai_denoise_layer = Some(enabled);
@@ -3473,14 +3562,14 @@ fn render_edit_tab(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Save .DNG...")
+                                    egui::RichText::new(tr("Save .DNG..."))
                                         .size(10.0)
                                         .color(theme::TEXT_PRIMARY),
                                 )
                                 .small(),
                             )
                             .on_hover_text(
-                                "Export this AI-enhanced linear RAW image as a standard 16-bit Linear DNG",
+                                tr("Export this AI-enhanced linear RAW image as a standard 16-bit Linear DNG"),
                             )
                             .clicked()
                         {
@@ -3489,14 +3578,14 @@ fn render_edit_tab(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Clear")
+                                    egui::RichText::new(tr("Clear"))
                                         .size(10.0)
                                         .color(theme::TEXT_MUTED),
                                 )
                                 .small(),
                             )
                             .on_hover_text(
-                                "Remove cached AI Denoise layer and revert to original RAW",
+                                tr("Remove cached AI Denoise layer and revert to original RAW"),
                             )
                             .clicked()
                         {
@@ -3509,9 +3598,9 @@ fn render_edit_tab(
                 ui.add_space(4.0);
                 let mut enabled = sidecar.ai_enhance.super_res_enabled;
                 let status_badge = if enabled {
-                    "Super-Res 2x Active"
+                    tr("Super-Res 2x Active")
                 } else {
-                    "Super-Res 2x (Bypassed)"
+                    tr("Super-Res 2x (Bypassed)")
                 };
                 let frame_stroke = if enabled {
                     Stroke::new(1.0, Color32::from_rgb(34, 132, 74))
@@ -3540,12 +3629,12 @@ fn render_edit_tab(
                         if ui
                             .checkbox(
                                 &mut enabled,
-                                egui::RichText::new("Enabled")
+                                egui::RichText::new(tr("Enabled"))
                                     .size(10.5)
                                     .color(label_color),
                             )
                             .on_hover_text(
-                                "Toggle non-destructive cached AI Super-Resolution 2x layer on/off",
+                                tr("Toggle non-destructive cached AI Super-Resolution 2x layer on/off"),
                             )
                             .changed()
                         {
@@ -3555,14 +3644,14 @@ fn render_edit_tab(
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("Clear")
+                                        egui::RichText::new(tr("Clear"))
                                             .size(10.0)
                                             .color(theme::TEXT_MUTED),
                                     )
                                     .small(),
                                 )
                                 .on_hover_text(
-                                    "Remove cached AI Super-Resolution 2x layer and revert to original resolution",
+                                    tr("Remove cached AI Super-Resolution 2x layer and revert to original resolution"),
                                 )
                                 .clicked()
                             {
@@ -3574,7 +3663,7 @@ fn render_edit_tab(
             }
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-            let hint_label = "Manage all ONNX models (Masks / Depth / SR) ->";
+            let hint_label = tr("Manage all ONNX models (Masks / Depth / SR) ->");
             if ui
                 .add(
                     egui::Button::new(
@@ -3585,7 +3674,7 @@ fn render_edit_tab(
                     .frame(false),
                 )
                 .on_hover_text(
-                    "Open Masks -> ONNX Models to manage segmentation, depth, remove, and super-resolution weights",
+                    tr("Open Masks -> ONNX Models to manage segmentation, depth, remove, and super-resolution weights"),
                 )
                 .clicked()
             {
@@ -3607,12 +3696,12 @@ fn render_edit_tab(
         ui,
         state,
         "LENS_BLUR",
-        "Lens Blur",
+        tr("Lens Blur"),
         lens_blur_open,
         |ui, state| {
             ui.horizontal(|ui| {
                 if ui
-                    .checkbox(&mut recipe.lens_blur.enabled, "Enable Lens Blur")
+                    .checkbox(&mut recipe.lens_blur.enabled, tr("Enable Lens Blur"))
                     .changed()
                 {
                     out.changed = true;
@@ -3622,7 +3711,7 @@ fn render_edit_tab(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         draw_inline_pill(
                             ui,
-                            "AI Depth Ready",
+                            tr("AI Depth Ready"),
                             Color32::from_rgb(24, 96, 52),
                             Color32::from_rgb(134, 239, 172),
                         );
@@ -3633,23 +3722,26 @@ fn render_edit_tab(
             ui.add_space(3.0);
             ui.horizontal_wrapped(|ui| {
                 let busy = state.ai_busy_label.is_some();
-                let depth_btn =
-                    egui::Button::new(egui::RichText::new("Generate AI Depth").size(10.5).color(
-                        if !state.has_lens_blur_depth {
+                let depth_btn = egui::Button::new(
+                    egui::RichText::new(tr("Generate AI Depth"))
+                        .size(10.5)
+                        .color(if !state.has_lens_blur_depth {
                             Color32::WHITE
                         } else {
                             theme::TEXT_PRIMARY
-                        },
-                    ))
-                    .small()
-                    .fill(if !state.has_lens_blur_depth {
-                        theme::ACCENT_INDIGO
-                    } else {
-                        theme::BG_CONTROL
-                    });
+                        }),
+                )
+                .small()
+                .fill(if !state.has_lens_blur_depth {
+                    theme::ACCENT_INDIGO
+                } else {
+                    theme::BG_CONTROL
+                });
                 if ui
                     .add_enabled(!busy, depth_btn)
-                    .on_hover_text("Estimate local AI depth map for optical depth-of-field blur")
+                    .on_hover_text(tr(
+                        "Estimate local AI depth map for optical depth-of-field blur",
+                    ))
                     .clicked()
                 {
                     out.generate_lens_blur_depth = true;
@@ -3657,7 +3749,7 @@ fn render_edit_tab(
 
                 let focus_active = *active_tool == ActiveCanvasTool::LensBlurFocusPicker;
                 let focus_btn =
-                    egui::Button::new(egui::RichText::new("Focus Point").size(10.5).color(
+                    egui::Button::new(egui::RichText::new(tr("Focus Point")).size(10.5).color(
                         if focus_active {
                             Color32::WHITE
                         } else {
@@ -3672,7 +3764,9 @@ fn render_edit_tab(
                     });
                 if ui
                     .add(focus_btn)
-                    .on_hover_text("Click the subject on canvas to place the in-focus depth plane")
+                    .on_hover_text(tr(
+                        "Click the subject on canvas to place the in-focus depth plane",
+                    ))
                     .clicked()
                 {
                     *active_tool = if focus_active {
@@ -3686,7 +3780,7 @@ fn render_edit_tab(
             ui.add_space(3.0);
             let r = widgets::darkroom_slider(
                 ui,
-                "Blur Amount",
+                tr("Blur Amount"),
                 &mut recipe.lens_blur.blur_amount,
                 0.0..=100.0,
                 45.0,
@@ -3699,7 +3793,7 @@ fn render_edit_tab(
             let mut focal_depth_pct = recipe.lens_blur.focal_depth * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Focal Depth",
+                tr("Focal Depth"),
                 &mut focal_depth_pct,
                 0.0..=100.0,
                 50.0,
@@ -3715,7 +3809,7 @@ fn render_edit_tab(
             let mut focal_range_pct = recipe.lens_blur.focal_range * 100.0;
             let r = widgets::darkroom_slider(
                 ui,
-                "Focal Range",
+                tr("Focal Range"),
                 &mut focal_range_pct,
                 2.0..=50.0,
                 15.0,
@@ -3730,7 +3824,7 @@ fn render_edit_tab(
 
             let r = widgets::darkroom_slider(
                 ui,
-                "Bokeh Boost",
+                tr("Bokeh Boost"),
                 &mut recipe.lens_blur.bokeh_boost,
                 0.0..=100.0,
                 35.0,
@@ -3743,7 +3837,7 @@ fn render_edit_tab(
             let mut blades = recipe.lens_blur.blade_count.clamp(5, 9) as f32;
             let r = widgets::darkroom_slider(
                 ui,
-                "Aperture Blades",
+                tr("Aperture Blades"),
                 &mut blades,
                 5.0..=9.0,
                 7.0,
@@ -3757,7 +3851,7 @@ fn render_edit_tab(
             out.apply_slider(r);
 
             if ui
-                .checkbox(&mut recipe.lens_blur.visualize_depth, "Visualize Depth")
+                .checkbox(&mut recipe.lens_blur.visualize_depth, tr("Visualize Depth"))
                 .changed()
             {
                 out.changed = true;
@@ -3771,7 +3865,7 @@ fn render_edit_tab(
         ui,
         state,
         "LENS_CORRECTIONS",
-        "Lens Corrections",
+        tr("Lens Corrections"),
         false,
         Some(recipe.optics != Default::default()),
         |ui, state| {
@@ -3779,7 +3873,7 @@ fn render_edit_tab(
                 if ui
                     .checkbox(
                         &mut recipe.optics.enable_lens_profile,
-                        "Enable Lens Profile",
+                        tr("Enable Lens Profile"),
                     )
                     .changed()
                 {
@@ -3788,7 +3882,7 @@ fn render_edit_tab(
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !recipe.optics.enable_lens_profile {
-                        draw_inline_pill(ui, "Off", theme::BG_CONTROL, theme::TEXT_MUTED);
+                        draw_inline_pill(ui, tr("Off"), theme::BG_CONTROL, theme::TEXT_MUTED);
                     } else if optics_info.matched {
                         let (bg, fg) = match optics_info.source {
                             ProfileSourceUsed::EmbeddedRaw => (
@@ -3804,22 +3898,22 @@ fn render_edit_tab(
                                 Color32::from_rgb(134, 239, 172),
                             ),
                         };
-                        draw_inline_pill(ui, optics_info.source.label(), bg, fg);
+                        draw_inline_pill(ui, tr(optics_info.source.label()), bg, fg);
                     } else if optics_info.skipped_non_raw_auto {
                         ui.scope(|ui| {
                             draw_inline_pill(
                                 ui,
-                                "JPEG/RGB (Auto Off)",
+                                tr("JPEG/RGB (Auto Off)"),
                                 Color32::from_rgb(92, 68, 22),
                                 Color32::from_rgb(253, 224, 71),
                             );
                         })
                         .response
                         .on_hover_text(
-                            "Standard images usually already have in-camera lens corrections baked in. Choose a Profile Source below to force correction.",
+                            tr("Standard images usually already have in-camera lens corrections baked in. Choose a Profile Source below to force correction."),
                         );
                     } else {
-                        draw_inline_pill(ui, "No Match", theme::BG_CONTROL, theme::TEXT_MUTED);
+                        draw_inline_pill(ui, tr("No Match"), theme::BG_CONTROL, theme::TEXT_MUTED);
                     }
                 });
             });
@@ -3842,9 +3936,9 @@ fn render_edit_tab(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
-                                            egui::RichText::new(format!(
-                                                "{:.2}x crop",
-                                                optics_info.effective_crop
+                                            egui::RichText::new(tr_format!(
+                                                "{0}x crop",
+                                                format_args!("{:.2}", optics_info.effective_crop)
                                             ))
                                             .size(9.5)
                                             .color(theme::TEXT_MUTED),
@@ -3866,20 +3960,20 @@ fn render_edit_tab(
             // Profile source selector
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Source")
+                    egui::RichText::new(tr("Source"))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
                 egui::ComboBox::from_id_salt("rawr_optics_source_combo")
                     .width((ui.available_width() - 4.0).max(160.0))
-                    .selected_text(recipe.optics.profile_source.label())
+                    .selected_text(tr(recipe.optics.profile_source.label()))
                     .show_ui(ui, |ui| {
                         for src in LensProfileSource::ALL {
                             if ui
                                 .selectable_value(
                                     &mut recipe.optics.profile_source,
                                     src,
-                                    src.label(),
+                                    tr(src.label()),
                                 )
                                 .changed()
                             {
@@ -3894,30 +3988,30 @@ fn render_edit_tab(
             ui.add_enabled_ui(recipe.optics.enable_lens_profile, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .checkbox(&mut recipe.optics.correct_distortion, "Distortion")
+                        .checkbox(&mut recipe.optics.correct_distortion, tr("Distortion"))
                         .changed()
                     {
                         out.changed = true;
                         out.committed = true;
                     }
                     if ui
-                        .checkbox(&mut recipe.optics.correct_tca, "CA")
-                        .on_hover_text("Correct Transverse Chromatic Aberration (R/B channel alignment)")
+                        .checkbox(&mut recipe.optics.correct_tca, tr("CA"))
+                        .on_hover_text(tr("Correct Transverse Chromatic Aberration (R/B channel alignment)"))
                         .changed()
                     {
                         out.changed = true;
                         out.committed = true;
                     }
                     if ui
-                        .checkbox(&mut recipe.optics.correct_vignette, "Vignette")
+                        .checkbox(&mut recipe.optics.correct_vignette, tr("Vignette"))
                         .changed()
                     {
                         out.changed = true;
                         out.committed = true;
                     }
                     if ui
-                        .checkbox(&mut recipe.optics.auto_scale, "Auto-Scale")
-                        .on_hover_text("Automatically crop away blank edges introduced by distortion correction")
+                        .checkbox(&mut recipe.optics.auto_scale, tr("Auto-Scale"))
+                        .on_hover_text(tr("Automatically crop away blank edges introduced by distortion correction"))
                         .changed()
                     {
                         out.changed = true;
@@ -3925,8 +4019,8 @@ fn render_edit_tab(
                     }
                     if optics_info.is_fisheye
                         && ui
-                            .checkbox(&mut recipe.optics.defish_projection, "Defish")
-                            .on_hover_text("Reproject fisheye optics into rectilinear geometry")
+                            .checkbox(&mut recipe.optics.defish_projection, tr("Defish"))
+                            .on_hover_text(tr("Reproject fisheye optics into rectilinear geometry"))
                             .changed()
                     {
                         out.changed = true;
@@ -3941,8 +4035,10 @@ fn render_edit_tab(
             {
                 ui.horizontal(|ui| {
                     if ui
-                        .add(egui::Button::new("Load .lcp...").small())
-                        .on_hover_text("Load a user-supplied Adobe Lens Correction Profile (.lcp)")
+                        .add(egui::Button::new(tr("Load .lcp...")).small())
+                        .on_hover_text(tr(
+                            "Load a user-supplied Adobe Lens Correction Profile (.lcp)",
+                        ))
                         .clicked()
                     {
                         out.load_lcp_file_requested = true;
@@ -3969,11 +4065,11 @@ fn render_edit_tab(
                 recipe.optics.camera_override.is_some() || recipe.optics.lens_override.is_some();
             ui.horizontal(|ui| {
                 let toggle_label = if state.show_manual_profile_picker {
-                    "v Camera / Lens Override"
+                    tr("v Camera / Lens Override")
                 } else if has_override {
-                    "> Camera / Lens Override (Active)"
+                    tr("> Camera / Lens Override (Active)")
                 } else {
-                    "> Choose Camera / Lens Manually..."
+                    tr("> Choose Camera / Lens Manually...")
                 };
                 if ui
                     .add(
@@ -3990,7 +4086,11 @@ fn render_edit_tab(
                 {
                     state.show_manual_profile_picker = !state.show_manual_profile_picker;
                 }
-                if has_override && ui.add(egui::Button::new("Reset Auto").small()).clicked() {
+                if has_override
+                    && ui
+                        .add(egui::Button::new(tr("Reset Auto")).small())
+                        .clicked()
+                {
                     recipe.optics.camera_override = None;
                     recipe.optics.lens_override = None;
                     out.changed = true;
@@ -4006,13 +4106,13 @@ fn render_edit_tab(
                     .show(ui, |ui| {
                         // Camera search + selector
                         ui.label(
-                            egui::RichText::new("Camera Body")
+                            egui::RichText::new(tr("Camera Body"))
                                 .size(10.0)
                                 .color(theme::TEXT_MUTED),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut state.lens_camera_search)
-                                .hint_text("Filter cameras (e.g. Sony A7, Canon R5, X-T5)...")
+                                .hint_text(tr("Filter cameras (e.g. Sony A7, Canon R5, X-T5)..."))
                                 .desired_width(f32::INFINITY),
                         );
                         let cam_query = state.lens_camera_search.trim().to_ascii_lowercase();
@@ -4022,7 +4122,7 @@ fn render_edit_tab(
                             .as_deref()
                             .and_then(|k| lens_db.camera_entries().iter().find(|c| c.key == k))
                             .map(|c| format!("{} ({:.2}x)", c.display_name, c.crop_factor))
-                            .unwrap_or_else(|| "Auto (EXIF)".to_owned());
+                            .unwrap_or_else(|| tr("Auto (EXIF)").to_owned());
                         egui::ComboBox::from_id_salt("rawr_manual_camera_combo")
                             .width(ui.available_width())
                             .selected_text(selected_cam_label)
@@ -4031,7 +4131,7 @@ fn render_edit_tab(
                                     .selectable_value(
                                         &mut recipe.optics.camera_override,
                                         None,
-                                        "Auto (EXIF)",
+                                        tr("Auto (EXIF)"),
                                     )
                                     .changed()
                                 {
@@ -4072,13 +4172,13 @@ fn render_edit_tab(
 
                         // Lens search + selector
                         ui.label(
-                            egui::RichText::new("Lens Model")
+                            egui::RichText::new(tr("Lens Model"))
                                 .size(10.0)
                                 .color(theme::TEXT_MUTED),
                         );
                         ui.add(
                             egui::TextEdit::singleline(&mut state.lens_model_search)
-                                .hint_text("Filter lenses (e.g. 24-70, Sigma 35, XF 23)...")
+                                .hint_text(tr("Filter lenses (e.g. 24-70, Sigma 35, XF 23)..."))
                                 .desired_width(f32::INFINITY),
                         );
                         let lens_query = state.lens_model_search.trim().to_ascii_lowercase();
@@ -4088,7 +4188,7 @@ fn render_edit_tab(
                             .as_deref()
                             .and_then(|k| lens_db.lens_entries().iter().find(|l| l.key == k))
                             .map(|l| l.display_name.clone())
-                            .unwrap_or_else(|| "Auto (EXIF)".to_owned());
+                            .unwrap_or_else(|| tr("Auto (EXIF)").to_owned());
                         egui::ComboBox::from_id_salt("rawr_manual_lens_combo")
                             .width(ui.available_width())
                             .selected_text(selected_lens_label)
@@ -4097,7 +4197,7 @@ fn render_edit_tab(
                                     .selectable_value(
                                         &mut recipe.optics.lens_override,
                                         None,
-                                        "Auto (EXIF)",
+                                        tr("Auto (EXIF)"),
                                     )
                                     .changed()
                                 {
@@ -4140,26 +4240,31 @@ fn render_edit_tab(
             }
 
             ui.add_space(3.0);
-            subsection_label(ui, "MANUAL FINE-TUNE");
+            subsection_label(ui, tr("MANUAL FINE-TUNE"));
 
             for (label, field, lo, hi) in [
-                ("Distortion", &mut recipe.optics.distortion, -100.0, 100.0),
                 (
-                    "Vignette Fix",
+                    tr("Distortion"),
+                    &mut recipe.optics.distortion,
+                    -100.0,
+                    100.0,
+                ),
+                (
+                    tr("Vignette Fix"),
                     &mut recipe.optics.vignette_fix,
                     -100.0,
                     100.0,
                 ),
-                ("TCA Red", &mut recipe.optics.ca_red, -100.0, 100.0),
-                ("TCA Blue", &mut recipe.optics.ca_blue, -100.0, 100.0),
+                (tr("TCA Red"), &mut recipe.optics.ca_red, -100.0, 100.0),
+                (tr("TCA Blue"), &mut recipe.optics.ca_blue, -100.0, 100.0),
                 (
-                    "Defringe Purple",
+                    tr("Defringe Purple"),
                     &mut recipe.optics.defringe_purple,
                     0.0,
                     100.0,
                 ),
                 (
-                    "Defringe Green",
+                    tr("Defringe Green"),
                     &mut recipe.optics.defringe_green,
                     0.0,
                     100.0,
@@ -4186,23 +4291,23 @@ fn render_edit_tab(
                     .add_enabled(
                         !state.lensfun_updating,
                         egui::Button::new(if state.lensfun_updating {
-                            "Updating DB..."
+                            tr("Updating DB...")
                         } else {
-                            "Update Lensfun DB"
+                            tr("Update Lensfun DB")
                         })
                         .small(),
                     )
                     .on_hover_text(
-                        "Download the latest community Lensfun camera/lens XML database from GitHub",
+                        tr("Download the latest community Lensfun camera/lens XML database from GitHub"),
                     )
                     .clicked()
                 {
                     out.update_lensfun_db_requested = true;
                 }
                 if ui
-                    .add(egui::Button::new("Import XML / .lcp...").small())
+                    .add(egui::Button::new(tr("Import XML / .lcp...")).small())
                     .on_hover_text(
-                        "Import a custom Lensfun .xml or Adobe .lcp lens profile into rawr",
+                        tr("Import a custom Lensfun .xml or Adobe .lcp lens profile into rawr"),
                     )
                     .clicked()
                 {
@@ -4215,10 +4320,11 @@ fn render_edit_tab(
                 String::new()
             };
             ui.label(
-                egui::RichText::new(format!(
-                    "Database: {} cameras | {} lenses{lcp_suffix} (Lensfun CC-BY-SA-3.0)",
+                egui::RichText::new(tr_format!(
+                    "Database: {0} cameras | {1} lenses{2} (Lensfun CC-BY-SA-3.0)",
                     lens_db.camera_count(),
                     lens_db.lens_count(),
+                    lcp_suffix
                 ))
                 .size(9.5)
                 .color(theme::TEXT_MUTED),
@@ -4237,7 +4343,7 @@ fn render_edit_tab(
         ui,
         state,
         "TRANSFORM",
-        "Transform",
+        tr("Transform"),
         crop_active,
         Some(recipe.geometry != Default::default()),
         |ui, _state| {
@@ -4245,13 +4351,17 @@ fn render_edit_tab(
             ui.horizontal(|ui| {
                 let cropping = *active_tool == ActiveCanvasTool::Crop;
                 let btn = egui::Button::new(
-                    egui::RichText::new(if cropping { "Done Crop" } else { "Crop Tool" })
-                        .size(11.0)
-                        .color(if cropping {
-                            Color32::WHITE
-                        } else {
-                            theme::TEXT_PRIMARY
-                        }),
+                    egui::RichText::new(if cropping {
+                        tr("Done Crop")
+                    } else {
+                        tr("Crop Tool")
+                    })
+                    .size(11.0)
+                    .color(if cropping {
+                        Color32::WHITE
+                    } else {
+                        theme::TEXT_PRIMARY
+                    }),
                 )
                 .small()
                 .fill(if cropping {
@@ -4270,7 +4380,7 @@ fn render_edit_tab(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let geom_modified = recipe.geometry != GeometrySettings::default();
                     if ui
-                        .add_enabled(geom_modified, egui::Button::new("Reset Geom").small())
+                        .add_enabled(geom_modified, egui::Button::new(tr("Reset Geom")).small())
                         .clicked()
                     {
                         recipe.geometry = GeometrySettings::default();
@@ -4284,10 +4394,10 @@ fn render_edit_tab(
             // Auto Upright + Guided Upright controls
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .add(egui::Button::new("Auto Upright").small())
-                    .on_hover_text(
+                    .add(egui::Button::new(tr("Auto Upright")).small())
+                    .on_hover_text(tr(
                         "Automatically detect vertical/horizontal lines and level perspective",
-                    )
+                    ))
                     .clicked()
                 {
                     out.run_auto_upright = true;
@@ -4296,9 +4406,9 @@ fn render_edit_tab(
                 let guided_active = *active_tool == ActiveCanvasTool::GuidedUpright;
                 let guided_btn = egui::Button::new(
                     egui::RichText::new(if guided_active {
-                        "Guided Upright (Active)"
+                        tr("Guided Upright (Active)")
                     } else {
-                        "Guided Upright"
+                        tr("Guided Upright")
                     })
                     .size(10.5)
                     .color(if guided_active {
@@ -4315,7 +4425,9 @@ fn render_edit_tab(
                 });
                 if ui
                     .add(guided_btn)
-                    .on_hover_text("Draw 2-4 reference lines along straight architectural edges")
+                    .on_hover_text(tr(
+                        "Draw 2-4 reference lines along straight architectural edges",
+                    ))
                     .clicked()
                 {
                     *active_tool = if guided_active {
@@ -4330,8 +4442,8 @@ fn render_edit_tab(
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{} guide(s)",
+                        egui::RichText::new(tr_format!(
+                            "{0} guide(s)",
                             recipe.geometry.upright_guides.len()
                         ))
                         .size(10.0)
@@ -4341,7 +4453,7 @@ fn render_edit_tab(
                         .add_enabled(
                             recipe.geometry.upright_guides.len() >= 2,
                             egui::Button::new(
-                                egui::RichText::new("Apply Guides").color(Color32::WHITE),
+                                egui::RichText::new(tr("Apply Guides")).color(Color32::WHITE),
                             )
                             .small()
                             .fill(theme::ACCENT_INDIGO),
@@ -4350,7 +4462,7 @@ fn render_edit_tab(
                     {
                         out.solve_guided_upright = true;
                     }
-                    if ui.add(egui::Button::new("Clear").small()).clicked() {
+                    if ui.add(egui::Button::new(tr("Clear")).small()).clicked() {
                         recipe.geometry.upright_guides.clear();
                         out.changed = true;
                         out.committed = true;
@@ -4365,12 +4477,12 @@ fn render_edit_tab(
                 .unwrap_or(1.5);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new("Aspect:")
+                    egui::RichText::new(tr("Aspect:"))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
                 for (label, target_ratio) in [
-                    ("Full", None),
+                    (tr("Full"), None),
                     ("3:2", Some(3.0 / 2.0)),
                     ("16:9", Some(16.0 / 9.0)),
                     ("4:5", Some(4.0 / 5.0)),
@@ -4389,7 +4501,7 @@ fn render_edit_tab(
 
             let r = widgets::darkroom_slider(
                 ui,
-                "Straighten",
+                tr("Straighten"),
                 &mut recipe.geometry.straighten_deg,
                 -45.0..=45.0,
                 0.0,
@@ -4401,18 +4513,21 @@ fn render_edit_tab(
 
             // Rotate 90 deg CW/CCW & Flip H/V
             ui.horizontal_wrapped(|ui| {
-                if ui.add(egui::Button::new("90 deg CCW").small()).clicked() {
+                if ui
+                    .add(egui::Button::new(tr("90 deg CCW")).small())
+                    .clicked()
+                {
                     recipe.geometry.rotate_90 = (recipe.geometry.rotate_90 + 3) % 4;
                     out.changed = true;
                     out.committed = true;
                 }
-                if ui.add(egui::Button::new("90 deg CW").small()).clicked() {
+                if ui.add(egui::Button::new(tr("90 deg CW")).small()).clicked() {
                     recipe.geometry.rotate_90 = (recipe.geometry.rotate_90 + 1) % 4;
                     out.changed = true;
                     out.committed = true;
                 }
                 if ui
-                    .selectable_label(recipe.geometry.flip_h, "Flip H")
+                    .selectable_label(recipe.geometry.flip_h, tr("Flip H"))
                     .clicked()
                 {
                     recipe.geometry.flip_h = !recipe.geometry.flip_h;
@@ -4420,7 +4535,7 @@ fn render_edit_tab(
                     out.committed = true;
                 }
                 if ui
-                    .selectable_label(recipe.geometry.flip_v, "Flip V")
+                    .selectable_label(recipe.geometry.flip_v, tr("Flip V"))
                     .clicked()
                 {
                     recipe.geometry.flip_v = !recipe.geometry.flip_v;
@@ -4432,7 +4547,7 @@ fn render_edit_tab(
             // Upright Perspective controls
             for (label, field, lo, hi, def, suf) in [
                 (
-                    "Perspective Vertical",
+                    tr("Perspective Vertical"),
                     &mut recipe.geometry.perspective_v,
                     -100.0,
                     100.0,
@@ -4440,7 +4555,7 @@ fn render_edit_tab(
                     "",
                 ),
                 (
-                    "Perspective Horizontal",
+                    tr("Perspective Horizontal"),
                     &mut recipe.geometry.perspective_h,
                     -100.0,
                     100.0,
@@ -4448,7 +4563,7 @@ fn render_edit_tab(
                     "",
                 ),
                 (
-                    "Perspective Aspect",
+                    tr("Perspective Aspect"),
                     &mut recipe.geometry.perspective_aspect,
                     -100.0,
                     100.0,
@@ -4456,7 +4571,7 @@ fn render_edit_tab(
                     "",
                 ),
                 (
-                    "Perspective Scale",
+                    tr("Perspective Scale"),
                     &mut recipe.geometry.perspective_scale,
                     50.0,
                     150.0,
@@ -4488,41 +4603,41 @@ fn render_edit_tab(
         ui,
         state,
         "EFFECTS",
-        "Effects",
+        tr("Effects"),
         false,
         Some(recipe.effects != Default::default()),
         |ui, _state| {
             for (label, field, lo, hi, def) in [
                 (
-                    "Post-Crop Vignette",
+                    tr("Post-Crop Vignette"),
                     &mut recipe.effects.vignette_amount,
                     -100.0,
                     100.0,
                     0.0,
                 ),
                 (
-                    "Vignette Midpoint",
+                    tr("Vignette Midpoint"),
                     &mut recipe.effects.vignette_midpoint,
                     0.0,
                     100.0,
                     50.0,
                 ),
                 (
-                    "Vignette Feather",
+                    tr("Vignette Feather"),
                     &mut recipe.effects.vignette_feather,
                     0.0,
                     100.0,
                     50.0,
                 ),
                 (
-                    "Film Grain",
+                    tr("Film Grain"),
                     &mut recipe.effects.grain_amount,
                     0.0,
                     100.0,
                     0.0,
                 ),
                 (
-                    "Grain Size",
+                    tr("Grain Size"),
                     &mut recipe.effects.grain_size,
                     0.0,
                     100.0,
@@ -4553,13 +4668,13 @@ fn render_edit_tab(
         ui,
         state,
         "CALIBRATION",
-        "Calibration",
+        tr("Calibration"),
         false,
         Some(recipe.calibration != Default::default()),
         |ui, _state| {
             let r = widgets::darkroom_slider(
                 ui,
-                "Shadows Tint",
+                tr("Shadows Tint"),
                 &mut recipe.calibration.shadows_tint,
                 -100.0..=100.0,
                 0.0,
@@ -4574,32 +4689,32 @@ fn render_edit_tab(
             ui.add_space(2.0);
             for (label, field, col) in [
                 (
-                    "Red Hue",
+                    tr("Red Hue"),
                     &mut recipe.calibration.red_hue,
                     Color32::from_rgb(235, 68, 68),
                 ),
                 (
-                    "Red Sat",
+                    tr("Red Sat"),
                     &mut recipe.calibration.red_sat,
                     Color32::from_rgb(235, 68, 68),
                 ),
                 (
-                    "Green Hue",
+                    tr("Green Hue"),
                     &mut recipe.calibration.green_hue,
                     Color32::from_rgb(68, 198, 92),
                 ),
                 (
-                    "Green Sat",
+                    tr("Green Sat"),
                     &mut recipe.calibration.green_sat,
                     Color32::from_rgb(68, 198, 92),
                 ),
                 (
-                    "Blue Hue",
+                    tr("Blue Hue"),
                     &mut recipe.calibration.blue_hue,
                     Color32::from_rgb(66, 132, 245),
                 ),
                 (
-                    "Blue Sat",
+                    tr("Blue Sat"),
                     &mut recipe.calibration.blue_sat,
                     Color32::from_rgb(66, 132, 245),
                 ),
@@ -4620,15 +4735,15 @@ fn render_edit_tab(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Copy Settings")
-            .on_hover_text("Copy current adjustments to clipboard")
+            .button(tr("Copy Settings"))
+            .on_hover_text(tr("Copy current adjustments to clipboard"))
             .clicked()
         {
             out.copy_settings = true;
         }
         if ui
             .add(
-                egui::Button::new(egui::RichText::new("Export...").color(Color32::WHITE))
+                egui::Button::new(egui::RichText::new(tr("Export...")).color(Color32::WHITE))
                     .fill(theme::ACCENT_INDIGO),
             )
             .clicked()
@@ -4636,8 +4751,15 @@ fn render_edit_tab(
             out.export_requested = true;
         }
         if ui
-            .button("Reload WGSL (F5)")
-            .on_hover_text("Hot-reload shaders/*.wgsl from disk")
+            .button(tr("Reload WGSL"))
+            .on_hover_text(format!(
+                "{} ({})",
+                tr("Hot-reload shaders/*.wgsl from disk"),
+                ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::F5
+                ))
+            ))
             .clicked()
         {
             out.reload_shaders_requested = true;
@@ -4668,7 +4790,7 @@ fn create_mask(
     let idx = recipe.masks.len();
     let (name_prefix, sub, tool) = match kind {
         NewMask::Linear => (
-            "Linear",
+            tr("Linear"),
             SubMask::LinearGradient {
                 start: [0.5, 0.05],
                 end: [0.5, 0.55],
@@ -4677,7 +4799,7 @@ fn create_mask(
             ActiveCanvasTool::MaskLinear(idx),
         ),
         NewMask::Radial => (
-            "Radial",
+            tr("Radial"),
             SubMask::RadialGradient {
                 center: [0.5, 0.5],
                 radius: [0.25, 0.25],
@@ -4689,7 +4811,7 @@ fn create_mask(
             ActiveCanvasTool::MaskRadial(idx),
         ),
         NewMask::Brush => (
-            "Brush",
+            tr("Brush"),
             SubMask::Brush {
                 dabs: Vec::new(),
                 auto_mask: false,
@@ -4703,7 +4825,7 @@ fn create_mask(
             },
         ),
         NewMask::Luma => (
-            "Luma Range",
+            tr("Luma Range"),
             SubMask::LuminanceRange {
                 min_luma: 0.35,
                 max_luma: 0.85,
@@ -4713,7 +4835,7 @@ fn create_mask(
             ActiveCanvasTool::PanZoom,
         ),
         NewMask::Color => (
-            "Color Range",
+            tr("Color Range"),
             SubMask::ColorRange {
                 target_lab: [0.6, 0.05, 0.05],
                 tolerance: 0.18,
@@ -4748,6 +4870,29 @@ fn create_mask(
     out.overlays_changed = true;
 }
 
+fn model_tier_description(tier: ModelTier) -> String {
+    let models = ModelManager::catalog_for_tier(tier);
+    let mut sizes = models.iter().map(|model| model.approx_size_mb);
+    let Some(first) = sizes.next() else {
+        return tr(tier.label()).to_owned();
+    };
+    let (min, max) = sizes.fold((first, first), |(min, max), size| {
+        (min.min(size), max.max(size))
+    });
+    match tier {
+        ModelTier::Standard => tr_format!(
+            "Compact FP16/FP32 models (~{0}-{1} MB) for fast GPU/CPU inference",
+            min,
+            max
+        ),
+        ModelTier::NvidiaCuda => tr_format!(
+            "Higher-accuracy FP16/FP32 studio models (~{0}-{1} MB) optimized for NVIDIA CUDA / TensorRT-RTX / DirectML",
+            min,
+            max
+        ),
+    }
+}
+
 fn render_masks_tab(
     ui: &mut Ui,
     state: &mut DevelopPanelState,
@@ -4769,7 +4914,7 @@ fn render_masks_tab(
     let at_limit = recipe.masks.len() >= MAX_LOCAL_MASKS;
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("AI MASKS (LOCAL)")
+            egui::RichText::new(tr("AI MASKS (LOCAL)"))
                 .size(10.5)
                 .strong()
                 .color(theme::TEXT_MUTED),
@@ -4790,11 +4935,8 @@ fn render_masks_tab(
         ui.horizontal_wrapped(|ui| {
             for target in AiMaskTarget::PRIMARY {
                 if ui
-                    .add(egui::Button::new(egui::RichText::new(target.label()).size(10.0)).small())
-                    .on_hover_text(format!(
-                        "Generate local offline {} raster mask",
-                        target.label()
-                    ))
+                    .add(egui::Button::new(egui::RichText::new(tr(target.label())).size(10.0)).small())
+                    .on_hover_text(tr_format!("Generate local offline {0} raster mask", tr(target.label())))
                     .clicked()
                 {
                     out.generate_ai_mask = Some(target);
@@ -4805,26 +4947,26 @@ fn render_masks_tab(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.5, 2.0);
             ui.label(
-                egui::RichText::new("Object Select:")
+                egui::RichText::new(tr("Object Select:"))
                     .size(9.5)
                     .strong()
                     .color(theme::TEXT_MUTED),
             );
             for (label, tool, tip) in [
                 (
-                    "Object Box",
+                    tr("Object Box"),
                     ActiveCanvasTool::AiObjectBox,
-                    "Drag a bounding box or click +/- points on the photo to segment an object",
+                    tr("Drag a bounding box or click +/- points on the photo to segment an object"),
                 ),
                 (
-                    "Object Brush",
+                    tr("Object Brush"),
                     ActiveCanvasTool::AiObjectBrush,
-                    "Paint a rough stroke across an object to snap cleanly to its edges (Alt/Right-click to exclude)",
+                    tr("Paint a rough stroke across an object to snap cleanly to its edges (Alt/Right-click to exclude)"),
                 ),
                 (
-                    "+ / - Points",
+                    tr("+ / - Points"),
                     ActiveCanvasTool::AiObjectPoints,
-                    "Click to add (+) foreground or Alt/Right-click to exclude (-) background points",
+                    tr("Click to add (+) foreground or Alt/Right-click to exclude (-) background points"),
                 ),
             ] {
                 let active = *active_tool == tool;
@@ -4852,7 +4994,7 @@ fn render_masks_tab(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.5, 2.0);
             ui.label(
-                egui::RichText::new("AI Landscape:")
+                egui::RichText::new(tr("AI Landscape:"))
                     .size(9.5)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -4860,13 +5002,10 @@ fn render_masks_tab(
             for target in AiMaskTarget::LANDSCAPE {
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new(target.short_label()).size(9.5))
+                        egui::Button::new(egui::RichText::new(tr(target.short_label())).size(9.5))
                             .small(),
                     )
-                    .on_hover_text(format!(
-                        "Generate local offline {} landscape raster mask",
-                        target.label()
-                    ))
+                    .on_hover_text(tr_format!("Generate local offline {0} landscape raster mask", tr(target.label())))
                     .clicked()
                 {
                     out.generate_ai_mask = Some(target);
@@ -4877,7 +5016,7 @@ fn render_masks_tab(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.5, 2.0);
             ui.label(
-                egui::RichText::new("AI People:")
+                egui::RichText::new(tr("AI People:"))
                     .size(9.5)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -4885,18 +5024,18 @@ fn render_masks_tab(
             for part in PeopleMaskPart::ALL {
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new(part.short_label()).size(9.5))
+                        egui::Button::new(egui::RichText::new(tr(part.short_label())).size(9.5))
                             .small(),
                     )
-                    .on_hover_text(format!("Generate local AI People {} mask", part.label()))
+                    .on_hover_text(tr_format!("Generate local AI People {0} mask", tr(part.label())))
                     .clicked()
                 {
                     out.generate_people_mask = Some(part);
                 }
             }
             if ui
-                .add(egui::Button::new(egui::RichText::new("Scan").size(9.5)).small())
-                .on_hover_text("Detect individual people in group shots to retouch Person 1, Person 2, etc.")
+                .add(egui::Button::new(egui::RichText::new(tr("Scan")).size(9.5)).small())
+                .on_hover_text(tr("Detect individual people in group shots to retouch Person 1, Person 2, etc."))
                 .clicked()
             {
                 out.scan_portrait_people = true;
@@ -4909,7 +5048,7 @@ fn render_masks_tab(
                 ui.spacing_mut().item_spacing = Vec2::new(3.0, 2.0);
                 let all_sel = state.selected_person.is_none();
                 if ui
-                    .selectable_label(all_sel, egui::RichText::new("All People").size(9.5))
+                    .selectable_label(all_sel, egui::RichText::new(tr("All People")).size(9.5))
                     .clicked()
                 {
                     state.selected_person = None;
@@ -4943,7 +5082,7 @@ fn render_masks_tab(
             ui.spacing_mut().button_padding = Vec2::new(4.0, 1.5);
             ui.horizontal_wrapped(|ui| {
                 let add_active = !state.object_point_negative;
-                let add_btn = egui::Button::new(egui::RichText::new("+ Add").size(9.5).color(
+                let add_btn = egui::Button::new(egui::RichText::new(tr("+ Add")).size(9.5).color(
                     if add_active {
                         Color32::WHITE
                     } else {
@@ -4959,7 +5098,7 @@ fn render_masks_tab(
                 if ui
                     .add(add_btn)
                     .on_hover_text(
-                        "Left-click adds (+) foreground point (Alt/Right-click = Exclude)",
+                        tr("Left-click adds (+) foreground point (Alt/Right-click = Exclude)"),
                     )
                     .clicked()
                 {
@@ -4967,7 +5106,7 @@ fn render_masks_tab(
                 }
 
                 let excl_active = state.object_point_negative;
-                let excl_btn = egui::Button::new(egui::RichText::new("- Exclude").size(9.5).color(
+                let excl_btn = egui::Button::new(egui::RichText::new(tr("- Exclude")).size(9.5).color(
                     if excl_active {
                         Color32::WHITE
                     } else {
@@ -4983,7 +5122,7 @@ fn render_masks_tab(
                 if ui
                     .add(excl_btn)
                     .on_hover_text(
-                        "Left-click places (-) background exclusion point (Alt/Right-click = Exclude)",
+                        tr("Left-click places (-) background exclusion point (Alt/Right-click = Exclude)"),
                     )
                     .clicked()
                 {
@@ -4992,24 +5131,24 @@ fn render_masks_tab(
 
                 let mut parts: Vec<String> = Vec::new();
                 if has_obj_box {
-                    parts.push("1 box".to_owned());
+                    parts.push(tr("1 box").to_owned());
                 }
                 if obj_point_count > 0 {
                     parts.push(if obj_point_count == 1 {
-                        "1 pt".to_owned()
+                        tr("1 pt").to_owned()
                     } else {
-                        format!("{obj_point_count} pts")
+                        tr_format!("{0} pts", obj_point_count)
                     });
                 }
                 if obj_stroke_count > 0 {
                     parts.push(if obj_stroke_count == 1 {
-                        "1 stroke".to_owned()
+                        tr("1 stroke").to_owned()
                     } else {
-                        format!("{obj_stroke_count} strokes")
+                        tr_format!("{0} strokes", obj_stroke_count)
                     });
                 }
                 let summary_text = if parts.is_empty() {
-                    "Alt/R-click = Exclude".to_owned()
+                    tr("Alt/R-click = Exclude").to_owned()
                 } else {
                     parts.join(", ")
                 };
@@ -5022,9 +5161,9 @@ fn render_masks_tab(
                 if ui
                     .add_enabled(
                         has_obj_prompt,
-                        egui::Button::new(egui::RichText::new("Undo").size(9.5)).small(),
+                        egui::Button::new(egui::RichText::new(tr("Undo")).size(9.5)).small(),
                     )
-                    .on_hover_text("Undo last object prompt point, stroke, or box")
+                    .on_hover_text(tr("Undo last object prompt point, stroke, or box"))
                     .clicked()
                 {
                     out.undo_object_prompt = true;
@@ -5032,9 +5171,9 @@ fn render_masks_tab(
                 if ui
                     .add_enabled(
                         has_obj_prompt,
-                        egui::Button::new(egui::RichText::new("Clear").size(9.5)).small(),
+                        egui::Button::new(egui::RichText::new(tr("Clear")).size(9.5)).small(),
                     )
-                    .on_hover_text("Reset current object prompt session to start a new mask layer")
+                    .on_hover_text(tr("Reset current object prompt session to start a new mask layer"))
                     .clicked()
                 {
                     out.clear_object_prompt = true;
@@ -5055,10 +5194,7 @@ fn render_masks_tab(
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{stale_count} AI mask{} need update",
-                            if stale_count == 1 { "" } else { "s" }
-                        ))
+                        egui::RichText::new(tr_format!("{0} AI mask(s) need update", stale_count))
                         .size(10.0)
                         .color(Color32::from_rgb(254, 240, 199)),
                     );
@@ -5067,7 +5203,7 @@ fn render_masks_tab(
                             .add_enabled(
                                 !ai_busy,
                                 egui::Button::new(
-                                    egui::RichText::new("Update AI Masks")
+                                    egui::RichText::new(tr("Update AI Masks"))
                                         .size(9.5)
                                         .color(Color32::WHITE),
                                 )
@@ -5075,7 +5211,7 @@ fn render_masks_tab(
                                 .fill(Color32::from_rgb(180, 108, 22)),
                             )
                             .on_hover_text(
-                                "Recompute pasted, synced, or cropped semantic AI masks for this photo",
+                                tr("Recompute pasted, synced, or cropped semantic AI masks for this photo"),
                             )
                             .clicked()
                         {
@@ -5092,40 +5228,40 @@ fn render_masks_tab(
         ui.spacing_mut().button_padding = Vec2::new(3.5, 1.0);
         ui.horizontal_wrapped(|ui| {
             ui.label(
-                egui::RichText::new("Auto Retouch:")
+                egui::RichText::new(tr("Auto Retouch:"))
                     .size(9.5)
                     .strong()
                     .color(theme::TEXT_MUTED),
             );
             for (label, preset_id, tip, needs_slot) in [
                 (
-                    "Smooth Skin",
+                    tr("Smooth Skin"),
                     "retouch_smooth_skin",
-                    "Auto-mask Face & Body Skin with frequency-separated smoothing",
+                    tr("Auto-mask Face & Body Skin with frequency-separated smoothing"),
                     true,
                 ),
                 (
-                    "Enhance Portrait",
+                    tr("Enhance Portrait"),
                     "adaptive_enhance_portrait",
-                    "Adaptive Portrait suite: smooth skin, bright crisp eyes, sclera, teeth, brows & hair",
+                    tr("Adaptive Portrait suite: smooth skin, bright crisp eyes, sclera, teeth, brows & hair"),
                     false,
                 ),
                 (
-                    "Eyes",
+                    tr("Eyes"),
                     "retouch_enhance_eyes",
-                    "Auto-mask Iris & Pupil + Eye Sclera for bright, crisp eyes",
+                    tr("Auto-mask Iris & Pupil + Eye Sclera for bright, crisp eyes"),
                     true,
                 ),
                 (
-                    "Under-Eyes",
+                    tr("Under-Eyes"),
                     "retouch_under_eyes",
-                    "Auto-mask under-eye dark circles to gently brighten shadows",
+                    tr("Auto-mask under-eye dark circles to gently brighten shadows"),
                     true,
                 ),
                 (
-                    "Teeth",
+                    tr("Teeth"),
                     "retouch_whiten_teeth",
-                    "Auto-mask visible Teeth to neutralize yellow and brighten enamel",
+                    tr("Auto-mask visible Teeth to neutralize yellow and brighten enamel"),
                     true,
                 ),
             ] {
@@ -5154,9 +5290,9 @@ fn render_masks_tab(
                 }
             }
             if ui
-                .add(egui::Button::new(egui::RichText::new("Blemishes").size(9.5)).small())
+                .add(egui::Button::new(egui::RichText::new(tr("Blemishes")).size(9.5)).small())
                 .on_hover_text(
-                    "Automatically detect face blemishes and place non-destructive Spot Heal patches",
+                    tr("Automatically detect face blemishes and place non-destructive Spot Heal patches"),
                 )
                 .clicked()
             {
@@ -5166,10 +5302,7 @@ fn render_masks_tab(
     });
 
     egui::CollapsingHeader::new(
-        egui::RichText::new(format!(
-            "Adaptive Portrait Retouch ({:.0}%)",
-            state.retouch_strength * 100.0
-        ))
+        egui::RichText::new(tr_format!("Adaptive Portrait Retouch ({0}%)", format_args!("{:.0}", state.retouch_strength * 100.0)))
         .size(10.5)
         .color(theme::TEXT_MUTED),
     )
@@ -5185,7 +5318,7 @@ fn render_masks_tab(
                 ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("Strength")
+                        egui::RichText::new(tr("Strength"))
                             .size(9.5)
                             .color(theme::TEXT_MUTED),
                     );
@@ -5197,7 +5330,7 @@ fn render_masks_tab(
                                 .speed(2.0)
                                 .suffix("%"),
                         )
-                        .on_hover_text("Strength multiplier applied to auto-generated retouch masks")
+                        .on_hover_text(tr("Strength multiplier applied to auto-generated retouch masks"))
                         .changed()
                     {
                         state.retouch_strength = (pct * 0.01).clamp(0.25, 1.50);
@@ -5208,12 +5341,12 @@ fn render_masks_tab(
                             .add_enabled(
                                 has_semantic,
                                 egui::Button::new(
-                                    egui::RichText::new("+ Save Adaptive").size(9.5),
+                                    egui::RichText::new(tr("+ Save Adaptive")).size(9.5),
                                 )
                                 .small(),
                             )
                             .on_hover_text(
-                                "Save this photo's semantic AI masks as a reusable Adaptive Portrait preset",
+                                tr("Save this photo's semantic AI masks as a reusable Adaptive Portrait preset"),
                             )
                             .clicked()
                         {
@@ -5226,14 +5359,14 @@ fn render_masks_tab(
                     ui.horizontal(|ui| {
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut state.new_adaptive_preset_name)
-                                .hint_text("Adaptive preset name...")
+                                .hint_text(tr("Adaptive preset name..."))
                                 .desired_width((ui.available_width() - 62.0).max(80.0)),
                         );
                         let enter = resp.lost_focus()
                             && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
                         let trimmed = state.new_adaptive_preset_name.trim().to_owned();
                         if ui
-                            .add_enabled(!trimmed.is_empty(), egui::Button::new("Save").small())
+                            .add_enabled(!trimmed.is_empty(), egui::Button::new(tr("Save")).small())
                             .clicked()
                             || (enter && !trimmed.is_empty())
                         {
@@ -5249,7 +5382,7 @@ fn render_masks_tab(
                     ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            egui::RichText::new("Suites:")
+                            egui::RichText::new(tr("Suites:"))
                                 .size(9.5)
                                 .strong()
                                 .color(theme::TEXT_MUTED),
@@ -5259,7 +5392,7 @@ fn render_masks_tab(
                             .filter(|p| p.kind == rawr_core::AutoRetouchKind::AdaptivePortraitSuite)
                         {
                             let btn = egui::Button::new(
-                                egui::RichText::new(preset.short_label)
+                                egui::RichText::new(tr(preset.short_label))
                                     .size(9.5)
                                     .color(Color32::WHITE),
                             )
@@ -5267,7 +5400,7 @@ fn render_masks_tab(
                             .fill(theme::ACCENT_INDIGO.gamma_multiply(0.82));
                             if ui
                                 .add(btn)
-                                .on_hover_text(format!("{}\n{}", preset.name, preset.description))
+                                .on_hover_text(format!("{}\n{}", tr(preset.name), tr(preset.description)))
                                 .clicked()
                             {
                                 out.apply_auto_retouch = Some(preset.id.to_owned());
@@ -5278,7 +5411,7 @@ fn render_masks_tab(
                     ui.add_enabled_ui(!at_limit, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                egui::RichText::new("Quick:")
+                                egui::RichText::new(tr("Quick:"))
                                     .size(9.5)
                                     .strong()
                                     .color(theme::TEXT_MUTED),
@@ -5290,13 +5423,13 @@ fn render_masks_tab(
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            egui::RichText::new(preset.short_label).size(9.5),
+                                            egui::RichText::new(tr(preset.short_label)).size(9.5),
                                         )
                                         .small(),
                                     )
                                     .on_hover_text(format!(
                                         "{}\n{}",
-                                        preset.name, preset.description
+                                        tr(preset.name), tr(preset.description)
                                     ))
                                     .clicked()
                                 {
@@ -5309,7 +5442,7 @@ fn render_masks_tab(
                     if !state.user_adaptive_presets.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                egui::RichText::new("Custom:")
+                                egui::RichText::new(tr("Custom:"))
                                     .size(9.5)
                                     .strong()
                                     .color(theme::TEXT_MUTED),
@@ -5320,17 +5453,14 @@ fn render_masks_tab(
                                         egui::Button::new(egui::RichText::new(&up.name).size(9.5))
                                             .small(),
                                     )
-                                    .on_hover_text(format!(
-                                        "Apply custom adaptive preset ({} semantic mask layers)",
-                                        up.layers.len()
-                                    ))
+                                    .on_hover_text(tr_format!("Apply custom adaptive preset ({0} semantic mask layers)", up.layers.len()))
                                     .clicked()
                                 {
                                     out.apply_user_adaptive_preset = Some(up.id.clone());
                                 }
                                 if ui
                                     .add(egui::Button::new(egui::RichText::new("x").size(9.0)).small())
-                                    .on_hover_text(format!("Delete \"{}\"", up.name))
+                                    .on_hover_text(tr_format!("Delete \"{0}\"", up.name))
                                     .clicked()
                                 {
                                     out.delete_user_adaptive_preset = Some(up.id.clone());
@@ -5354,14 +5484,15 @@ fn render_masks_tab(
     state.ensure_model_status_cache();
     let installed_count = state.model_status_cache.ready_capability_count;
     let drawer_title = if state.active_download.is_some() {
-        "ONNX Models (Downloading...)".to_owned()
+        tr("ONNX Models (Downloading...)").to_owned()
     } else if installed_count > 0 {
-        format!(
-            "ONNX Models ({installed_count}/{} Ready)",
+        tr_format!(
+            "ONNX Models ({0}/{1} Ready)",
+            installed_count,
             AiModelKind::ALL.len()
         )
     } else {
-        "ONNX Models".to_owned()
+        tr("ONNX Models").to_owned()
     };
     let mut header = egui::CollapsingHeader::new(
         egui::RichText::new(drawer_title)
@@ -5398,7 +5529,7 @@ fn render_masks_tab(
                     ] {
                         let selected = state.model_manager.preferred_tier == tier;
                         let btn = egui::Button::new(
-                            egui::RichText::new(tier.label())
+                            egui::RichText::new(tr(tier.label()))
                                 .size(10.0)
                                 .color(if selected {
                                     Color32::WHITE
@@ -5415,13 +5546,8 @@ fn render_masks_tab(
                         .stroke(Stroke::NONE);
                         if ui
                             .add_sized([btn_w, 20.0], btn)
-                            .on_hover_text(match tier {
-                                ModelTier::Standard => {
-                                    "Compact INT8/FP32 models (~4-87 MB) for fast GPU/CPU inference"
-                                }
-                                ModelTier::NvidiaCuda => {
-                                    "Higher-accuracy FP16/FP32 studio models (~105-446 MB) optimized for NVIDIA CUDA / TensorRT-RTX / DirectML"
-                                }
+                            .on_hover_ui(|ui| {
+                                ui.label(model_tier_description(tier));
                             })
                             .clicked()
                         {
@@ -5432,7 +5558,7 @@ fn render_masks_tab(
                         .add_sized(
                             [refresh_w, 20.0],
                             egui::Button::new(
-                                egui::RichText::new("Scan")
+                                egui::RichText::new(tr("Scan"))
                                     .size(9.5)
                                     .color(theme::TEXT_MUTED),
                             )
@@ -5440,7 +5566,7 @@ fn render_masks_tab(
                             .fill(Color32::TRANSPARENT)
                             .stroke(Stroke::NONE),
                         )
-                        .on_hover_text("Rescan local models directory on disk")
+                        .on_hover_text(tr("Rescan local models directory on disk"))
                         .clicked()
                     {
                         state.invalidate_model_status_cache();
@@ -5461,7 +5587,7 @@ fn render_masks_tab(
                 );
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("NVIDIA GPU detected - HQ / FP16 tier ready")
+                        egui::RichText::new(tr("NVIDIA GPU detected - HQ / FP16 tier ready"))
                             .size(9.5)
                             .color(Color32::from_rgb(134, 239, 172)),
                     )
@@ -5489,9 +5615,7 @@ fn render_masks_tab(
             let missing_mb: u32 = missing_mask_specs.iter().map(|s| s.approx_size_mb).sum();
             let can_dl_all = active_dl.is_none();
             let dl_all_btn = egui::Button::new(
-                egui::RichText::new(format!(
-                    "Download All Mask Models ({missing_count} missing, ~{missing_mb} MB)"
-                ))
+                egui::RichText::new(tr_format!("Download All Mask Models ({0} missing, ~{1} MB)", missing_count, missing_mb))
                 .size(10.0)
                 .color(if can_dl_all {
                     Color32::WHITE
@@ -5512,11 +5636,7 @@ fn render_masks_tab(
                     ui.add_sized([ui.available_width(), 20.0], dl_all_btn)
                 })
                 .inner
-                .on_hover_text(format!(
-                    "Download all missing AI mask models for {} tier:\n{}",
-                    active_tier.label(),
-                    hover_names.join("\n")
-                ))
+                .on_hover_text(tr_format!("Download all missing AI mask models for {0} tier:\n{1}", tr(active_tier.label()), hover_names.join("\n")))
                 .clicked()
             {
                 out.download_all_mask_models = Some(active_tier);
@@ -5561,27 +5681,27 @@ fn render_masks_tab(
                                     )
                                     .on_hover_text(format!(
                                         "{}\n{}",
-                                        spec.filename, spec.description
+                                        spec.filename, tr(&spec.description)
                                     ));
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             let (label, bg, fg) = if installed && onnx_enabled {
                                                 (
-                                                    "ONNX GPU Ready",
+                                                    tr("ONNX GPU Ready"),
                                                     Color32::from_rgb(24, 96, 52),
                                                     Color32::from_rgb(134, 239, 172),
                                                 )
                                             } else if installed {
                                                 (
-                                                    "Installed",
+                                                    tr("Installed"),
                                                     Color32::from_rgb(24, 96, 52),
                                                     Color32::from_rgb(134, 239, 172),
                                                 )
                                             } else if other_installed {
                                                 let fallback_lbl = match active_tier.other() {
-                                                    ModelTier::Standard => "Standard Ready",
-                                                    ModelTier::NvidiaCuda => "CUDA HQ Ready",
+                                                    ModelTier::Standard => tr("Standard Ready"),
+                                                    ModelTier::NvidiaCuda => tr("CUDA HQ Ready"),
                                                 };
                                                 (
                                                     fallback_lbl,
@@ -5590,7 +5710,7 @@ fn render_masks_tab(
                                                 )
                                             } else {
                                                 (
-                                                    "Built-in Fallback",
+                                                    tr("Built-in Fallback"),
                                                     theme::BG_CONTROL,
                                                     theme::TEXT_MUTED,
                                                 )
@@ -5629,7 +5749,7 @@ fn render_masks_tab(
                                                 )
                                                 .desired_height(16.0),
                                         );
-                                        if ui.add(egui::Button::new("Cancel").small()).clicked() {
+                                        if ui.add(egui::Button::new(tr("Cancel")).small()).clicked() {
                                             out.cancel_ai_download = true;
                                         }
                                     });
@@ -5658,13 +5778,13 @@ fn render_masks_tab(
                                                         .add_enabled(
                                                             can_edit,
                                                             egui::Button::new(
-                                                                egui::RichText::new("Delete")
+                                                                egui::RichText::new(tr("Delete"))
                                                                     .size(9.5),
                                                             )
                                                             .small(),
                                                         )
                                                         .on_hover_text(
-                                                            "Delete local .onnx weights and revert to fallback",
+                                                            tr("Delete local .onnx weights and revert to fallback"),
                                                         )
                                                         .clicked()
                                                     {
@@ -5676,13 +5796,13 @@ fn render_masks_tab(
                                                         .add_enabled(
                                                             can_edit,
                                                             egui::Button::new(
-                                                                egui::RichText::new("Replace...")
+                                                                egui::RichText::new(tr("Replace..."))
                                                                     .size(9.5),
                                                             )
                                                             .small(),
                                                         )
                                                         .on_hover_text(
-                                                            "Replace with a local .onnx weight file",
+                                                            tr("Replace with a local .onnx weight file"),
                                                         )
                                                         .clicked()
                                                     {
@@ -5696,13 +5816,13 @@ fn render_masks_tab(
                                                         .add_enabled(
                                                             can_dl,
                                                             egui::Button::new(
-                                                                egui::RichText::new("Import...")
+                                                                egui::RichText::new(tr("Import..."))
                                                                     .size(9.5),
                                                             )
                                                             .small(),
                                                         )
                                                         .on_hover_text(
-                                                            "Import an existing local .onnx model file",
+                                                            tr("Import an existing local .onnx model file"),
                                                         )
                                                         .clicked()
                                                     {
@@ -5711,7 +5831,7 @@ fn render_masks_tab(
                                                         invalidate_after_list = true;
                                                     }
                                                     let dl_btn = egui::Button::new(
-                                                        egui::RichText::new("Download")
+                                                        egui::RichText::new(tr("Download"))
                                                             .size(9.5)
                                                             .color(if can_dl {
                                                                 Color32::WHITE
@@ -5727,10 +5847,7 @@ fn render_masks_tab(
                                                     });
                                                     if ui
                                                         .add_enabled(can_dl, dl_btn)
-                                                        .on_hover_text(format!(
-                                                            "Download {} (~{} MB) from Hugging Face",
-                                                            spec.name, spec.approx_size_mb
-                                                        ))
+                                                        .on_hover_text(tr_format!("Download {0} (~{1} MB) from Hugging Face", spec.name, spec.approx_size_mb))
                                                         .clicked()
                                                     {
                                                         out.download_ai_model =
@@ -5751,15 +5868,15 @@ fn render_masks_tab(
     });
 
     // Create New Mask buttons
-    widgets::section_header(ui, "Create New Mask");
+    widgets::section_header(ui, tr("Create New Mask"));
     ui.add_enabled_ui(!at_limit, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (label, kind) in [
-                ("+ Linear", NewMask::Linear),
-                ("+ Radial", NewMask::Radial),
-                ("+ Brush", NewMask::Brush),
-                ("+ Luma Range", NewMask::Luma),
-                ("+ Color Range", NewMask::Color),
+                (tr("+ Linear"), NewMask::Linear),
+                (tr("+ Radial"), NewMask::Radial),
+                (tr("+ Brush"), NewMask::Brush),
+                (tr("+ Luma Range"), NewMask::Luma),
+                (tr("+ Color Range"), NewMask::Color),
             ] {
                 if ui.add(egui::Button::new(label).small()).clicked() {
                     create_mask(kind, state, recipe, overlays, active_tool, out);
@@ -5770,9 +5887,12 @@ fn render_masks_tab(
 
     if at_limit {
         ui.label(
-            egui::RichText::new(format!("Maximum of {MAX_LOCAL_MASKS} GPU masks reached."))
-                .size(10.5)
-                .color(theme::TEXT_MUTED),
+            egui::RichText::new(tr_format!(
+                "Maximum of {0} GPU masks reached.",
+                MAX_LOCAL_MASKS
+            ))
+            .size(10.5)
+            .color(theme::TEXT_MUTED),
         );
     }
 
@@ -5780,7 +5900,10 @@ fn render_masks_tab(
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let mut show_ov = overlays.selected_mask_overlay.is_some();
-        if ui.checkbox(&mut show_ov, "Show Mask Overlay (O)").changed() {
+        if ui
+            .checkbox(&mut show_ov, tr("Show Mask Overlay (O)"))
+            .changed()
+        {
             overlays.selected_mask_overlay = if show_ov {
                 state
                     .selected_mask
@@ -5792,7 +5915,7 @@ fn render_masks_tab(
         }
         if !matches!(*active_tool, ActiveCanvasTool::PanZoom) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new("Done Tool").small()).clicked() {
+                if ui.add(egui::Button::new(tr("Done Tool")).small()).clicked() {
                     *active_tool = ActiveCanvasTool::PanZoom;
                 }
             });
@@ -5803,7 +5926,7 @@ fn render_masks_tab(
         ui.add_space(10.0);
         ui.label(
             egui::RichText::new(
-                "No local masks yet. Create a Linear, Radial, Brush, Luma, or Color Range mask above.",
+                tr("No local masks yet. Create a Linear, Radial, Brush, Luma, or Color Range mask above."),
             )
             .size(11.5)
             .color(theme::TEXT_MUTED),
@@ -5821,7 +5944,7 @@ fn render_masks_tab(
         let mut amt_pct = state.suite_amount * 100.0;
         let r_suite = widgets::darkroom_slider(
             ui,
-            "Suite Amount",
+            tr("Suite Amount"),
             &mut amt_pct,
             0.0..=200.0,
             100.0,
@@ -5839,7 +5962,7 @@ fn render_masks_tab(
     }
 
     // Mask Layer List
-    widgets::section_header(ui, "Masks");
+    widgets::section_header(ui, tr("Masks"));
     let mut delete_mask_idx: Option<usize> = None;
 
     for idx in 0..recipe.masks.len() {
@@ -5868,8 +5991,8 @@ fn render_masks_tab(
                     }
 
                     let title = if recipe.masks[idx].ai_stale {
-                        format!(
-                            "{} ({}) [Update]",
+                        tr_format!(
+                            "{0} ({1}) [Update]",
                             recipe.masks[idx].name,
                             recipe.masks[idx].sub_masks.len()
                         )
@@ -5892,14 +6015,14 @@ fn render_masks_tab(
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(egui::Button::new("x").small())
-                            .on_hover_text("Delete mask")
+                            .on_hover_text(tr("Delete mask"))
                             .clicked()
                         {
                             delete_mask_idx = Some(idx);
                         }
                         if ui
-                            .selectable_label(recipe.masks[idx].inverted, "Inv")
-                            .on_hover_text("Invert mask")
+                            .selectable_label(recipe.masks[idx].inverted, tr("Inv"))
+                            .on_hover_text(tr("Invert mask"))
                             .clicked()
                         {
                             recipe.masks[idx].inverted = !recipe.masks[idx].inverted;
@@ -5950,7 +6073,7 @@ fn render_masks_tab(
     let mut opacity_pct = mask.opacity * 100.0;
     let r = widgets::darkroom_slider(
         ui,
-        "Mask Opacity",
+        tr("Mask Opacity"),
         &mut opacity_pct,
         0.0..=100.0,
         100.0,
@@ -5964,9 +6087,9 @@ fn render_masks_tab(
     out.apply_slider(r);
 
     // Sub-Masks list & composition
-    widgets::section_header(ui, "Components");
+    widgets::section_header(ui, tr("Components"));
     ui.horizontal_wrapped(|ui| {
-        if ui.add(egui::Button::new("+ Lin").small()).clicked() {
+        if ui.add(egui::Button::new(tr("+ Lin")).small()).clicked() {
             state.active_submask = mask.sub_masks.len();
             mask.sub_masks.push(SubMask::LinearGradient {
                 start: [0.5, 0.1],
@@ -5977,7 +6100,7 @@ fn render_masks_tab(
             out.changed = true;
             out.committed = true;
         }
-        if ui.add(egui::Button::new("+ Rad").small()).clicked() {
+        if ui.add(egui::Button::new(tr("+ Rad")).small()).clicked() {
             state.active_submask = mask.sub_masks.len();
             mask.sub_masks.push(SubMask::RadialGradient {
                 center: [0.5, 0.5],
@@ -5991,7 +6114,7 @@ fn render_masks_tab(
             out.changed = true;
             out.committed = true;
         }
-        if ui.add(egui::Button::new("+ Brush").small()).clicked() {
+        if ui.add(egui::Button::new(tr("+ Brush")).small()).clicked() {
             state.active_submask = mask.sub_masks.len();
             mask.sub_masks.push(SubMask::Brush {
                 dabs: Vec::new(),
@@ -6007,7 +6130,7 @@ fn render_masks_tab(
             out.changed = true;
             out.committed = true;
         }
-        if ui.add(egui::Button::new("+ Luma").small()).clicked() {
+        if ui.add(egui::Button::new(tr("+ Luma")).small()).clicked() {
             state.active_submask = mask.sub_masks.len();
             *active_tool = ActiveCanvasTool::PanZoom;
             mask.sub_masks.push(SubMask::LuminanceRange {
@@ -6019,7 +6142,7 @@ fn render_masks_tab(
             out.changed = true;
             out.committed = true;
         }
-        if ui.add(egui::Button::new("+ Color").small()).clicked() {
+        if ui.add(egui::Button::new(tr("+ Color")).small()).clicked() {
             state.active_submask = mask.sub_masks.len();
             *active_tool = ActiveCanvasTool::PanZoom;
             mask.sub_masks.push(SubMask::ColorRange {
@@ -6059,7 +6182,7 @@ fn render_masks_tab(
                                 delete_sub_idx = Some(sub_i);
                             }
                             let inv_btn = egui::Button::new(
-                                egui::RichText::new("Inv")
+                                egui::RichText::new(tr("Inv"))
                                     .size(10.0)
                                     .color(if sub_inverted {
                                         Color32::WHITE
@@ -6075,7 +6198,7 @@ fn render_masks_tab(
                             .small();
                             if ui
                                 .add(inv_btn)
-                                .on_hover_text("Invert this sub-mask component")
+                                .on_hover_text(tr("Invert this sub-mask component"))
                                 .clicked()
                             {
                                 toggle_inv_sub_idx = Some(sub_i);
@@ -6087,13 +6210,13 @@ fn render_masks_tab(
                                 MaskCombineOp::Add,
                             ] {
                                 let short = match op {
-                                    MaskCombineOp::Add => "Add",
-                                    MaskCombineOp::Subtract => "Sub",
-                                    MaskCombineOp::Intersect => "Int",
+                                    MaskCombineOp::Add => tr("Add"),
+                                    MaskCombineOp::Subtract => tr("Sub"),
+                                    MaskCombineOp::Intersect => tr("Int"),
                                 };
                                 if ui
                                     .selectable_label(cur_op == op, short)
-                                    .on_hover_text(op.label())
+                                    .on_hover_text(tr(op.label()))
                                     .clicked()
                                     && cur_op != op
                                 {
@@ -6110,7 +6233,7 @@ fn render_masks_tab(
                         SubMask::LinearGradient { start, end, .. } => {
                             ui.horizontal(|ui| {
                                 let active = state.active_submask == sub_i && *active_tool == ActiveCanvasTool::MaskLinear(sel_idx);
-                                if ui.selectable_label(active, "Drag on Canvas").clicked() {
+                                if ui.selectable_label(active, tr("Drag on Canvas")).clicked() {
                                     state.active_submask = sub_i;
                                     *active_tool = if active {
                                         ActiveCanvasTool::PanZoom
@@ -6118,7 +6241,7 @@ fn render_masks_tab(
                                         ActiveCanvasTool::MaskLinear(sel_idx)
                                     };
                                 }
-                                if ui.add(egui::Button::new("Flip").small()).clicked() {
+                                if ui.add(egui::Button::new(tr("Flip")).small()).clicked() {
                                     std::mem::swap(start, end);
                                     out.changed = true;
                                     out.committed = true;
@@ -6132,7 +6255,7 @@ fn render_masks_tab(
                         } => {
                             ui.horizontal(|ui| {
                                 let active = state.active_submask == sub_i && *active_tool == ActiveCanvasTool::MaskRadial(sel_idx);
-                                if ui.selectable_label(active, "Edit on Canvas").clicked() {
+                                if ui.selectable_label(active, tr("Edit on Canvas")).clicked() {
                                     state.active_submask = sub_i;
                                     *active_tool = if active {
                                         ActiveCanvasTool::PanZoom
@@ -6140,7 +6263,7 @@ fn render_masks_tab(
                                         ActiveCanvasTool::MaskRadial(sel_idx)
                                     };
                                 }
-                                if ui.checkbox(invert_inner, "Invert Inner").changed() {
+                                if ui.checkbox(invert_inner, tr("Invert Inner")).changed() {
                                     out.changed = true;
                                     out.committed = true;
                                 }
@@ -6148,7 +6271,7 @@ fn render_masks_tab(
                             let mut f_pct = *feather * 100.0;
                             let r = widgets::darkroom_slider(
                                 ui,
-                                "Feather",
+                                tr("Feather"),
                                 &mut f_pct,
                                 0.0..=100.0,
                                 50.0,
@@ -6170,7 +6293,7 @@ fn render_masks_tab(
                             );
                             ui.horizontal(|ui| {
                                 if ui
-                                    .selectable_label(is_brush_active, "Paint Brush")
+                                    .selectable_label(is_brush_active, tr("Paint Brush"))
                                     .clicked()
                                 {
                                     state.active_submask = sub_i;
@@ -6185,12 +6308,12 @@ fn render_masks_tab(
                                         }
                                     };
                                 }
-                                if ui.checkbox(auto_mask, "Auto Mask").changed() {
+                                if ui.checkbox(auto_mask, tr("Auto Mask")).changed() {
                                     out.changed = true;
                                     out.committed = true;
                                 }
                                 if !dabs.is_empty()
-                                    && ui.add(egui::Button::new("Clear").small()).clicked()
+                                    && ui.add(egui::Button::new(tr("Clear")).small()).clicked()
                                 {
                                     dabs.clear();
                                     out.changed = true;
@@ -6201,7 +6324,7 @@ fn render_masks_tab(
                             let mut rad_pct = state.brush_radius * 100.0;
                             let rr = widgets::darkroom_slider(
                                 ui,
-                                "Brush Radius",
+                                tr("Brush Radius"),
                                 &mut rad_pct,
                                 0.5..=20.0,
                                 4.0,
@@ -6216,7 +6339,7 @@ fn render_masks_tab(
                             let mut feath_pct = state.brush_feather * 100.0;
                             let rf = widgets::darkroom_slider(
                                 ui,
-                                "Brush Feather",
+                                tr("Brush Feather"),
                                 &mut feath_pct,
                                 0.0..=100.0,
                                 50.0,
@@ -6231,7 +6354,7 @@ fn render_masks_tab(
                             let mut flow_pct = state.brush_flow * 100.0;
                             let rfl = widgets::darkroom_slider(
                                 ui,
-                                "Brush Flow",
+                                tr("Brush Flow"),
                                 &mut flow_pct,
                                 5.0..=100.0,
                                 85.0,
@@ -6253,7 +6376,7 @@ fn render_masks_tab(
                             }
 
                             ui.label(
-                                egui::RichText::new(format!("{} brush dabs", dabs.len()))
+                                egui::RichText::new(tr_format!("{0} brush dabs", dabs.len()))
                                     .size(10.0)
                                     .color(theme::TEXT_MUTED),
                             );
@@ -6266,7 +6389,7 @@ fn render_masks_tab(
                         } => {
                             let r0 = widgets::darkroom_slider(
                                 ui,
-                                "Min Luma",
+                                tr("Min Luma"),
                                 min_luma,
                                 0.0..=1.0,
                                 0.35,
@@ -6281,7 +6404,7 @@ fn render_masks_tab(
 
                             let r1 = widgets::darkroom_slider(
                                 ui,
-                                "Max Luma",
+                                tr("Max Luma"),
                                 max_luma,
                                 0.0..=1.0,
                                 0.85,
@@ -6296,7 +6419,7 @@ fn render_masks_tab(
 
                             let r2 = widgets::darkroom_slider(
                                 ui,
-                                "Feather",
+                                tr("Feather"),
                                 feather,
                                 0.0..=0.5,
                                 0.15,
@@ -6315,7 +6438,7 @@ fn render_masks_tab(
                             let swatch = oklab_to_srgb_color32(*target_lab);
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Target Color:")
+                                    egui::RichText::new(tr("Target Color:"))
                                         .size(10.5)
                                         .color(theme::TEXT_MUTED),
                                 );
@@ -6334,7 +6457,7 @@ fn render_masks_tab(
 
                             let r_l = widgets::darkroom_slider(
                                 ui,
-                                "Target L",
+                                tr("Target L"),
                                 &mut target_lab[0],
                                 0.0..=1.0,
                                 0.6,
@@ -6346,7 +6469,7 @@ fn render_masks_tab(
 
                             let r_a = widgets::darkroom_slider(
                                 ui,
-                                "Target a (G-R)",
+                                tr("Target a (G-R)"),
                                 &mut target_lab[1],
                                 -0.35..=0.35,
                                 0.05,
@@ -6361,7 +6484,7 @@ fn render_masks_tab(
 
                             let r_b = widgets::darkroom_slider(
                                 ui,
-                                "Target b (B-Y)",
+                                tr("Target b (B-Y)"),
                                 &mut target_lab[2],
                                 -0.35..=0.35,
                                 0.05,
@@ -6376,7 +6499,7 @@ fn render_masks_tab(
 
                             let r_tol = widgets::darkroom_slider(
                                 ui,
-                                "Tolerance",
+                                tr("Tolerance"),
                                 tolerance,
                                 0.02..=0.60,
                                 0.18,
@@ -6388,7 +6511,7 @@ fn render_masks_tab(
 
                             let r_f = widgets::darkroom_slider(
                                 ui,
-                                "Feather",
+                                tr("Feather"),
                                 feather,
                                 0.0..=0.40,
                                 0.10,
@@ -6400,9 +6523,7 @@ fn render_masks_tab(
                         }
                         SubMask::Raster { width, height, .. } => {
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "Semantic raster mask | {width}x{height} (GPU bilinear)"
-                                ))
+                                egui::RichText::new(tr_format!("Semantic raster mask | {0}x{1} (GPU bilinear)", width, height))
                                 .monospace()
                                 .size(10.0)
                                 .color(theme::TEXT_MUTED),
@@ -6439,7 +6560,7 @@ fn render_masks_tab(
             .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new("AI MASK REFINE")
+                    egui::RichText::new(tr("AI MASK REFINE"))
                         .size(10.0)
                         .strong()
                         .color(theme::TEXT_MUTED),
@@ -6449,7 +6570,7 @@ fn render_masks_tab(
                 let mut feather_pct = mask.raster_feather * 100.0;
                 let rf = widgets::darkroom_slider(
                     ui,
-                    "Feather",
+                    tr("Feather"),
                     &mut feather_pct,
                     0.0..=100.0,
                     0.0,
@@ -6465,7 +6586,7 @@ fn render_masks_tab(
                 let mut expand_pct = mask.raster_expand * 100.0;
                 let re = widgets::darkroom_slider(
                     ui,
-                    "Expand",
+                    tr("Expand"),
                     &mut expand_pct,
                     -100.0..=100.0,
                     0.0,
@@ -6481,7 +6602,7 @@ fn render_masks_tab(
     }
 
     // Local Adjustments for Selected Mask
-    widgets::section_header(ui, "Local Adjustments");
+    widgets::section_header(ui, tr("Local Adjustments"));
     let adj = &mut mask.adjustments;
 
     // Local Mask "Effect" preset dropdown
@@ -6493,19 +6614,19 @@ fn render_masks_tab(
         .unwrap_or("Custom");
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Effect:")
+            egui::RichText::new(tr("Effect:"))
                 .size(10.5)
                 .color(theme::TEXT_MUTED),
         );
         egui::ComboBox::from_id_salt("rawr_local_mask_effect_combo")
-            .selected_text(current_effect_name)
+            .selected_text(tr(current_effect_name))
             .width((ui.available_width() - 4.0).max(110.0))
             .show_ui(ui, |ui| {
                 for effect in &effects_catalog {
                     let selected = current_effect_name == effect.name;
                     if ui
-                        .selectable_label(selected, effect.name)
-                        .on_hover_text(effect.description)
+                        .selectable_label(selected, tr(effect.name))
+                        .on_hover_text(tr(effect.description))
                         .clicked()
                     {
                         *adj = effect.adjustments.clone();
@@ -6519,7 +6640,7 @@ fn render_masks_tab(
 
     let r = widgets::darkroom_slider(
         ui,
-        "Exposure",
+        tr("Exposure"),
         &mut adj.exposure,
         -4.0..=4.0,
         0.0,
@@ -6530,13 +6651,13 @@ fn render_masks_tab(
     out.apply_slider(r);
 
     for (label, field, style) in [
-        ("Contrast", &mut adj.contrast, TrackStyle::Neutral),
-        ("Highlights", &mut adj.highlights, TrackStyle::Neutral),
-        ("Shadows", &mut adj.shadows, TrackStyle::Neutral),
-        ("Whites", &mut adj.whites, TrackStyle::Neutral),
-        ("Blacks", &mut adj.blacks, TrackStyle::Neutral),
+        (tr("Contrast"), &mut adj.contrast, TrackStyle::Neutral),
+        (tr("Highlights"), &mut adj.highlights, TrackStyle::Neutral),
+        (tr("Shadows"), &mut adj.shadows, TrackStyle::Neutral),
+        (tr("Whites"), &mut adj.whites, TrackStyle::Neutral),
+        (tr("Blacks"), &mut adj.blacks, TrackStyle::Neutral),
         (
-            "Temp",
+            tr("Temp"),
             &mut adj.temperature,
             TrackStyle::Gradient(
                 Color32::from_rgb(56, 130, 224),
@@ -6544,7 +6665,7 @@ fn render_masks_tab(
             ),
         ),
         (
-            "Tint",
+            tr("Tint"),
             &mut adj.tint,
             TrackStyle::Gradient(
                 Color32::from_rgb(66, 188, 108),
@@ -6552,20 +6673,24 @@ fn render_masks_tab(
             ),
         ),
         (
-            "Saturation",
+            tr("Saturation"),
             &mut adj.saturation,
             TrackStyle::Gradient(
                 Color32::from_rgb(90, 90, 96),
                 Color32::from_rgb(228, 96, 112),
             ),
         ),
-        ("Texture", &mut adj.texture, TrackStyle::Neutral),
-        ("Clarity", &mut adj.clarity, TrackStyle::Neutral),
-        ("Dehaze", &mut adj.dehaze, TrackStyle::Neutral),
-        ("Sharpness", &mut adj.sharpness, TrackStyle::Neutral),
-        ("Hue Shift", &mut adj.hue_shift, TrackStyle::Neutral),
-        ("Midtone Curve", &mut adj.curve_midtone, TrackStyle::Neutral),
-        ("Local Sharpen", &mut adj.sharpen, TrackStyle::Neutral),
+        (tr("Texture"), &mut adj.texture, TrackStyle::Neutral),
+        (tr("Clarity"), &mut adj.clarity, TrackStyle::Neutral),
+        (tr("Dehaze"), &mut adj.dehaze, TrackStyle::Neutral),
+        (tr("Sharpness"), &mut adj.sharpness, TrackStyle::Neutral),
+        (tr("Hue Shift"), &mut adj.hue_shift, TrackStyle::Neutral),
+        (
+            tr("Midtone Curve"),
+            &mut adj.curve_midtone,
+            TrackStyle::Neutral,
+        ),
+        (tr("Local Sharpen"), &mut adj.sharpen, TrackStyle::Neutral),
     ] {
         let r = widgets::darkroom_slider(ui, label, field, -100.0..=100.0, 0.0, 0, "", style);
         out.apply_slider(r);
@@ -6573,7 +6698,7 @@ fn render_masks_tab(
 
     let r_skin = widgets::darkroom_slider(
         ui,
-        "Skin Smooth",
+        tr("Skin Smooth"),
         &mut adj.skin_smooth,
         0.0..=100.0,
         0.0,
@@ -6585,7 +6710,7 @@ fn render_masks_tab(
 
     let r = widgets::darkroom_slider(
         ui,
-        "Local Denoise",
+        tr("Local Denoise"),
         &mut adj.denoise,
         0.0..=100.0,
         0.0,
@@ -6599,7 +6724,7 @@ fn render_masks_tab(
     if ui
         .add_enabled(
             *adj != LocalAdjustments::default(),
-            egui::Button::new("Reset Local Adjustments").small(),
+            egui::Button::new(tr("Reset Local Adjustments")).small(),
         )
         .clicked()
     {
@@ -6618,14 +6743,14 @@ fn render_heal_tab(
     active_tool: &mut ActiveCanvasTool,
     out: &mut DevelopPanelOutput,
 ) {
-    widgets::section_header(ui, "Spot Removal");
+    widgets::section_header(ui, tr("Spot Removal"));
 
     let tool_active = matches!(*active_tool, ActiveCanvasTool::SpotHeal { .. });
     let toggle_btn = egui::Button::new(
         egui::RichText::new(if tool_active {
-            "Active: Click Canvas to Heal / Clone"
+            tr("Active: Click Canvas to Heal / Clone")
         } else {
-            "Activate Heal / Clone Tool"
+            tr("Activate Heal / Clone Tool")
         })
         .color(if tool_active {
             Color32::WHITE
@@ -6653,10 +6778,10 @@ fn render_heal_tab(
         if ui
             .add_enabled(
                 state.ai_busy_label.is_none() && recipe.spots.len() < MAX_SPOTS,
-                egui::Button::new("Auto Blemishes").small(),
+                egui::Button::new(tr("Auto Blemishes")).small(),
             )
             .on_hover_text(
-                "Automatically detect discrete facial blemishes inside Face Skin and place non-destructive Heal spots",
+                tr("Automatically detect discrete facial blemishes inside Face Skin and place non-destructive Heal spots"),
             )
             .clicked()
         {
@@ -6667,17 +6792,20 @@ fn render_heal_tab(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Mode:")
+            egui::RichText::new(tr("Mode:"))
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
         if ui
-            .selectable_label(state.spot_is_heal, "Heal (Seamless)")
+            .selectable_label(state.spot_is_heal, tr("Heal (Seamless)"))
             .clicked()
         {
             state.spot_is_heal = true;
         }
-        if ui.selectable_label(!state.spot_is_heal, "Clone").clicked() {
+        if ui
+            .selectable_label(!state.spot_is_heal, tr("Clone"))
+            .clicked()
+        {
             state.spot_is_heal = false;
         }
     });
@@ -6686,7 +6814,7 @@ fn render_heal_tab(
     let mut radius_pct = state.spot_radius * 100.0;
     let rr = widgets::darkroom_slider(
         ui,
-        "Spot Radius",
+        tr("Spot Radius"),
         &mut radius_pct,
         0.4..=12.0,
         2.5,
@@ -6701,7 +6829,7 @@ fn render_heal_tab(
     let mut feather_pct = state.spot_feather * 100.0;
     let rf = widgets::darkroom_slider(
         ui,
-        "Feather",
+        tr("Feather"),
         &mut feather_pct,
         0.0..=100.0,
         35.0,
@@ -6723,27 +6851,36 @@ fn render_heal_tab(
 
     ui.add_space(6.0);
     if ui
-        .checkbox(&mut overlays.visualize_spots, "Visualize Sensor Spots (A)")
-        .on_hover_text("High-contrast edge filter highlighting sensor dust specks")
+        .checkbox(
+            &mut overlays.visualize_spots,
+            tr("Visualize Sensor Spots (A)"),
+        )
+        .on_hover_text(tr(
+            "High-contrast edge filter highlighting sensor dust specks",
+        ))
         .changed()
     {
         out.overlays_changed = true;
     }
 
     // Placed Spots list
-    widgets::section_header(ui, "Placed Spots");
+    widgets::section_header(ui, tr("Placed Spots"));
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(format!("{} / {MAX_SPOTS} patches", recipe.spots.len()))
-                .monospace()
-                .size(10.5)
-                .color(theme::TEXT_MUTED),
+            egui::RichText::new(tr_format!(
+                "{0} / {1} patches",
+                recipe.spots.len(),
+                MAX_SPOTS
+            ))
+            .monospace()
+            .size(10.5)
+            .color(theme::TEXT_MUTED),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(
                     !recipe.spots.is_empty(),
-                    egui::Button::new("Clear All").small(),
+                    egui::Button::new(tr("Clear All")).small(),
                 )
                 .clicked()
             {
@@ -6757,9 +6894,9 @@ fn render_heal_tab(
     if recipe.spots.is_empty() {
         ui.add_space(6.0);
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(tr(
                 "Activate the tool above, then click on dust spots or blemishes in the viewport.",
-            )
+            ))
             .size(11.0)
             .color(theme::TEXT_MUTED),
         );
@@ -6791,9 +6928,13 @@ fn render_heal_tab(
                             if ui
                                 .selectable_label(
                                     spot.is_heal,
-                                    if spot.is_heal { "Heal" } else { "Clone" },
+                                    if spot.is_heal {
+                                        tr("Heal")
+                                    } else {
+                                        tr("Clone")
+                                    },
                                 )
-                                .on_hover_text("Toggle Heal / Clone")
+                                .on_hover_text(tr("Toggle Heal / Clone"))
                                 .clicked()
                             {
                                 spot.is_heal = !spot.is_heal;
@@ -6821,7 +6962,7 @@ fn render_heal_tab(
         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new("AI CONTENT-AWARE REMOVE")
+                egui::RichText::new(tr("AI CONTENT-AWARE REMOVE"))
                     .size(10.0)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -6831,9 +6972,9 @@ fn render_heal_tab(
                 matches!(*active_tool, ActiveCanvasTool::AiObjectRemoveBrush { .. });
             let remove_btn = egui::Button::new(
                 egui::RichText::new(if remove_active {
-                    "Active: Paint Object on Canvas"
+                    tr("Active: Paint Object on Canvas")
                 } else {
-                    "Paint Object to Remove"
+                    tr("Paint Object to Remove")
                 })
                 .size(11.0)
                 .color(if remove_active {
@@ -6849,9 +6990,9 @@ fn render_heal_tab(
             });
             if ui
                 .add_enabled(state.ai_busy_label.is_none() || remove_active, remove_btn)
-                .on_hover_text(
+                .on_hover_text(tr(
                     "Paint over unwanted distractions, then click Remove Object on canvas",
-                )
+                ))
                 .clicked()
             {
                 *active_tool = if remove_active {
@@ -6867,7 +7008,7 @@ fn render_heal_tab(
             let mut rem_rad_pct = state.remove_brush_radius * 100.0;
             let r_rem = widgets::darkroom_slider(
                 ui,
-                "Brush Size",
+                tr("Brush Size"),
                 &mut rem_rad_pct,
                 0.5..=15.0,
                 3.5,
@@ -6884,9 +7025,9 @@ fn render_heal_tab(
                 }
             }
             ui.label(
-                egui::RichText::new(
+                egui::RichText::new(tr(
                     "Paint over unwanted objects, then press Remove Object in the viewport bar.",
-                )
+                ))
                 .size(10.0)
                 .color(theme::TEXT_MUTED),
             );
@@ -6901,7 +7042,7 @@ fn render_heal_tab(
         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new("AI DISTRACTION REMOVAL")
+                egui::RichText::new(tr("AI DISTRACTION REMOVAL"))
                     .size(10.0)
                     .strong()
                     .color(theme::TEXT_MUTED),
@@ -6911,7 +7052,7 @@ fn render_heal_tab(
             let mut refl_pct = state.reflection_remove_strength * 100.0;
             let r_refl = widgets::darkroom_slider(
                 ui,
-                "Strength",
+                tr("Strength"),
                 &mut refl_pct,
                 0.0..=100.0,
                 65.0,
@@ -6929,7 +7070,7 @@ fn render_heal_tab(
                 .add_enabled(
                     !busy,
                     egui::Button::new(
-                        egui::RichText::new("Remove Reflections")
+                        egui::RichText::new(tr("Remove Reflections"))
                             .size(11.0)
                             .color(Color32::WHITE),
                     )
@@ -6937,7 +7078,7 @@ fn render_heal_tab(
                     .min_size(Vec2::new(ui.available_width(), 24.0)),
                 )
                 .on_hover_text(
-                    "Separate glass reflections & glare in linear Rec.2020 (non-destructive cached layer)",
+                    tr("Separate glass reflections & glare in linear Rec.2020 (non-destructive cached layer)"),
                 )
                 .clicked()
             {
@@ -6949,7 +7090,7 @@ fn render_heal_tab(
                 .add_enabled(
                     !busy,
                     egui::Button::new(
-                        egui::RichText::new("Remove Background People")
+                        egui::RichText::new(tr("Remove Background People"))
                             .size(11.0)
                             .color(theme::TEXT_PRIMARY),
                     )
@@ -6957,7 +7098,7 @@ fn render_heal_tab(
                     .min_size(Vec2::new(ui.available_width(), 24.0)),
                 )
                 .on_hover_text(
-                    "Detect background bystanders (YuNet + Subject protection) and inpaint cleanly",
+                    tr("Detect background bystanders (YuNet + Subject protection) and inpaint cleanly"),
                 )
                 .clicked()
             {
@@ -6984,9 +7125,9 @@ fn render_heal_tab(
         ui.add_space(6.0);
         let mut enabled = sidecar.ai_enhance.remove_enabled;
         let status_badge = if enabled {
-            "AI Remove Layer Active"
+            tr("AI Remove Layer Active")
         } else {
-            "AI Remove Layer (Bypassed)"
+            tr("AI Remove Layer (Bypassed)")
         };
         let frame_stroke = if enabled {
             Stroke::new(1.0, Color32::from_rgb(34, 132, 74))
@@ -7015,9 +7156,11 @@ fn render_heal_tab(
                     if ui
                         .checkbox(
                             &mut enabled,
-                            egui::RichText::new("Enabled").size(10.5).color(label_color),
+                            egui::RichText::new(tr("Enabled"))
+                                .size(10.5)
+                                .color(label_color),
                         )
-                        .on_hover_text("Toggle non-destructive cached AI Remove layer on/off")
+                        .on_hover_text(tr("Toggle non-destructive cached AI Remove layer on/off"))
                         .changed()
                     {
                         out.toggle_ai_remove_layer = Some(enabled);
@@ -7026,15 +7169,15 @@ fn render_heal_tab(
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("Clear")
+                                    egui::RichText::new(tr("Clear"))
                                         .size(10.0)
                                         .color(theme::TEXT_MUTED),
                                 )
                                 .small(),
                             )
-                            .on_hover_text(
+                            .on_hover_text(tr(
                                 "Remove cached AI Remove layer and revert to original RAW",
-                            )
+                            ))
                             .clicked()
                         {
                             out.clear_ai_remove_layer = true;
@@ -7054,14 +7197,14 @@ fn render_heal_tab(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("RED-EYE REMOVAL")
+                    egui::RichText::new(tr("RED-EYE REMOVAL"))
                         .size(10.0)
                         .strong()
                         .color(theme::TEXT_MUTED),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !recipe.red_eyes.is_empty()
-                        && ui.add(egui::Button::new("Clear All").small()).clicked()
+                        && ui.add(egui::Button::new(tr("Clear All")).small()).clicked()
                     {
                         recipe.red_eyes.clear();
                         out.changed = true;
@@ -7074,9 +7217,9 @@ fn render_heal_tab(
             let red_eye_active = matches!(*active_tool, ActiveCanvasTool::RedEye { .. });
             let red_eye_btn = egui::Button::new(
                 egui::RichText::new(if red_eye_active {
-                    "Active: Click Red Pupil"
+                    tr("Active: Click Red Pupil")
                 } else {
-                    "Red-Eye Tool"
+                    tr("Red-Eye Tool")
                 })
                 .size(11.0)
                 .color(if red_eye_active {
@@ -7092,7 +7235,9 @@ fn render_heal_tab(
             });
             if ui
                 .add(red_eye_btn)
-                .on_hover_text("Click directly on flash red-eye pupils to desaturate and darken")
+                .on_hover_text(tr(
+                    "Click directly on flash red-eye pupils to desaturate and darken",
+                ))
                 .clicked()
             {
                 *active_tool = if red_eye_active {
@@ -7108,7 +7253,7 @@ fn render_heal_tab(
             let mut re_rad_pct = state.red_eye_radius * 100.0;
             let r_re = widgets::darkroom_slider(
                 ui,
-                "Pupil Size",
+                tr("Pupil Size"),
                 &mut re_rad_pct,
                 0.5..=8.0,
                 1.8,
@@ -7131,11 +7276,11 @@ fn render_heal_tab(
                 for (idx, patch) in recipe.red_eyes.iter().enumerate() {
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(format!(
-                                "Eye #{} ({:.0}%, {:.0}%)",
+                            egui::RichText::new(tr_format!(
+                                "Eye #{0} ({1}%, {2}%)",
                                 idx + 1,
-                                patch.center[0] * 100.0,
-                                patch.center[1] * 100.0
+                                format_args!("{:.0}", patch.center[0] * 100.0),
+                                format_args!("{:.0}", patch.center[1] * 100.0)
                             ))
                             .monospace()
                             .size(10.0)
@@ -7198,16 +7343,20 @@ pub(crate) fn render_preset_amount_row(
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let label_resp = ui
                     .add(
-                        egui::Label::new(egui::RichText::new("Amount").size(11.0).strong().color(
-                            if has_active_preset {
-                                theme::TEXT_PRIMARY
-                            } else {
-                                theme::TEXT_MUTED
-                            },
-                        ))
+                        egui::Label::new(
+                            egui::RichText::new(tr("Amount")).size(11.0).strong().color(
+                                if has_active_preset {
+                                    theme::TEXT_PRIMARY
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                            ),
+                        )
                         .sense(egui::Sense::click()),
                     )
-                    .on_hover_text("Preset strength (0%-200%). Double-click to reset to 100%.");
+                    .on_hover_text(tr(
+                        "Preset strength (0%-200%). Double-click to reset to 100%.",
+                    ));
 
                 let mut pct = (*preset_amount * 100.0).clamp(0.0, 200.0);
                 ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(50.0);
@@ -7217,9 +7366,9 @@ pub(crate) fn render_preset_amount_row(
                             .fixed_decimals(0)
                             .suffix("%"),
                     )
-                    .on_hover_text(
+                    .on_hover_text(tr(
                         "Scale preset intensity (0%-200%). Double-click to reset to 100%.",
-                    );
+                    ));
 
                 let reset = label_resp.double_clicked() || resp.double_clicked();
                 if reset {
@@ -7255,23 +7404,26 @@ fn render_presets_tab(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let save_open = state.show_save_preset_form;
-        let save_toggle =
-            egui::Button::new(egui::RichText::new("+ Save Preset...").size(11.0).color(
-                if save_open {
+        let save_toggle = egui::Button::new(
+            egui::RichText::new(tr("+ Save Preset..."))
+                .size(11.0)
+                .color(if save_open {
                     Color32::WHITE
                 } else {
                     theme::TEXT_PRIMARY
-                },
-            ))
-            .small()
-            .fill(if save_open {
-                theme::ACCENT_INDIGO
-            } else {
-                theme::BG_SURFACE
-            });
+                }),
+        )
+        .small()
+        .fill(if save_open {
+            theme::ACCENT_INDIGO
+        } else {
+            theme::BG_SURFACE
+        });
         if ui
             .add(save_toggle)
-            .on_hover_text("Save current develop settings as a reusable user preset")
+            .on_hover_text(tr(
+                "Save current develop settings as a reusable user preset",
+            ))
             .clicked()
         {
             state.show_save_preset_form = !state.show_save_preset_form;
@@ -7280,23 +7432,23 @@ fn render_presets_tab(
             }
         }
 
-        ui.menu_button("Import...", |ui| {
+        ui.menu_button(tr("Import..."), |ui| {
             if ui
-                .button("Import Preset File(s) (.xmp, .lrtemplate)...")
+                .button(tr("Import Preset File(s) (.xmp, .lrtemplate)..."))
                 .clicked()
             {
                 out.import_xmp_preset = true;
                 ui.close();
             }
-            if ui.button("Import Preset Folder / Pack...").clicked() {
+            if ui.button(tr("Import Preset Folder / Pack...")).clicked() {
                 out.import_preset_folder = true;
                 ui.close();
             }
         });
 
         if ui
-            .add_enabled(!recipe.is_neutral(), egui::Button::new("Reset").small())
-            .on_hover_text("Reset develop adjustments to neutral")
+            .add_enabled(!recipe.is_neutral(), egui::Button::new(tr("Reset")).small())
+            .on_hover_text(tr("Reset develop adjustments to neutral"))
             .clicked()
         {
             recipe.reset_adjustments();
@@ -7324,7 +7476,7 @@ fn render_presets_tab(
             .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.65)))
             .show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new("SAVE USER PRESET")
+                    egui::RichText::new(tr("SAVE USER PRESET"))
                         .size(10.0)
                         .strong()
                         .color(theme::TEXT_PRIMARY),
@@ -7332,25 +7484,25 @@ fn render_presets_tab(
                 ui.add_space(4.0);
 
                 ui.label(
-                    egui::RichText::new("Preset Name")
+                    egui::RichText::new(tr("Preset Name"))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
                 let name_resp = ui.add(
                     egui::TextEdit::singleline(&mut state.new_preset_name)
-                        .hint_text("e.g. Golden Hour Film")
+                        .hint_text(tr("e.g. Golden Hour Film"))
                         .desired_width(ui.available_width()),
                 );
 
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("Category")
+                    egui::RichText::new(tr("Category"))
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
                 );
                 let cat_resp = ui.add(
                     egui::TextEdit::singleline(&mut state.new_preset_category)
-                        .hint_text("User Presets")
+                        .hint_text(tr("User Presets"))
                         .desired_width(ui.available_width()),
                 );
 
@@ -7362,23 +7514,24 @@ fn render_presets_tab(
                 let mut do_save = false;
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let save_btn = egui::Button::new(
-                            egui::RichText::new("Save").size(11.0).color(if can_save {
-                                Color32::WHITE
+                        let save_btn =
+                            egui::Button::new(egui::RichText::new(tr("Save")).size(11.0).color(
+                                if can_save {
+                                    Color32::WHITE
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                            ))
+                            .small()
+                            .fill(if can_save {
+                                theme::ACCENT_INDIGO
                             } else {
-                                theme::TEXT_MUTED
-                            }),
-                        )
-                        .small()
-                        .fill(if can_save {
-                            theme::ACCENT_INDIGO
-                        } else {
-                            theme::BG_CONTROL
-                        });
+                                theme::BG_CONTROL
+                            });
                         if ui.add_enabled(can_save, save_btn).clicked() {
                             do_save = true;
                         }
-                        if ui.add(egui::Button::new("Cancel").small()).clicked() {
+                        if ui.add(egui::Button::new(tr("Cancel")).small()).clicked() {
                             state.new_preset_name.clear();
                             state.show_save_preset_form = false;
                         }
@@ -7399,14 +7552,14 @@ fn render_presets_tab(
 
     ui.add_space(4.0);
     ui.label(
-        egui::RichText::new("Hover to preview | Click to apply")
+        egui::RichText::new(tr("Hover to preview | Click to apply"))
             .size(10.5)
             .color(theme::TEXT_MUTED),
     );
 
     // Adaptive: Portrait AI Retouch Presets (Right Presets tab parity)
     egui::CollapsingHeader::new(
-        egui::RichText::new("Adaptive: Portrait")
+        egui::RichText::new(tr("Adaptive: Portrait"))
             .size(11.0)
             .strong()
             .color(theme::TEXT_PRIMARY),
@@ -7420,14 +7573,14 @@ fn render_presets_tab(
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new(retouch.name)
+                            egui::RichText::new(tr(retouch.name))
                                 .size(11.5)
                                 .color(theme::TEXT_PRIMARY),
                         )
                         .min_size(Vec2::new(ui.available_width(), 24.0))
                         .fill(theme::BG_SURFACE),
                     )
-                    .on_hover_text(format!("{}\n{}", retouch.name, retouch.description))
+                    .on_hover_text(format!("{}\n{}", tr(retouch.name), tr(retouch.description)))
                     .clicked()
                 {
                     out.apply_auto_retouch = Some(retouch.id.to_owned());
@@ -7447,8 +7600,8 @@ fn render_presets_tab(
                             )
                             .fill(theme::BG_SURFACE),
                         )
-                        .on_hover_text(format!(
-                            "Apply custom adaptive preset ({} semantic mask layers)",
+                        .on_hover_text(tr_format!(
+                            "Apply custom adaptive preset ({0} semantic mask layers)",
                             up.layers.len()
                         ))
                         .clicked()
@@ -7457,7 +7610,7 @@ fn render_presets_tab(
                     }
                     if ui
                         .add_sized([delete_w, 24.0], egui::Button::new("x").small())
-                        .on_hover_text(format!("Delete \"{}\"", up.name))
+                        .on_hover_text(tr_format!("Delete \"{0}\"", up.name))
                         .clicked()
                     {
                         out.delete_user_adaptive_preset = Some(up.id.clone());
@@ -7535,7 +7688,7 @@ fn render_presets_tab(
                         .fill(theme::BG_SURFACE);
                         if ui
                             .add_sized([delete_w, 26.0], del_btn)
-                            .on_hover_text(format!("Delete preset \"{}\"", preset.name))
+                            .on_hover_text(tr_format!("Delete preset \"{0}\"", preset.name))
                             .clicked()
                         {
                             out.delete_user_preset = Some(preset.id.clone());
@@ -7555,11 +7708,11 @@ fn render_versions_tab(
     out: &mut DevelopPanelOutput,
 ) {
     // Virtual Copies
-    widgets::section_header(ui, "Virtual Copies");
+    widgets::section_header(ui, tr("Virtual Copies"));
 
     let master_active = sidecar.active_copy_id.is_none();
     if ui
-        .selectable_label(master_active, "Master (Original)")
+        .selectable_label(master_active, tr("Master (Original)"))
         .clicked()
         && !master_active
     {
@@ -7574,25 +7727,25 @@ fn render_versions_tab(
     }
 
     ui.add_space(4.0);
-    if ui.button("+ Create Virtual Copy").clicked() {
+    if ui.button(tr("+ Create Virtual Copy")).clicked() {
         out.create_virtual_copy = true;
     }
 
     // Named Snapshots
-    widgets::section_header(ui, "Snapshots");
+    widgets::section_header(ui, tr("Snapshots"));
     ui.horizontal(|ui| {
         let edit_resp = ui.add(
             egui::TextEdit::singleline(&mut state.new_snapshot_name)
-                .hint_text("Snapshot name...")
+                .hint_text(tr("Snapshot name..."))
                 .desired_width((ui.available_width() - 132.0).max(80.0)),
         );
         let enter_pressed =
             edit_resp.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
-        let save_clicked = ui.button("+ Save Snapshot").clicked();
+        let save_clicked = ui.button(tr("+ Save Snapshot")).clicked();
         if save_clicked || enter_pressed {
             let trimmed = state.new_snapshot_name.trim();
             let name = if trimmed.is_empty() {
-                format!("Snapshot {}", sidecar.active_snapshots().len() + 1)
+                tr_format!("Snapshot {0}", sidecar.active_snapshots().len() + 1)
             } else {
                 trimmed.to_owned()
             };
@@ -7605,7 +7758,7 @@ fn render_versions_tab(
     let snapshots = sidecar.active_snapshots();
     if snapshots.is_empty() {
         ui.label(
-            egui::RichText::new("No snapshots saved for this version yet.")
+            egui::RichText::new(tr("No snapshots saved for this version yet."))
                 .size(11.0)
                 .color(theme::TEXT_MUTED),
         );
@@ -7624,7 +7777,7 @@ fn render_versions_tab(
                         )
                         .on_hover_text(&snap.name);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new("Restore").small()).clicked() {
+                            if ui.add(egui::Button::new(tr("Restore")).small()).clicked() {
                                 out.restore_recipe = Some(snap.recipe.clone());
                             }
                         });
@@ -7634,18 +7787,20 @@ fn render_versions_tab(
     }
 
     // Batch Sync
-    widgets::section_header(ui, "Batch Sync");
+    widgets::section_header(ui, tr("Batch Sync"));
     ui.horizontal_wrapped(|ui| {
         if ui
-            .button("Copy Settings")
-            .on_hover_text("Copy develop settings to the clipboard with default groups")
+            .button(tr("Copy Settings"))
+            .on_hover_text(tr(
+                "Copy develop settings to the clipboard with default groups",
+            ))
             .clicked()
         {
             out.copy_settings = true;
         }
         if ui
-            .add_enabled(has_clipboard, egui::Button::new("Paste Settings"))
-            .on_hover_text("Paste clipboard settings with default groups")
+            .add_enabled(has_clipboard, egui::Button::new(tr("Paste Settings")))
+            .on_hover_text(tr("Paste clipboard settings with default groups"))
             .clicked()
         {
             out.paste_settings = true;
@@ -7654,8 +7809,10 @@ fn render_versions_tab(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         if ui
-            .add(egui::Button::new("Copy Selective...").small())
-            .on_hover_text("Choose specific adjustment groups to copy to the clipboard")
+            .add(egui::Button::new(tr("Copy Selective...")).small())
+            .on_hover_text(tr(
+                "Choose specific adjustment groups to copy to the clipboard",
+            ))
             .clicked()
         {
             out.open_copy_settings_dialog = true;
@@ -7663,9 +7820,11 @@ fn render_versions_tab(
         if ui
             .add_enabled(
                 has_clipboard,
-                egui::Button::new("Paste Selective...").small(),
+                egui::Button::new(tr("Paste Selective...")).small(),
             )
-            .on_hover_text("Choose specific adjustment groups to paste from the clipboard")
+            .on_hover_text(tr(
+                "Choose specific adjustment groups to paste from the clipboard",
+            ))
             .clicked()
         {
             out.open_paste_settings_dialog = true;
@@ -7676,23 +7835,23 @@ fn render_versions_tab(
         if ui
             .add(
                 egui::Button::new(
-                    egui::RichText::new("Sync Recipe to Folder...")
+                    egui::RichText::new(tr("Sync Edits..."))
                         .size(11.5)
                         .color(Color32::WHITE),
                 )
                 .fill(theme::ACCENT_INDIGO),
             )
             .on_hover_text(
-                "Applies current develop settings (excluding crop/geometry and local masks) to all photos in the active folder",
+                tr("Apply the chosen settings to all other photos in the current scope, including hidden results"),
             )
             .clicked()
         {
             out.sync_folder_settings = true;
         }
         if ui
-            .add(egui::Button::new("Sync Selective...").small())
+            .add(egui::Button::new(tr("Sync Selective...")).small())
             .on_hover_text(
-                "Choose specific adjustment groups to sync across all photos in the active folder",
+                tr("Choose which adjustments to sync to all other photos in the current scope, including hidden results"),
             )
             .clicked()
         {

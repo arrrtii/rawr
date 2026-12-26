@@ -6,6 +6,7 @@
 //! - AI Focus / Blink & Duplicate Results (`AiCullResultsDialogState`)
 //! - Tethered Capture Session Setup (`TetherSetupDialogState`)
 
+use crate::i18n::tr;
 use crate::theme;
 use crate::widgets::paint_five_point_star;
 use egui::{
@@ -112,9 +113,9 @@ impl CopyPasteDialogState {
         let mut confirmed: Option<CopyPasteAction> = None;
 
         let title = match &self.mode {
-            CopyPasteMode::Copy => "Copy Develop Settings",
-            CopyPasteMode::PasteToCurrent => "Paste Develop Settings",
-            CopyPasteMode::SyncToTarget { .. } => "Sync Develop Settings",
+            CopyPasteMode::Copy => tr("Copy Develop Settings"),
+            CopyPasteMode::PasteToCurrent => tr("Paste Develop Settings"),
+            CopyPasteMode::SyncToTarget { .. } => tr("Sync Develop Settings"),
         };
 
         let window_frame = egui::Frame::window(&ctx.global_style())
@@ -153,9 +154,7 @@ impl CopyPasteDialogState {
                                 .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Synchronizing selected develop adjustments to {target_count} photo(s): {target_label}"
-                                        ))
+                                        RichText::new(tr_format!("Synchronizing selected develop adjustments to {0} photo(s): {1}", target_count, target_label))
                                         .size(11.5)
                                         .color(theme::TEXT_PRIMARY),
                                     );
@@ -164,18 +163,18 @@ impl CopyPasteDialogState {
                         }
 
                         // Quick preset buttons
-                        section_label(ui, "QUICK SELECTION");
+                        section_label(ui, tr("QUICK SELECTION"));
                         ui.horizontal(|ui| {
-                            if ui.button("Check All").clicked() {
+                            if ui.button(tr("Check All")).clicked() {
                                 self.mask = CopySyncMask::all_enabled();
                             }
-                            if ui.button("Check None").clicked() {
+                            if ui.button(tr("Check None")).clicked() {
                                 self.mask = CopySyncMask::all_disabled();
                             }
                             if ui
-                                .button("Standard Look")
+                                .button(tr("Standard Look"))
                                 .on_hover_text(
-                                    "Select all look adjustments (excludes Crop & Geometry and Local/AI Masks)",
+                                    tr("Select all look adjustments (excludes Crop & Geometry and Local/AI Masks)"),
                                 )
                                 .clicked()
                             {
@@ -184,7 +183,7 @@ impl CopyPasteDialogState {
                         });
 
                         ui.add_space(10.0);
-                        section_label(ui, "ADJUSTMENT GROUPS");
+                        section_label(ui, tr("ADJUSTMENT GROUPS"));
 
                         egui::Frame::new()
                             .fill(theme::BG_SURFACE)
@@ -199,48 +198,48 @@ impl CopyPasteDialogState {
                                     .show(ui, |ui| {
                                         ui.checkbox(
                                             &mut self.mask.profile,
-                                            "Profile & Tone Mapper",
+                                            tr("Profile & Tone Mapper"),
                                         );
-                                        ui.checkbox(&mut self.mask.white_balance, "White Balance");
+                                        ui.checkbox(&mut self.mask.white_balance, tr("White Balance"));
                                         ui.end_row();
 
-                                        ui.checkbox(&mut self.mask.light, "Light (Exposure/Tone)");
+                                        ui.checkbox(&mut self.mask.light, tr("Light (Exposure/Tone)"));
                                         ui.checkbox(
                                             &mut self.mask.presence,
-                                            "Presence (Texture/Clarity/Dehaze)",
+                                            tr("Presence (Texture/Clarity/Dehaze)"),
                                         );
                                         ui.end_row();
 
-                                        ui.checkbox(&mut self.mask.tone_curve, "Tone Curve");
-                                        ui.checkbox(&mut self.mask.hsl, "HSL Color Mixer");
+                                        ui.checkbox(&mut self.mask.tone_curve, tr("Tone Curve"));
+                                        ui.checkbox(&mut self.mask.hsl, tr("HSL Color Mixer"));
                                         ui.end_row();
 
                                         ui.checkbox(
                                             &mut self.mask.color_grading,
-                                            "3-Way Color Grading",
+                                            tr("3-Way Color Grading"),
                                         );
-                                        ui.checkbox(&mut self.mask.bw, "Black & White");
+                                        ui.checkbox(&mut self.mask.bw, tr("Black & White"));
                                         ui.end_row();
 
                                         ui.checkbox(
                                             &mut self.mask.detail,
-                                            "Detail (Sharpen/Denoise)",
+                                            tr("Detail (Sharpen/Denoise)"),
                                         );
-                                        ui.checkbox(&mut self.mask.optics, "Lens Optics");
+                                        ui.checkbox(&mut self.mask.optics, tr("Lens Optics"));
                                         ui.end_row();
 
-                                        ui.checkbox(&mut self.mask.geometry, "Crop & Geometry");
+                                        ui.checkbox(&mut self.mask.geometry, tr("Crop & Geometry"));
                                         ui.checkbox(
                                             &mut self.mask.effects,
-                                            "Effects (Vignette/Grain)",
+                                            tr("Effects (Vignette/Grain)"),
                                         );
                                         ui.end_row();
 
                                         ui.checkbox(
                                             &mut self.mask.calibration,
-                                            "Camera Calibration",
+                                            tr("Camera Calibration"),
                                         );
-                                        ui.checkbox(&mut self.mask.masks, "Local & AI Masks");
+                                        ui.checkbox(&mut self.mask.masks, tr("Local & AI Masks"));
                                         ui.end_row();
                                     });
                             });
@@ -259,20 +258,20 @@ impl CopyPasteDialogState {
                     _ => selected_groups > 0,
                 };
                 let primary_label = match &self.mode {
-                    CopyPasteMode::Copy => "  Copy Settings  ".to_owned(),
-                    CopyPasteMode::PasteToCurrent => "  Paste Settings  ".to_owned(),
+                    CopyPasteMode::Copy => tr("  Copy Settings  ").to_owned(),
+                    CopyPasteMode::PasteToCurrent => tr("  Paste Settings  ").to_owned(),
                     CopyPasteMode::SyncToTarget { target_count, .. } => {
                         if *target_count == 1 {
-                            "  Sync to 1 Photo  ".to_owned()
+                            tr("  Sync to 1 Photo  ").to_owned()
                         } else {
-                            format!("  Sync to {target_count} Photos  ")
+                            tr_format!("  Sync to {0} Photos  ", target_count)
                         }
                     }
                 };
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("{selected_groups} / 14 groups selected"))
+                        RichText::new(tr_format!("{0} / 14 groups selected", selected_groups))
                             .monospace()
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
@@ -292,7 +291,7 @@ impl CopyPasteDialogState {
                             });
                             close = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -404,7 +403,8 @@ impl BatchRenameDialogState {
             .fill(theme::BG_PANEL)
             .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
-        egui::Window::new("Batch Rename Photos")
+        egui::Window::new(tr("Batch Rename Photos"))
+            .id(egui::Id::unique("rawr_batch_rename_modal"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
@@ -415,16 +415,16 @@ impl BatchRenameDialogState {
                 ui.set_min_width(612.0);
 
                 // Template & Sequence controls
-                section_label(ui, "FILENAME TEMPLATE");
+                section_label(ui, tr("FILENAME TEMPLATE"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Template").color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Template")).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::TextEdit::singleline(&mut self.template)
                             .hint_text("{date}_{orig}_{seq:04}")
                             .desired_width(360.0),
                     );
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Start #").color(theme::TEXT_MUTED));
+                    ui.label(RichText::new(tr("Start #")).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.start_seq)
                             .range(0..=999_999)
@@ -435,7 +435,7 @@ impl BatchRenameDialogState {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Insert token:")
+                        RichText::new(tr("Insert token:"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
@@ -461,7 +461,7 @@ impl BatchRenameDialogState {
                 ui.add_space(10.0);
                 section_label(
                     ui,
-                    &format!("LIVE PREVIEW ({preview_count} PHOTO(S))"),
+                    &tr_format!("LIVE PREVIEW ({0} PHOTO(S))", preview_count),
                 );
 
                 let table_max_h = (ctx.content_rect().height() - 290.0).max(200.0);
@@ -476,7 +476,7 @@ impl BatchRenameDialogState {
                             ui.add_sized(
                                 [230.0, 16.0],
                                 egui::Label::new(
-                                    RichText::new("Original Name")
+                                    RichText::new(tr("Original Name"))
                                         .size(10.5)
                                         .strong()
                                         .color(theme::TEXT_MUTED),
@@ -485,22 +485,20 @@ impl BatchRenameDialogState {
                             ui.add_sized(
                                 [20.0, 16.0],
                                 egui::Label::new(
-                                    RichText::new("->")
-                                        .size(10.5)
-                                        .color(theme::TEXT_MUTED),
+                                    RichText::new("->").size(10.5).color(theme::TEXT_MUTED),
                                 ),
                             );
                             ui.add_sized(
                                 [250.0, 16.0],
                                 egui::Label::new(
-                                    RichText::new("New Name")
+                                    RichText::new(tr("New Name"))
                                         .size(10.5)
                                         .strong()
                                         .color(theme::TEXT_MUTED),
                                 ),
                             );
                             ui.label(
-                                RichText::new("Status")
+                                RichText::new(tr("Status"))
                                     .size(10.5)
                                     .strong()
                                     .color(theme::TEXT_MUTED),
@@ -512,7 +510,7 @@ impl BatchRenameDialogState {
                             ui.add_space(16.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("No photos selected for renaming.")
+                                    RichText::new(tr("No photos selected for renaming."))
                                         .size(11.5)
                                         .color(theme::TEXT_MUTED),
                                 );
@@ -572,7 +570,7 @@ impl BatchRenameDialogState {
                                                     .inner_margin(Margin::symmetric(6, 1))
                                                     .show(ui, |ui| {
                                                         ui.label(
-                                                            RichText::new("Conflict")
+                                                            RichText::new(tr("Conflict"))
                                                                 .size(10.0)
                                                                 .strong()
                                                                 .color(Color32::WHITE),
@@ -580,13 +578,13 @@ impl BatchRenameDialogState {
                                                     });
                                             } else if row.old_name == row.new_name {
                                                 ui.label(
-                                                    RichText::new("Unchanged")
+                                                    RichText::new(tr("Unchanged"))
                                                         .size(10.0)
                                                         .color(theme::TEXT_MUTED),
                                                 );
                                             } else {
                                                 ui.label(
-                                                    RichText::new("Ready")
+                                                    RichText::new(tr("Ready"))
                                                         .size(10.0)
                                                         .color(COLOR_READY),
                                                 );
@@ -607,8 +605,9 @@ impl BatchRenameDialogState {
                 ui.horizontal(|ui| {
                     if conflict_count > 0 {
                         ui.label(
-                            RichText::new(format!(
-                                "{conflict_count} filename conflict(s) - add {{seq:04}} or adjust template."
+                            RichText::new(tr_format!(
+                                "{0} filename conflict(s) - add {seq:04} or adjust template.",
+                                conflict_count
                             ))
                             .size(11.0)
                             .strong()
@@ -616,23 +615,25 @@ impl BatchRenameDialogState {
                         );
                     } else if self.template.trim().is_empty() {
                         ui.label(
-                            RichText::new("Enter a filename template.")
+                            RichText::new(tr("Enter a filename template."))
                                 .size(11.0)
                                 .color(theme::TEXT_MUTED),
                         );
                     } else {
                         ui.label(
-                            RichText::new("Sidecars (.xmp, .rawr.json), albums, and stacks stay synced.")
-                                .size(10.5)
-                                .color(theme::TEXT_MUTED),
+                            RichText::new(tr(
+                                "Sidecars (.xmp, .rawr.json), albums, and stacks stay synced.",
+                            ))
+                            .size(10.5)
+                            .color(theme::TEXT_MUTED),
                         );
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let rename_label = if preview_count == 1 {
-                            "  Rename 1 Photo  ".to_owned()
+                            tr("  Rename 1 Photo  ").to_owned()
                         } else {
-                            format!("  Rename {preview_count} Photos  ")
+                            tr_format!("  Rename {0} Photos  ", preview_count)
                         };
                         let btn = egui::Button::new(
                             RichText::new(rename_label).strong().color(Color32::WHITE),
@@ -643,7 +644,7 @@ impl BatchRenameDialogState {
                             self.cached_key = None;
                             close = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -760,9 +761,9 @@ impl SmartCollectionDialogState {
         let mut action: Option<SmartCollectionDialogAction> = None;
 
         let title = if self.editing_id.is_some() {
-            "Edit Smart Album"
+            tr("Edit Smart Album")
         } else {
-            "New Smart Album"
+            tr("New Smart Album")
         };
 
         let window_frame = egui::Frame::window(&ctx.global_style())
@@ -789,30 +790,32 @@ impl SmartCollectionDialogState {
                     .max_height(body_max_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        section_label(ui, "COLLECTION DETAILS");
+                        section_label(ui, tr("COLLECTION DETAILS"));
                         egui::Grid::new("rawr_smart_collection_name_grid")
                             .num_columns(2)
                             .spacing([14.0, 8.0])
                             .min_col_width(120.0)
                             .show(ui, |ui| {
-                                ui.label(RichText::new("Collection Name").color(theme::TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(tr("Collection Name")).color(theme::TEXT_MUTED),
+                                );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.name)
-                                        .hint_text("e.g. 5-Star Portraits")
+                                        .hint_text(tr("e.g. 5-Star Portraits"))
                                         .desired_width(300.0),
                                 );
                                 ui.end_row();
                             });
 
                         ui.add_space(10.0);
-                        section_label(ui, "CURATION RULES");
+                        section_label(ui, tr("CURATION RULES"));
                         egui::Grid::new("rawr_smart_collection_curation_grid")
                             .num_columns(2)
                             .spacing([14.0, 8.0])
                             .min_col_width(120.0)
                             .show(ui, |ui| {
                                 // Min Rating (0-5 stars)
-                                ui.label(RichText::new("Min Rating").color(theme::TEXT_MUTED));
+                                ui.label(RichText::new(tr("Min Rating")).color(theme::TEXT_MUTED));
                                 ui.horizontal(|ui| {
                                     for star in 1u8..=5 {
                                         let lit = self.rule.min_rating >= star;
@@ -826,8 +829,9 @@ impl SmartCollectionDialogState {
                                             lit,
                                         );
                                         if resp
-                                            .on_hover_text(format!(
-                                                "Minimum {star} star(s) (click active to clear)"
+                                            .on_hover_text(tr_format!(
+                                                "Minimum {0} star(s) (click active to clear)",
+                                                star
                                             ))
                                             .clicked()
                                         {
@@ -840,7 +844,7 @@ impl SmartCollectionDialogState {
                                     }
                                     ui.add_space(6.0);
                                     let rating_label = if self.rule.min_rating == 0 {
-                                        "Any".to_owned()
+                                        tr("Any").to_owned()
                                     } else {
                                         format!("{} +", self.rule.min_rating)
                                     };
@@ -853,7 +857,7 @@ impl SmartCollectionDialogState {
                                     if self.rule.min_rating > 0
                                         && ui
                                             .small_button("×")
-                                            .on_hover_text("Clear minimum rating")
+                                            .on_hover_text(tr("Clear minimum rating"))
                                             .clicked()
                                     {
                                         self.rule.min_rating = 0;
@@ -862,17 +866,17 @@ impl SmartCollectionDialogState {
                                 ui.end_row();
 
                                 // Pick Flag filter
-                                ui.label(RichText::new("Pick Flag").color(theme::TEXT_MUTED));
+                                ui.label(RichText::new(tr("Pick Flag")).color(theme::TEXT_MUTED));
                                 ui.horizontal(|ui| {
                                     for (flag_opt, label, tint) in [
-                                        (None, "Any", theme::TEXT_PRIMARY),
-                                        (Some(PickFlag::Picked), "Picked", COLOR_PICKED),
+                                        (None, tr("Any"), theme::TEXT_PRIMARY),
+                                        (Some(PickFlag::Picked), tr("Picked"), COLOR_PICKED),
                                         (
                                             Some(PickFlag::Unflagged),
-                                            "Unflagged",
+                                            tr("Unflagged"),
                                             theme::TEXT_PRIMARY,
                                         ),
-                                        (Some(PickFlag::Rejected), "Rejected", COLOR_REJECTED),
+                                        (Some(PickFlag::Rejected), tr("Rejected"), COLOR_REJECTED),
                                     ] {
                                         let selected = self.rule.flag == flag_opt;
                                         let text = if selected {
@@ -891,11 +895,11 @@ impl SmartCollectionDialogState {
                                 ui.end_row();
 
                                 // Color Label filter (Any + 5 painted swatches)
-                                ui.label(RichText::new("Color Label").color(theme::TEXT_MUTED));
+                                ui.label(RichText::new(tr("Color Label")).color(theme::TEXT_MUTED));
                                 ui.horizontal(|ui| {
                                     let any_selected = self.rule.color_label.is_none();
                                     if ui
-                                        .add(egui::Button::selectable(any_selected, "Any"))
+                                        .add(egui::Button::selectable(any_selected, tr("Any")))
                                         .clicked()
                                     {
                                         self.rule.color_label = None;
@@ -923,7 +927,7 @@ impl SmartCollectionDialogState {
                                                 Stroke::new(1.6, Color32::WHITE),
                                             );
                                         }
-                                        let tip = label.to_xmp_str().unwrap_or("Color");
+                                        let tip = label.to_xmp_str().map(tr).unwrap_or(tr("Color"));
                                         if resp.on_hover_text(tip).clicked() {
                                             self.rule.color_label =
                                                 if selected { None } else { Some(label) };
@@ -935,45 +939,49 @@ impl SmartCollectionDialogState {
                                 ui.label("");
                                 ui.checkbox(
                                     &mut self.rule.edited_only,
-                                    "Edited Only (has non-neutral adjustments)",
+                                    tr("Edited Only (has non-neutral adjustments)"),
                                 );
                                 ui.end_row();
                             });
 
                         ui.add_space(10.0);
-                        section_label(ui, "METADATA & EXIF RULES");
+                        section_label(ui, tr("METADATA & EXIF RULES"));
                         egui::Grid::new("rawr_smart_collection_meta_grid")
                             .num_columns(2)
                             .spacing([14.0, 8.0])
                             .min_col_width(120.0)
                             .show(ui, |ui| {
-                                ui.label(RichText::new("Camera contains").color(theme::TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(tr("Camera contains")).color(theme::TEXT_MUTED),
+                                );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.camera_input)
-                                        .hint_text("e.g. Sony, A7R, Fuji")
+                                        .hint_text(tr("e.g. Sony, A7R, Fuji"))
                                         .desired_width(300.0),
                                 );
                                 ui.end_row();
 
-                                ui.label(RichText::new("Lens contains").color(theme::TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(tr("Lens contains")).color(theme::TEXT_MUTED),
+                                );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.lens_input)
-                                        .hint_text("e.g. 35mm, 24-70")
+                                        .hint_text(tr("e.g. 35mm, 24-70"))
                                         .desired_width(300.0),
                                 );
                                 ui.end_row();
 
-                                ui.label(RichText::new("Keyword").color(theme::TEXT_MUTED));
+                                ui.label(RichText::new(tr("Keyword")).color(theme::TEXT_MUTED));
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.keyword_input)
-                                        .hint_text("e.g. portfolio, landscape")
+                                        .hint_text(tr("e.g. portfolio, landscape"))
                                         .desired_width(300.0),
                                 );
                                 ui.end_row();
 
-                                ui.label(RichText::new("ISO Range").color(theme::TEXT_MUTED));
+                                ui.label(RichText::new(tr("ISO Range")).color(theme::TEXT_MUTED));
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut self.min_iso_enabled, "Min ISO");
+                                    ui.checkbox(&mut self.min_iso_enabled, tr("Min ISO"));
                                     ui.add_enabled(
                                         self.min_iso_enabled,
                                         egui::DragValue::new(&mut self.min_iso)
@@ -981,7 +989,7 @@ impl SmartCollectionDialogState {
                                             .speed(50.0),
                                     );
                                     ui.add_space(10.0);
-                                    ui.checkbox(&mut self.max_iso_enabled, "Max ISO");
+                                    ui.checkbox(&mut self.max_iso_enabled, tr("Max ISO"));
                                     ui.add_enabled(
                                         self.max_iso_enabled,
                                         egui::DragValue::new(&mut self.max_iso)
@@ -1003,21 +1011,21 @@ impl SmartCollectionDialogState {
                     self.min_iso_enabled && self.max_iso_enabled && self.min_iso > self.max_iso;
                 let can_save = !trimmed_name.is_empty() && !iso_invalid;
                 let primary_label = if self.editing_id.is_some() {
-                    "  Save Changes  "
+                    tr("  Save Changes  ")
                 } else {
-                    "  Create Smart Album  "
+                    tr("  Create Smart Album  ")
                 };
 
                 ui.horizontal(|ui| {
                     if iso_invalid {
                         ui.label(
-                            RichText::new("Min ISO must be <= Max ISO.")
+                            RichText::new(tr("Min ISO must be <= Max ISO."))
                                 .size(11.0)
                                 .color(COLOR_CONFLICT),
                         );
                     } else if trimmed_name.is_empty() {
                         ui.label(
-                            RichText::new("Enter a name for this Smart Album.")
+                            RichText::new(tr("Enter a name for this Smart Album."))
                                 .size(11.0)
                                 .color(theme::TEXT_MUTED),
                         );
@@ -1045,7 +1053,7 @@ impl SmartCollectionDialogState {
                             });
                             close = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -1119,7 +1127,7 @@ impl AutoStackDialogState {
             .fill(theme::BG_PANEL)
             .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
-        egui::Window::new("Auto-Stack by Capture Time")
+        egui::Window::new(tr("Auto-Stack by Capture Time"))
             .id(egui::Id::unique("rawr_auto_stack_modal"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1131,7 +1139,7 @@ impl AutoStackDialogState {
                 ui.set_min_width(412.0);
                 ui.set_max_width(420.0);
 
-                section_label(ui, "TIME THRESHOLD");
+                section_label(ui, tr("TIME THRESHOLD"));
                 egui::Frame::new()
                     .fill(theme::BG_SURFACE)
                     .corner_radius(CornerRadius::same(6))
@@ -1140,16 +1148,14 @@ impl AutoStackDialogState {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
-                            RichText::new(format!(
-                                "Group adjacent photos among {entry_count} visible shot(s) captured within the time gap below:"
-                            ))
+                            RichText::new(tr_format!("Group adjacent photos among {0} visible shot(s) captured within the time gap below:", entry_count))
                             .size(11.5)
                             .color(theme::TEXT_PRIMARY),
                         );
                         ui.add_space(8.0);
 
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("Max Gap").color(theme::TEXT_MUTED));
+                            ui.label(RichText::new(tr("Max Gap")).color(theme::TEXT_MUTED));
                             ui.add(
                                 egui::Slider::new(&mut self.max_gap_secs, 1..=120)
                                     .suffix(" s")
@@ -1160,12 +1166,12 @@ impl AutoStackDialogState {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Presets:")
+                                RichText::new(tr("Presets:"))
                                     .size(11.0)
                                     .color(theme::TEXT_MUTED),
                             );
                             for (label, secs) in
-                                [("2s Burst", 2), ("5s Bracket", 5), ("15s Scene", 15), ("60s Set", 60)]
+                                [(tr("2s Burst"), 2), (tr("5s Bracket"), 5), (tr("15s Scene"), 15), (tr("60s Set"), 60)]
                             {
                                 let active = self.max_gap_secs == secs;
                                 if ui.selectable_label(active, label).clicked() {
@@ -1182,15 +1188,15 @@ impl AutoStackDialogState {
                 let can_stack = entry_count >= 2;
                 ui.horizontal(|ui| {
                     let hint = if can_stack {
-                        format!("Scans {entry_count} photos by EXIF capture time.")
+                        tr_format!("Scans {0} photos by EXIF capture time.", entry_count)
                     } else {
-                        "Need at least 2 photos in view to stack.".to_owned()
+                        tr("Need at least 2 photos in view to stack.").to_owned()
                     };
                     ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_MUTED));
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let btn = egui::Button::new(
-                            RichText::new("  Auto-Stack  ")
+                            RichText::new(tr("  Auto-Stack  "))
                                 .strong()
                                 .color(Color32::WHITE),
                         )
@@ -1199,7 +1205,7 @@ impl AutoStackDialogState {
                             confirmed = Some(self.max_gap_secs.clamp(1, 120));
                             close = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -1235,7 +1241,7 @@ pub enum AiCullDialogAction {
 /// Modal displaying AI Focus/Blink culling scores or perceptual Duplicate groups.
 pub struct AiCullResultsDialogState {
     pub open: bool,
-    pub title: String,
+    is_duplicate_mode: bool,
     pub focus_entries: Vec<FocusCullEntry>,
     pub duplicate_groups: Vec<Vec<PathBuf>>,
 }
@@ -1250,21 +1256,21 @@ impl AiCullResultsDialogState {
     pub fn new() -> Self {
         Self {
             open: false,
-            title: "AI Cull Results".to_owned(),
+            is_duplicate_mode: false,
             focus_entries: Vec::new(),
             duplicate_groups: Vec::new(),
         }
     }
 
     pub fn open_focus_results(&mut self, entries: Vec<FocusCullEntry>) {
-        self.title = "AI Focus & Blink Analysis".to_owned();
+        self.is_duplicate_mode = false;
         self.focus_entries = entries;
         self.duplicate_groups.clear();
         self.open = true;
     }
 
     pub fn open_duplicate_results(&mut self, groups: Vec<Vec<PathBuf>>) {
-        self.title = "Duplicate & Similar Photo Groups".to_owned();
+        self.is_duplicate_mode = true;
         self.duplicate_groups = groups;
         self.focus_entries.clear();
         self.open = true;
@@ -1286,10 +1292,14 @@ impl AiCullResultsDialogState {
             .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
         let body_max_h = (ctx.content_rect().height() - 250.0).clamp(220.0, 480.0);
-        let is_duplicate_mode = !self.duplicate_groups.is_empty()
-            || self.title.to_ascii_lowercase().contains("duplicate");
+        let is_duplicate_mode = self.is_duplicate_mode;
+        let title = if is_duplicate_mode {
+            tr("Duplicate & Similar Photo Groups")
+        } else {
+            tr("AI Focus & Blink Analysis")
+        };
 
-        egui::Window::new(self.title.as_str())
+        egui::Window::new(title)
             .id(egui::Id::unique("rawr_ai_cull_results_modal"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1322,14 +1332,14 @@ impl AiCullResultsDialogState {
                         if !is_duplicate_mode {
                             section_label(
                                 ui,
-                                &format!(
-                                    "FOCUS & BLINK REPORT ({} ANALYZED)",
+                                &tr_format!(
+                                    "FOCUS & BLINK REPORT ({0} ANALYZED)",
                                     self.focus_entries.len()
                                 ),
                             );
                             if self.focus_entries.is_empty() {
                                 ui.label(
-                                    RichText::new("No focus analysis entries available.")
+                                    RichText::new(tr("No focus analysis entries available."))
                                         .size(11.5)
                                         .color(theme::TEXT_MUTED),
                                 );
@@ -1358,9 +1368,12 @@ impl AiCullResultsDialogState {
                                                 ui.add_sized(
                                                     [78.0, 20.0],
                                                     egui::Label::new(
-                                                        RichText::new(format!(
-                                                            "Score {:.1}",
-                                                            entry.focus_score
+                                                        RichText::new(tr_format!(
+                                                            "Score {0}",
+                                                            format_args!(
+                                                                "{:.1}",
+                                                                entry.focus_score
+                                                            )
                                                         ))
                                                         .monospace()
                                                         .size(10.5)
@@ -1371,7 +1384,7 @@ impl AiCullResultsDialogState {
                                                 if entry.is_blurry {
                                                     status_pill(
                                                         ui,
-                                                        "Blurry",
+                                                        tr("Blurry"),
                                                         COLOR_CONFLICT_BG,
                                                         Color32::WHITE,
                                                     );
@@ -1379,7 +1392,7 @@ impl AiCullResultsDialogState {
                                                 if entry.possible_blink {
                                                     status_pill(
                                                         ui,
-                                                        "Blink?",
+                                                        tr("Blink?"),
                                                         COLOR_AMBER_BG,
                                                         Color32::WHITE,
                                                     );
@@ -1387,7 +1400,7 @@ impl AiCullResultsDialogState {
                                                 if !entry.is_blurry && !entry.possible_blink {
                                                     status_pill(
                                                         ui,
-                                                        "Sharp",
+                                                        tr("Sharp"),
                                                         theme::BG_SURFACE,
                                                         COLOR_READY,
                                                     );
@@ -1396,7 +1409,7 @@ impl AiCullResultsDialogState {
                                                 ui.with_layout(
                                                     egui::Layout::right_to_left(Align::Center),
                                                     |ui| {
-                                                        if ui.small_button("Select").clicked() {
+                                                        if ui.small_button(tr("Select")).clicked() {
                                                             action = Some(
                                                                 AiCullDialogAction::SelectPaths(
                                                                     vec![entry.path.clone()],
@@ -1413,16 +1426,16 @@ impl AiCullResultsDialogState {
                         } else {
                             section_label(
                                 ui,
-                                &format!(
-                                    "SIMILARITY GROUPS ({} FOUND)",
+                                &tr_format!(
+                                    "SIMILARITY GROUPS ({0} FOUND)",
                                     self.duplicate_groups.len()
                                 ),
                             );
                             if self.duplicate_groups.is_empty() {
                                 ui.label(
-                                    RichText::new(
+                                    RichText::new(tr(
                                         "No duplicate or burst-similar groups were detected.",
-                                    )
+                                    ))
                                     .size(11.5)
                                     .color(theme::TEXT_MUTED),
                                 );
@@ -1437,8 +1450,8 @@ impl AiCullResultsDialogState {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new(format!(
-                                                        "Group #{} ({} photos)",
+                                                    RichText::new(tr_format!(
+                                                        "Group #{0} ({1} photos)",
                                                         idx + 1,
                                                         group.len()
                                                     ))
@@ -1450,9 +1463,11 @@ impl AiCullResultsDialogState {
                                                     egui::Layout::right_to_left(Align::Center),
                                                     |ui| {
                                                         let btn = egui::Button::new(
-                                                            RichText::new("Select Duplicate Group")
-                                                                .size(10.5)
-                                                                .color(Color32::WHITE),
+                                                            RichText::new(tr(
+                                                                "Select Duplicate Group",
+                                                            ))
+                                                            .size(10.5)
+                                                            .color(Color32::WHITE),
                                                         )
                                                         .small()
                                                         .fill(theme::ACCENT_INDIGO);
@@ -1499,8 +1514,8 @@ impl AiCullResultsDialogState {
                 ui.horizontal(|ui| {
                     if !is_duplicate_mode {
                         ui.label(
-                            RichText::new(format!(
-                                "{} blurry  |  {} possible blink",
+                            RichText::new(tr_format!(
+                                "{0} blurry  |  {1} possible blink",
                                 blurry_paths.len(),
                                 blink_count
                             ))
@@ -1515,8 +1530,8 @@ impl AiCullResultsDialogState {
                     } else {
                         let total_dups: usize = self.duplicate_groups.iter().map(Vec::len).sum();
                         ui.label(
-                            RichText::new(format!(
-                                "{} group(s)  |  {} photo(s)",
+                            RichText::new(tr_format!(
+                                "{0} group(s)  |  {1} photo(s)",
                                 self.duplicate_groups.len(),
                                 total_dups
                             ))
@@ -1527,12 +1542,12 @@ impl AiCullResultsDialogState {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Close").clicked() {
+                        if ui.button(tr("Close")).clicked() {
                             close = true;
                         }
                         if !is_duplicate_mode {
                             let reject_btn = egui::Button::new(
-                                RichText::new("  Flag Blurry as Rejected (X)  ")
+                                RichText::new(tr("  Flag Blurry as Rejected (X)  "))
                                     .strong()
                                     .color(Color32::WHITE),
                             )
@@ -1624,7 +1639,7 @@ impl TetherSetupDialogState {
 
         let body_max_h = (ctx.content_rect().height() - 260.0).clamp(200.0, 420.0);
 
-        egui::Window::new("Tethered Capture Setup")
+        egui::Window::new(tr("Tethered Capture Setup"))
             .id(egui::Id::unique("rawr_tether_setup_modal"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1642,7 +1657,7 @@ impl TetherSetupDialogState {
                     .max_height(body_max_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        section_label(ui, "SESSION CONFIGURATION");
+                        section_label(ui, tr("SESSION CONFIGURATION"));
                         egui::Frame::new()
                             .fill(theme::BG_SURFACE)
                             .corner_radius(CornerRadius::same(6))
@@ -1655,17 +1670,17 @@ impl TetherSetupDialogState {
                                     .min_col_width(116.0)
                                     .show(ui, |ui| {
                                         ui.label(
-                                            RichText::new("Session Name").color(theme::TEXT_MUTED),
+                                            RichText::new(tr("Session Name")).color(theme::TEXT_MUTED),
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.session_name)
-                                                .hint_text("Studio Session")
+                                                .hint_text(tr("Studio Session"))
                                                 .desired_width(336.0),
                                         );
                                         ui.end_row();
 
                                         ui.label(
-                                            RichText::new("Capture Folder")
+                                            RichText::new(tr("Capture Folder"))
                                                 .color(theme::TEXT_MUTED),
                                         );
                                         ui.horizontal(|ui| {
@@ -1673,15 +1688,15 @@ impl TetherSetupDialogState {
                                                 self.capture_dir.display().to_string();
                                             let resp = ui.add(
                                                 egui::TextEdit::singleline(&mut dir_str)
-                                                    .hint_text("Choose watched capture directory...")
+                                                    .hint_text(tr("Choose watched capture directory..."))
                                                     .desired_width(256.0),
                                             );
                                             if resp.changed() {
                                                 self.capture_dir = PathBuf::from(dir_str.trim());
                                             }
-                                            if ui.button("Browse...").clicked()
+                                            if ui.button(tr("Browse...")).clicked()
                                                 && let Some(folder) = rfd::FileDialog::new()
-                                                    .set_title("Choose Tether Capture Folder")
+                                                    .set_title(tr("Choose Tether Capture Folder"))
                                                     .pick_folder()
                                             {
                                                 self.capture_dir = folder;
@@ -1690,13 +1705,13 @@ impl TetherSetupDialogState {
                                         ui.end_row();
 
                                         ui.label(
-                                            RichText::new("Trigger Command")
+                                            RichText::new(tr("Trigger Command"))
                                                 .color(theme::TEXT_MUTED),
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut self.trigger_command)
                                                 .hint_text(
-                                                    "Optional CLI e.g. gphoto2 --capture-image-and-download",
+                                                    tr("Optional CLI e.g. gphoto2 --capture-image-and-download"),
                                                 )
                                                 .desired_width(336.0),
                                         );
@@ -1705,7 +1720,7 @@ impl TetherSetupDialogState {
                                         ui.label("");
                                         ui.checkbox(
                                             &mut self.auto_develop,
-                                            "Auto-open each incoming capture in Develop",
+                                            tr("Auto-open each incoming capture in Develop"),
                                         );
                                         ui.end_row();
                                     });
@@ -1721,17 +1736,17 @@ impl TetherSetupDialogState {
 
                 ui.horizontal(|ui| {
                     let hint = if trimmed_name.is_empty() {
-                        "Enter a session name."
+                        tr("Enter a session name.")
                     } else if self.capture_dir.as_os_str().is_empty() {
-                        "Choose a capture folder to watch."
+                        tr("Choose a capture folder to watch.")
                     } else {
-                        "Watches capture folder live for incoming RAW/JPEG shots."
+                        tr("Watches capture folder live for incoming RAW/JPEG shots.")
                     };
                     ui.label(RichText::new(hint).size(11.0).color(theme::TEXT_MUTED));
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let btn = egui::Button::new(
-                            RichText::new("  Start Tether Session  ")
+                            RichText::new(tr("  Start Tether Session  "))
                                 .strong()
                                 .color(Color32::WHITE),
                         )
@@ -1745,7 +1760,7 @@ impl TetherSetupDialogState {
                             ));
                             close = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             close = true;
                         }
                     });
@@ -1843,6 +1858,49 @@ mod tests {
         });
         assert!(!output.shapes.is_empty());
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn empty_cull_reports_keep_the_requested_mode_in_every_language() {
+        let ctx = egui::Context::default();
+        crate::i18n::install_fonts(&ctx, "en");
+        let mut dialog = AiCullResultsDialogState::new();
+        let render = |dialog: &mut AiCullResultsDialogState| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                dialog.show(ui.ctx());
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        dialog.open_duplicate_results(Vec::new());
+        // Let egui measure the window before checking its visible contents.
+        render(&mut dialog);
+        for language in &crate::i18n::LANGUAGES {
+            crate::i18n::select(Some(language.code));
+            for duplicates in [true, false] {
+                let (title, empty) = if duplicates {
+                    dialog.open_duplicate_results(Vec::new());
+                    (
+                        "Duplicate & Similar Photo Groups",
+                        "No duplicate or burst-similar groups were detected.",
+                    )
+                } else {
+                    dialog.open_focus_results(Vec::new());
+                    (
+                        "AI Focus & Blink Analysis",
+                        "No focus analysis entries available.",
+                    )
+                };
+                let shapes = render(&mut dialog);
+                for expected in [tr(title), tr(empty)] {
+                    let found = shapes.iter().any(|clipped| {
+                        matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == expected)
+                    });
+                    assert!(found, "{} missing {expected}", language.code);
+                }
+            }
+        }
+        crate::i18n::select(Some("en"));
     }
 
     #[test]

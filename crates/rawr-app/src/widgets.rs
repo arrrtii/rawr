@@ -3,6 +3,7 @@
 //! interactive Fritsch-Carlson tone curve editor, 3-way color grading wheel, and
 //! inline curation bar (flag, star rating, color label).
 
+use crate::i18n::tr;
 use crate::theme;
 use egui::{
     Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
@@ -27,6 +28,28 @@ pub enum TrackStyle {
     Gradient(Color32, Color32),
 }
 
+/// Draw a single line inside a custom widget. Callers can expose elided text on hover.
+pub fn paint_label(
+    painter: &egui::Painter,
+    rect: Rect,
+    align: egui::Align2,
+    label: &str,
+    size: f32,
+    color: Color32,
+) -> bool {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
+        egui::FontId::proportional(size),
+        color,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(1.0));
+    let galley = painter.layout_job(job);
+    let elided = galley.elided;
+    let pos = align.align_size_within_rect(galley.size(), rect).min;
+    painter.with_clip_rect(rect).galley(pos, galley, color);
+    elided
+}
+
 /// A single inspector row. Double-click any column to reset the adjustment.
 #[allow(clippy::too_many_arguments)]
 pub fn darkroom_slider(
@@ -39,7 +62,11 @@ pub fn darkroom_slider(
     suffix: &str,
     track_style: TrackStyle,
 ) -> SliderResult {
-    const LABEL_W: f32 = 68.0;
+    let label_width: f32 = if crate::i18n::current().code == "en" {
+        68.0
+    } else {
+        92.0
+    };
     const VALUE_W: f32 = 44.0;
     const MIN_TRACK_W: f32 = 64.0;
     const PAD: f32 = 8.0;
@@ -48,7 +75,7 @@ pub fn darkroom_slider(
     let min_width = VALUE_W + MIN_TRACK_W + 2.0 * PAD;
     let width = ui.available_width().max(min_width);
     let (id, row) = ui.allocate_space(Vec2::new(width, 20.0));
-    let label_rect = row.with_max_x(row.left() + LABEL_W.min(width - min_width));
+    let label_rect = row.with_max_x(row.left() + label_width.min(width - min_width));
     let value_rect = row.with_min_x(row.right() - VALUE_W);
     let track_rect = row
         .with_min_x(label_rect.right())
@@ -121,22 +148,18 @@ pub fn darkroom_slider(
         } else {
             theme::TEXT_MUTED
         };
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            label.to_owned(),
-            egui::FontId::proportional(11.0),
+        if paint_label(
+            &painter,
+            label_rect,
+            egui::Align2::RIGHT_CENTER,
+            label,
+            11.,
             label_color,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(label_rect.width());
-        let galley = painter.layout_job(job);
-        if galley.elided {
-            label_resp.on_hover_text(format!("{label}\nDouble-click to reset"));
+        ) {
+            label_resp.on_hover_text(tr_format!("{0}\nDouble-click to reset", label));
         } else {
-            label_resp.on_hover_text("Double-click to reset");
+            label_resp.on_hover_text(tr("Double-click to reset"));
         }
-        let pos = egui::Align2::RIGHT_CENTER
-            .anchor_size(label_rect.right_center(), galley.size())
-            .min;
-        painter.galley(pos, galley, label_color);
 
         if let Some(mut buf) = edit_buf.take() {
             let just_opened = !is_editing_value;
@@ -225,7 +248,7 @@ pub fn darkroom_slider(
                     readout = layout(format!("{}{magnitude}", sign.trim()));
                 }
             }
-            vr.on_hover_text(format!("{formatted}\nClick to enter a value"));
+            vr.on_hover_text(tr_format!("{0}\nClick to enter a value", formatted));
             let pos = egui::Align2::RIGHT_CENTER
                 .anchor_size(value_rect.right_center(), readout.size())
                 .min;
@@ -426,7 +449,7 @@ pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bo
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "No image loaded",
+                tr("No image loaded"),
                 egui::FontId::proportional(11.5),
                 theme::TEXT_MUTED,
             );
@@ -484,10 +507,7 @@ pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bo
         }
     }
 
-    response.on_hover_text(format!(
-        "Click (or press J) to toggle clipping overlay\nShadows clipped: {:.2}%  |  Highlights clipped: {:.2}%",
-        hist.shadow_clip_pct, hist.highlight_clip_pct
-    ))
+    response.on_hover_text(tr_format!("Click (or press J) to toggle clipping overlay\nShadows clipped: {0}%  |  Highlights clipped: {1}%", format_args!("{:.2}", hist.shadow_clip_pct), format_args!("{:.2}", hist.highlight_clip_pct)))
 }
 
 /// Draw a down-facing disclosure arrow for an open section, or a right-facing one when closed.
@@ -753,7 +773,7 @@ pub fn tone_curve_editor(
         }
 
         response.on_hover_text(
-            "Click to add point | Drag to adjust\nRight-click or double-click interior point to remove",
+            tr("Click to add point | Drag to adjust\nRight-click or double-click interior point to remove"),
         );
     });
 
@@ -791,7 +811,7 @@ pub fn color_wheel_widget(ui: &mut Ui, title: &str, wheel: &mut ColorWheel) -> S
             changed = true;
             committed = true;
         }
-        title_lbl.on_hover_text("Double-click to reset wheel");
+        title_lbl.on_hover_text(tr("Double-click to reset wheel"));
 
         // Circular hue/saturation wheel
         let (rect, response) =
@@ -912,9 +932,11 @@ pub fn color_wheel_widget(ui: &mut Ui, title: &str, wheel: &mut ColorWheel) -> S
             painter.circle(puck, puck_r, puck_fill, Stroke::new(1.4, Color32::WHITE));
         }
 
-        response.on_hover_text(format!(
-            "{title}\nHue: {:.0} deg  |  Sat: {:.0}%\nDrag puck | Double-click to reset",
-            wheel.hue_deg, wheel.saturation
+        response.on_hover_text(tr_format!(
+            "{0}\nHue: {1} deg  |  Sat: {2}%\nDrag puck | Double-click to reset",
+            title,
+            format_args!("{:.0}", wheel.hue_deg),
+            format_args!("{:.0}", wheel.saturation)
         ));
 
         // Compact luminance slider underneath
@@ -1000,9 +1022,10 @@ pub fn color_wheel_widget(ui: &mut Ui, title: &str, wheel: &mut ColorWheel) -> S
             );
         }
 
-        luma_resp.on_hover_text(format!(
-            "{title} Luminance: {:+.0}\nDouble-click to reset",
-            wheel.luminance
+        luma_resp.on_hover_text(tr_format!(
+            "{0} Luminance: {1}\nDouble-click to reset",
+            title,
+            format_args!("{:+.0}", wheel.luminance)
         ));
 
         ui.label(
@@ -1055,7 +1078,7 @@ pub fn curation_bar(ui: &mut Ui, curation: &mut PhotoCuration) -> bool {
                     } else {
                         theme::BG_SURFACE
                     });
-                if ui.add(pick_btn).on_hover_text("Pick (P)").clicked() {
+                if ui.add(pick_btn).on_hover_text(tr("Pick (P)")).clicked() {
                     curation.flag = if picked {
                         PickFlag::Unflagged
                     } else {
@@ -1077,7 +1100,7 @@ pub fn curation_bar(ui: &mut Ui, curation: &mut PhotoCuration) -> bool {
                     } else {
                         theme::BG_SURFACE
                     });
-                if ui.add(unflag_btn).on_hover_text("Unflag (U)").clicked() && !unflagged {
+                if ui.add(unflag_btn).on_hover_text(tr("Unflag (U)")).clicked() && !unflagged {
                     curation.flag = PickFlag::Unflagged;
                     modified = true;
                 }
@@ -1097,7 +1120,7 @@ pub fn curation_bar(ui: &mut Ui, curation: &mut PhotoCuration) -> bool {
                     } else {
                         theme::BG_SURFACE
                     });
-                if ui.add(reject_btn).on_hover_text("Reject (X)").clicked() {
+                if ui.add(reject_btn).on_hover_text(tr("Reject (X)")).clicked() {
                     curation.flag = if rejected {
                         PickFlag::Unflagged
                     } else {
@@ -1127,9 +1150,9 @@ pub fn curation_bar(ui: &mut Ui, curation: &mut PhotoCuration) -> bool {
                         };
                         paint_five_point_star(ui.painter(), srect.center(), 5.8, col, lit);
                     }
-                    sresp.on_hover_text(format!(
-                        "Rate {star} star{} (click active star to clear)",
-                        if star == 1 { "" } else { "s" }
+                    sresp.on_hover_text(tr_format!(
+                        "Rate {0} star(s) (click active star to clear)",
+                        star
                     ));
                 }
 
@@ -1171,7 +1194,7 @@ pub fn curation_bar(ui: &mut Ui, curation: &mut PhotoCuration) -> bool {
                                 );
                             }
                         }
-                        let tip = label.to_xmp_str().unwrap_or("No Color Label");
+                        let tip = label.to_xmp_str().map(tr).unwrap_or(tr("No Color Label"));
                         dresp.on_hover_text(tip);
                     }
                 });

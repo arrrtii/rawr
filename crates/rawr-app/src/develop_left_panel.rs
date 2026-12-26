@@ -7,6 +7,7 @@
 //! - Pinned bottom footer (`Copy...` & `Paste`)
 
 use crate::develop_panel::{self, DevelopPanelState};
+use crate::i18n::tr;
 use crate::{theme, widgets};
 use egui::collapsing_header::CollapsingState;
 use egui::{
@@ -136,12 +137,12 @@ fn render_footer(ui: &mut Ui, has_clipboard: bool, out: &mut DevelopLeftOutput) 
                         .stroke(HAIRLINE)
                 };
                 out.open_copy_settings = ui
-                    .add(button("Copy...", true))
-                    .on_hover_text("Copy Develop Settings... (Ctrl+Shift+C)")
+                    .add(button(tr("Copy..."), true))
+                    .on_hover_text(tr("Copy Develop Settings... (Ctrl+Shift+C)"))
                     .clicked();
                 out.paste_settings = ui
-                    .add_enabled(has_clipboard, button("Paste", has_clipboard))
-                    .on_hover_text("Paste Develop Settings (Ctrl+Shift+V)")
+                    .add_enabled(has_clipboard, button(tr("Paste"), has_clipboard))
+                    .on_hover_text(tr("Paste Develop Settings (Ctrl+Shift+V)"))
                     .clicked();
             });
         });
@@ -208,13 +209,16 @@ fn disclosure(
             theme::TEXT_MUTED
         },
     );
-    painter.text(
-        rect.left_center() + Vec2::new(21.0, 0.0),
+    if widgets::paint_label(
+        &painter,
+        rect.with_min_x(rect.left() + 21.),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(size),
+        size,
         theme::TEXT_PRIMARY,
-    );
+    ) {
+        response.on_hover_text(title);
+    }
     state
 }
 
@@ -246,10 +250,15 @@ fn text_action(
     };
     let galley = egui::WidgetText::from(text).into_galley(
         ui,
-        Some(egui::TextWrapMode::Extend),
-        rect.width(),
+        Some(egui::TextWrapMode::Truncate),
+        (rect.width() - 2.).max(1.),
         FontId::proportional(size),
     );
+    let response = if galley.elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    };
     ui.painter()
         .galley(rect.center() - galley.size() * 0.5, galley, color);
     response
@@ -263,7 +272,7 @@ fn render_navigator_section(
     out: &mut DevelopLeftOutput,
 ) {
     let (mut section, slots) =
-        section_header::<4>(ui, "rawr_dev_left_navigator", "Navigator", true);
+        section_header::<4>(ui, "rawr_dev_left_navigator", tr("Navigator"), true);
 
     // The canvas supplies a ratio relative to Fit, not the image's pixel scale.
     // Bind the chosen mode to the next frame's ratio until another zoom changes it.
@@ -282,8 +291,8 @@ fn render_navigator_section(
         (canvas_zoom == 1.0).then_some(NavigatorZoom::Fit)
     });
     let presets = [
-        ("FIT", NavigatorZoom::Fit),
-        ("FILL", NavigatorZoom::Fill),
+        (tr("FIT"), NavigatorZoom::Fit),
+        (tr("FILL"), NavigatorZoom::Fill),
         ("1:1", NavigatorZoom::OneToOne),
         ("2:1", NavigatorZoom::TwoToOne),
     ];
@@ -310,7 +319,7 @@ fn render_navigator_section(
             painter.text(
                 preview_rect.center(),
                 Align2::CENTER_CENTER,
-                "No Preview",
+                tr("No Preview"),
                 FontId::proportional(11.0),
                 theme::TEXT_MUTED,
             );
@@ -352,7 +361,8 @@ fn render_navigator_section(
 }
 
 fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut DevelopLeftOutput) {
-    let (mut section, [add, import]) = section_header(ui, "rawr_dev_left_presets", "Presets", true);
+    let (mut section, [add, import]) =
+        section_header(ui, "rawr_dev_left_presets", tr("Presets"), true);
     if text_action(
         ui,
         section.id(),
@@ -361,7 +371,7 @@ fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut 
         15.0,
         state.show_save_preset_form && section.is_open(),
     )
-    .on_hover_text("Save current develop settings as a reusable preset")
+    .on_hover_text(tr("Save current develop settings as a reusable preset"))
     .clicked()
     {
         state.show_save_preset_form = !section.is_open() || !state.show_save_preset_form;
@@ -370,17 +380,17 @@ fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut 
             state.new_preset_category = "User Presets".to_owned();
         }
     }
-    let import =
-        text_action(ui, section.id(), import, "...", 12.0, false).on_hover_text("Import presets");
+    let import = text_action(ui, section.id(), import, "...", 12.0, false)
+        .on_hover_text(tr("Import presets"));
     egui::Popup::menu(&import).show(|ui| {
         if ui
-            .button("Import Preset File(s) (.xmp, .lrtemplate)...")
+            .button(tr("Import Preset File(s) (.xmp, .lrtemplate)..."))
             .clicked()
         {
             out.import_xmp_preset = true;
             ui.close();
         }
-        if ui.button("Import Preset Folder / Pack...").clicked() {
+        if ui.button(tr("Import Preset Folder / Pack...")).clicked() {
             out.import_preset_folder = true;
             ui.close();
         }
@@ -397,7 +407,7 @@ fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut 
             render_save_form(ui, state, out);
         }
         if state.presets.is_empty() {
-            empty_row(ui, "No presets available.");
+            empty_row(ui, tr("No presets available."));
             return;
         }
 
@@ -406,7 +416,7 @@ fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut 
             let adapt_id =
                 ui.make_persistent_id(("rawr_dev_left_preset_cat", "Adaptive: Portrait"));
             let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
-            let mut group = disclosure(ui, adapt_id, rect, "Adaptive: Portrait", false, 11.0);
+            let mut group = disclosure(ui, adapt_id, rect, tr("Adaptive: Portrait"), false, 11.0);
             group.show_body_unindented(ui, |ui| {
                 let busy = state.ai_busy_label.is_some();
                 ui.add_enabled_ui(!busy, |ui| {
@@ -424,7 +434,7 @@ fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut 
                         apply.max.x -= 25.0;
                         let delete = Rect::from_min_max(apply.right_top(), row.max);
                         if text_action(ui, id, delete, "x", 11.0, false)
-                            .on_hover_text(format!("Delete adaptive preset \"{}\"", up.name))
+                            .on_hover_text(tr_format!("Delete adaptive preset \"{0}\"", up.name))
                             .clicked()
                         {
                             out.delete_user_adaptive_preset = Some(up.id.clone());
@@ -456,8 +466,8 @@ fn render_presets_section(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut 
                             );
                         }
                         if response
-                            .on_hover_text(format!(
-                                "{} ({} semantic mask layers)",
+                            .on_hover_text(tr_format!(
+                                "{0} ({1} semantic mask layers)",
                                 up.name,
                                 up.layers.len()
                             ))
@@ -505,18 +515,18 @@ fn render_save_form(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut Develo
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.label(
-                RichText::new("New Preset")
+                RichText::new(tr("New Preset"))
                     .size(11.0)
                     .color(theme::TEXT_PRIMARY),
             );
             let name = ui.add(
                 egui::TextEdit::singleline(&mut state.new_preset_name)
-                    .hint_text("Preset name...")
+                    .hint_text(tr("Preset name..."))
                     .desired_width(ui.available_width()),
             );
             let category = ui.add(
                 egui::TextEdit::singleline(&mut state.new_preset_category)
-                    .hint_text("User Presets")
+                    .hint_text(tr("User Presets"))
                     .desired_width(ui.available_width()),
             );
             let enter = (name.lost_focus() || category.lost_focus())
@@ -525,9 +535,9 @@ fn render_save_form(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut Develo
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let save = ui
-                        .add_enabled(can_save, egui::Button::new("Save").small())
+                        .add_enabled(can_save, egui::Button::new(tr("Save")).small())
                         .clicked();
-                    if ui.small_button("Cancel").clicked() {
+                    if ui.small_button(tr("Cancel")).clicked() {
                         state.new_preset_name.clear();
                         state.show_save_preset_form = false;
                     } else if (save || enter)
@@ -554,7 +564,7 @@ fn preset_row(ui: &mut Ui, preset: &Preset, active: bool, out: &mut DevelopLeftO
         apply.max.x -= 25.0;
         let delete = Rect::from_min_max(apply.right_top(), row.max);
         if text_action(ui, id, delete, "x", 11.0, false)
-            .on_hover_text(format!("Delete preset \"{}\"", preset.name))
+            .on_hover_text(tr_format!("Delete preset \"{0}\"", preset.name))
             .clicked()
         {
             out.delete_user_preset = Some(preset.id.clone());
@@ -607,12 +617,11 @@ fn preset_row(ui: &mut Ui, preset: &Preset, active: bool, out: &mut DevelopLeftO
 }
 
 fn adaptive_retouch_row(ui: &mut Ui, preset: &rawr_core::AutoRetouchPreset) -> Response {
+    let name = tr(preset.name);
     let id = ui.make_persistent_id(("left_adaptive_retouch_item", preset.id));
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
     let response = ui.interact(row, id, Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), preset.name)
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if ui.is_rect_visible(row) {
         let painter = ui.painter().with_clip_rect(row);
         let highlighted = response.hovered() || response.has_focus();
@@ -631,12 +640,12 @@ fn adaptive_retouch_row(ui: &mut Ui, preset: &rawr_core::AutoRetouchPreset) -> R
         painter.text(
             row.left_center() + Vec2::new(36.0, 0.0),
             Align2::LEFT_CENTER,
-            preset.name,
+            name,
             FontId::proportional(11.0),
             color,
         );
     }
-    response.on_hover_text(format!("{}\n{}", preset.name, preset.description))
+    response.on_hover_text(format!("{}\n{}", name, tr(preset.description)))
 }
 
 fn empty_row(ui: &mut Ui, text: &str) {
@@ -668,11 +677,11 @@ fn render_snapshots_section(
     let (mut section, [add]) = section_header(
         ui,
         "rawr_dev_left_snapshots",
-        &section_title("Snapshots", snapshots.len()),
+        &section_title(tr("Snapshots"), snapshots.len()),
         !snapshots.is_empty(),
     );
     let create = text_action(ui, section.id(), add, "+", 15.0, false)
-        .on_hover_text("Create a named snapshot of current develop settings")
+        .on_hover_text(tr("Create a named snapshot of current develop settings"))
         .clicked();
     if create {
         section.set_open(true);
@@ -684,18 +693,18 @@ fn render_snapshots_section(
             .show(ui, |ui| {
                 let name = ui.add(
                     egui::TextEdit::singleline(&mut state.new_snapshot_name)
-                        .hint_text("Snapshot name...")
+                        .hint_text(tr("Snapshot name..."))
                         .desired_width(ui.available_width()),
                 );
                 enter = name.lost_focus() && ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
             });
         if snapshots.is_empty() {
-            empty_row(ui, "No snapshots yet.");
+            empty_row(ui, tr("No snapshots yet."));
         }
         for snap in snapshots.iter().rev() {
             let id = ui.make_persistent_id(("left_snapshot", &snap.id));
             if list_row(ui, id, &snap.name, false)
-                .on_hover_text(format!("Click to restore snapshot \"{}\"", snap.name))
+                .on_hover_text(tr_format!("Click to restore snapshot \"{0}\"", snap.name))
                 .clicked()
             {
                 out.restore_recipe = Some(snap.recipe.clone());
@@ -705,7 +714,7 @@ fn render_snapshots_section(
     if create || enter {
         let trimmed = state.new_snapshot_name.trim();
         out.create_snapshot_name = Some(if trimmed.is_empty() {
-            format!("Snapshot {}", snapshots.len() + 1)
+            tr_format!("Snapshot {0}", snapshots.len() + 1)
         } else {
             trimmed.to_owned()
         });
@@ -722,12 +731,12 @@ fn render_history_section(
     let (mut section, []) = section_header(
         ui,
         "rawr_dev_left_history",
-        &section_title("History", history_labels.len()),
+        &section_title(tr("History"), history_labels.len()),
         true,
     );
     section.show_body_unindented(ui, |ui| {
         if history_labels.is_empty() {
-            empty_row(ui, "No edit history yet.");
+            empty_row(ui, tr("No edit history yet."));
         }
         for (idx, label) in history_labels.iter().enumerate().rev() {
             let is_current = idx == history_cursor;
@@ -740,11 +749,11 @@ fn render_history_section(
             }
             response.on_hover_ui(|ui| {
                 ui.label(if is_current {
-                    format!("{label} (current)")
+                    tr_format!("{0} (current)", label)
                 } else if is_undone {
-                    format!("Redo to: {label}")
+                    tr_format!("Redo to: {0}", label)
                 } else {
-                    format!("Jump to: {label}")
+                    tr_format!("Jump to: {0}", label)
                 });
             });
         }
@@ -838,11 +847,13 @@ fn render_virtual_copies_section(
     let (mut section, [add]) = section_header(
         ui,
         "rawr_dev_left_virtual_copies",
-        &section_title("Virtual Copies", copies.len()),
+        &section_title(tr("Virtual Copies"), copies.len()),
         !copies.is_empty(),
     );
     if text_action(ui, section.id(), add, "+", 15.0, false)
-        .on_hover_text("Create a new virtual copy sharing this RAW file (Ctrl+')")
+        .on_hover_text(tr(
+            "Create a new virtual copy sharing this RAW file (Ctrl+')",
+        ))
         .clicked()
     {
         out.create_virtual_copy = true;
@@ -851,7 +862,9 @@ fn render_virtual_copies_section(
     section.show_body_unindented(ui, |ui| {
         let master_active = sidecar.active_copy_id.is_none();
         let master_id = ui.make_persistent_id("left_master");
-        if list_row(ui, master_id, "Master (Original)", master_active).clicked() && !master_active {
+        if list_row(ui, master_id, tr("Master (Original)"), master_active).clicked()
+            && !master_active
+        {
             out.switch_virtual_copy = Some(None);
         }
         for copy in copies {

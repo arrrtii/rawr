@@ -1,5 +1,7 @@
 //! Studio Keyboard Shortcuts Cheat Sheet Modal.
 
+use crate::app::SpeedEditParam;
+use crate::i18n::tr;
 use crate::theme;
 use egui::{Align, Align2, Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
 
@@ -18,6 +20,8 @@ struct ShortcutGroup {
     title: &'static str,
     rows: &'static [ShortcutRow],
 }
+
+const DEVELOP_GROUP: &str = "DEVELOP TOOLS & SPEED EDIT";
 
 const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
     ShortcutGroup {
@@ -118,17 +122,17 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Set Color Label (Red / Yellow / Green / Blue)",
             },
             ShortcutRow {
-                keys: "Shift+P/X/1-5",
+                keys: "Shift+X/0-5",
                 action: "Flag or Rate & Auto-Advance",
             },
             ShortcutRow {
-                keys: "Left/Right",
+                keys: "<- / ->",
                 action: "Previous / Next Photo",
             },
         ],
     },
     ShortcutGroup {
-        title: "DEVELOP TOOLS & SPEED EDIT",
+        title: DEVELOP_GROUP,
         rows: &[
             ShortcutRow {
                 keys: "R",
@@ -163,8 +167,12 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Toggle Black & White Conversion",
             },
             ShortcutRow {
+                keys: "Shift+P",
+                action: "Focus peaking",
+            },
+            ShortcutRow {
                 keys: "Shift+U",
-                action: "Auto Tone (Exposure / Contrast / WB)",
+                action: "Auto Tone",
             },
             ShortcutRow {
                 keys: "Z / Space",
@@ -181,10 +189,6 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutRow {
                 keys: "A",
                 action: "Visualize Sensor Dust Spots",
-            },
-            ShortcutRow {
-                keys: "E/W/T/H/S + Scroll",
-                action: "Speed Edit Exposure / Temp / Tint / Hi / Sh",
             },
         ],
     },
@@ -209,7 +213,7 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutRow {
                 keys: "Ctrl+Shift+S",
-                action: "Sync Develop Settings Across Selection",
+                action: "Sync Develop Settings",
             },
             ShortcutRow {
                 keys: "Ctrl+Shift+R",
@@ -326,7 +330,7 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             },
             ShortcutRow {
                 keys: "Delete",
-                action: "Clear Selection",
+                action: "Clear selection/layer to transparent",
             },
             ShortcutRow {
                 keys: "Ctrl+D",
@@ -376,7 +380,7 @@ impl ShortcutsOverlayState {
 
         let body_max_h = (ctx.content_rect().height() - 220.0).clamp(260.0, 580.0);
 
-        egui::Window::new("Keyboard Shortcuts")
+        egui::Window::new(tr("Keyboard Shortcuts"))
             .id(egui::Id::unique("rawr_shortcuts_overlay_modal"))
             .open(&mut open)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -420,13 +424,15 @@ impl ShortcutsOverlayState {
                 // Pinned footer
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Press ? or Esc to close")
+                        RichText::new(tr("Press ? or Esc to close"))
                             .size(11.0)
                             .color(theme::TEXT_MUTED),
                     );
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         let close_btn = egui::Button::new(
-                            RichText::new("  Close  ").size(11.5).color(Color32::WHITE),
+                            RichText::new(tr("  Close  "))
+                                .size(11.5)
+                                .color(Color32::WHITE),
                         )
                         .fill(theme::ACCENT_INDIGO);
                         if ui.add(close_btn).clicked() {
@@ -449,7 +455,7 @@ fn render_shortcut_group(ui: &mut Ui, group: &ShortcutGroup) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(group.title)
+                RichText::new(tr(group.title))
                     .size(10.5)
                     .strong()
                     .color(theme::ACCENT_INDIGO_HOVER),
@@ -460,15 +466,24 @@ fn render_shortcut_group(ui: &mut Ui, group: &ShortcutGroup) {
                 .num_columns(2)
                 .spacing([10.0, 5.0])
                 .min_col_width(96.0)
+                .max_col_width((ui.available_width() - 112.).max(96.))
                 .show(ui, |ui| {
-                    for row in group.rows {
-                        draw_keycap_badge(ui, row.keys);
-                        ui.label(
-                            RichText::new(row.action)
-                                .size(11.5)
-                                .color(theme::TEXT_PRIMARY),
-                        );
+                    let mut draw = |keys: &str, action: &str| {
+                        draw_keycap_badge(ui, keys);
+                        ui.label(RichText::new(action).size(11.5).color(theme::TEXT_PRIMARY));
                         ui.end_row();
+                    };
+                    for row in group.rows {
+                        draw(row.keys, tr(row.action));
+                    }
+                    // Use the live bindings so a translated list can't put an action under the wrong key.
+                    if group.title == DEVELOP_GROUP {
+                        for param in SpeedEditParam::ALL {
+                            draw(
+                                &tr_format!("{0} + Scroll", param.key().name()),
+                                param.label(),
+                            );
+                        }
                     }
                 });
         });
@@ -486,7 +501,7 @@ fn render_shortcut_group_two_col(ui: &mut Ui, group: &ShortcutGroup) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(group.title)
+                RichText::new(tr(group.title))
                     .size(10.5)
                     .strong()
                     .color(theme::ACCENT_INDIGO_HOVER),
@@ -498,11 +513,12 @@ fn render_shortcut_group_two_col(ui: &mut Ui, group: &ShortcutGroup) {
                     .num_columns(2)
                     .spacing([10.0, 5.0])
                     .min_col_width(116.0)
+                    .max_col_width((cols[0].available_width() - 132.).max(116.))
                     .show(&mut cols[0], |ui| {
                         for row in left_rows {
                             draw_keycap_badge(ui, row.keys);
                             ui.label(
-                                RichText::new(row.action)
+                                RichText::new(tr(row.action))
                                     .size(11.5)
                                     .color(theme::TEXT_PRIMARY),
                             );
@@ -514,11 +530,12 @@ fn render_shortcut_group_two_col(ui: &mut Ui, group: &ShortcutGroup) {
                     .num_columns(2)
                     .spacing([10.0, 5.0])
                     .min_col_width(116.0)
+                    .max_col_width((cols[1].available_width() - 132.).max(116.))
                     .show(&mut cols[1], |ui| {
                         for row in right_rows {
                             draw_keycap_badge(ui, row.keys);
                             ui.label(
-                                RichText::new(row.action)
+                                RichText::new(tr(row.action))
                                     .size(11.5)
                                     .color(theme::TEXT_PRIMARY),
                             );
@@ -530,6 +547,8 @@ fn render_shortcut_group_two_col(ui: &mut Ui, group: &ShortcutGroup) {
 }
 
 fn draw_keycap_badge(ui: &mut Ui, keys: &str) {
+    #[cfg(target_os = "macos")]
+    let keys = keys.replace("Ctrl+", "Cmd+");
     egui::Frame::new()
         .fill(theme::BG_SURFACE)
         .corner_radius(CornerRadius::same(4))

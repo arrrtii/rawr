@@ -1,3 +1,5 @@
+#[macro_use]
+mod i18n;
 mod app;
 mod batch_dialogs;
 mod canvas;
@@ -11,6 +13,7 @@ mod macos_edr;
 mod macos_menu;
 mod macos_open;
 mod modules_view;
+mod quick_start;
 mod shortcuts_overlay;
 mod theme;
 mod web_gallery_dialog;
