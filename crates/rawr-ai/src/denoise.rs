@@ -308,7 +308,7 @@ fn demosaic_mosaic_to_linear_rec2020(
     let wb3 = [wb_coeffs[0], wb_coeffs[1], wb_coeffs[2]];
 
     // High-quality Malvar-He-Cutler (2004) 5x5 gradient-corrected linear demosaic for
-    // Bayer 2x2 sensors (matching RawForge / Adobe-class micro-detail), with 3x3 neighborhood
+    // Bayer 2x2 sensors (matching RawForge micro-detail), with 3x3 neighborhood
     // fallback for X-Trans 6x6 sensors.
     if let CfaPattern::Bayer2x2(_) = cfa {
         return demosaic_bayer_malvar2004(&norm, w, h, cfa, wb3, cam_to_rec2020);

@@ -1064,7 +1064,7 @@ impl ModelManager {
                 name: "TreeNet RAW Heavy (FP16)".to_owned(),
                 filename: "rawforge_treenet_heavy.onnx".to_owned(),
                 approx_size_mb: 21,
-                description: "RawForge ShadowWeightedL1 Heavy: native Linear Rec.2020 FP16 + EXIF ISO conditioning (recommended Adobe-class speed & RAW fidelity).".to_owned(),
+                description: "RawForge ShadowWeightedL1 Heavy: native Linear Rec.2020 FP16 + EXIF ISO conditioning (recommended speed & RAW fidelity).".to_owned(),
                 download_url: "https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-rawforge-shadowweightedl1-heavy/1.0/model.onnx".to_owned(),
                 pipeline: DenoisePipelineKind::RawForgeLinearRec2020Iso,
                 tile_size: 256,

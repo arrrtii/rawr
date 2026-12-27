@@ -821,7 +821,7 @@ mod tests {
                 },
                 &styled
             ),
-            "Profile: Film: Classic Chrome"
+            "Profile: Film: Documentary Chrome"
         );
 
         // apply_selective honors mask.profile

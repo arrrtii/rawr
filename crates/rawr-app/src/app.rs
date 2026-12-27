@@ -585,6 +585,7 @@ impl SpeedEditState {
 pub struct RawrApp {
     render_state: Option<egui_wgpu::RenderState>,
     app_icon: Option<Arc<egui::IconData>>,
+    top_bar_icon: Option<egui::TextureHandle>,
     catalog: CatalogService,
     config_dir: Option<PathBuf>,
     data_dir: PathBuf,
@@ -847,6 +848,7 @@ impl RawrApp {
         let mut app = Self {
             render_state,
             app_icon: None,
+            top_bar_icon: None,
             catalog,
             config_dir: None,
             data_dir,
@@ -13337,21 +13339,26 @@ impl RawrApp {
             .show(ui, |ui| {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    let (logo, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
-                    ui.painter().rect(
-                        logo,
-                        1,
-                        theme::BG_DEEP,
-                        Stroke::new(1.0, Color32::from_gray(122)),
-                        StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        logo.center(),
-                        Align2::CENTER_CENTER,
-                        "R",
-                        FontId::proportional(14.0),
-                        Color32::from_gray(232),
-                    );
+                    if self.top_bar_icon.is_none()
+                        && let Ok(icon) = image::load_from_memory(crate::APP_ICON_PNG)
+                    {
+                        let px = (22.0 * ui.ctx().pixels_per_point()).round().max(22.0) as u32;
+                        let rgba = icon
+                            .resize_exact(px, px, image::imageops::FilterType::Lanczos3)
+                            .into_rgba8();
+                        let image = egui::ColorImage::from_rgba_unmultiplied(
+                            [px as usize, px as usize],
+                            &rgba,
+                        );
+                        self.top_bar_icon = Some(ui.ctx().load_texture(
+                            "top_bar_app_icon",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    if let Some(icon) = &self.top_bar_icon {
+                        ui.image((icon.id(), vec2(22.0, 22.0)));
+                    }
                     ui.add_space(4.0);
                     ui.label(
                         RichText::new("RAWr")
@@ -16456,9 +16463,9 @@ mod tests {
                         let mut right = 0.0;
                         #[cfg(not(target_os = "macos"))]
                         let left_labels: &[&str] =
-                            &["R", "RAWr", "File", "View", "Proof", "More", "Export"];
+                            &["RAWr", "File", "View", "Proof", "More", "Export"];
                         #[cfg(target_os = "macos")]
-                        let left_labels: &[&str] = &["R", "RAWr"];
+                        let left_labels: &[&str] = &["RAWr"];
                         for label in left_labels
                             .iter()
                             .copied()

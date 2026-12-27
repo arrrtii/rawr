@@ -43,16 +43,16 @@ impl CameraProfileId {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::AdobeColor => "Adobe Color",
-            Self::AdobeStandard => "Adobe Standard",
-            Self::AdobePortrait => "Adobe Portrait",
-            Self::AdobeLandscape => "Adobe Landscape",
-            Self::AdobeVivid => "Adobe Vivid",
-            Self::AdobeNeutral => "Adobe Neutral",
-            Self::AdobeMonochrome => "Adobe Monochrome",
-            Self::FujiClassicChrome => "Film: Classic Chrome",
-            Self::FujiVelvia => "Film: Velvia Vivid",
-            Self::FujiAcros => "Film: Acros B&W",
+            Self::AdobeColor => "RAWr Color",
+            Self::AdobeStandard => "RAWr Standard",
+            Self::AdobePortrait => "RAWr Portrait",
+            Self::AdobeLandscape => "RAWr Landscape",
+            Self::AdobeVivid => "RAWr Vivid",
+            Self::AdobeNeutral => "RAWr Neutral",
+            Self::AdobeMonochrome => "RAWr Monochrome",
+            Self::FujiClassicChrome => "Film: Documentary Chrome",
+            Self::FujiVelvia => "Film: Vivid Slide",
+            Self::FujiAcros => "Film: High-Contrast B&W",
             Self::CanonFaithful => "Camera: Faithful",
             Self::SonyCreativeLookFL => "Camera: Film Look FL",
         }
@@ -102,28 +102,36 @@ impl CameraProfileId {
             return None;
         }
         match norm.as_str() {
-            "adobe color" | "adobe_color" | "color" => Some(Self::AdobeColor),
-            "adobe standard" | "adobe_standard" => Some(Self::AdobeStandard),
-            "adobe portrait" | "adobe_portrait" | "camera portrait" => Some(Self::AdobePortrait),
-            "adobe landscape" | "adobe_landscape" | "camera landscape" => {
+            "rawr color" | "adobe color" | "adobe_color" | "color" => Some(Self::AdobeColor),
+            "rawr standard" | "adobe standard" | "adobe_standard" => Some(Self::AdobeStandard),
+            "rawr portrait" | "adobe portrait" | "adobe_portrait" | "camera portrait" => {
+                Some(Self::AdobePortrait)
+            }
+            "rawr landscape" | "adobe landscape" | "adobe_landscape" | "camera landscape" => {
                 Some(Self::AdobeLandscape)
             }
-            "adobe vivid" | "adobe_vivid" | "camera vivid" => Some(Self::AdobeVivid),
-            "adobe neutral" | "adobe_neutral" | "camera neutral" => Some(Self::AdobeNeutral),
-            "adobe monochrome" | "adobe_monochrome" | "monochrome" | "camera monochrome" => {
-                Some(Self::AdobeMonochrome)
+            "rawr vivid" | "adobe vivid" | "adobe_vivid" | "camera vivid" => Some(Self::AdobeVivid),
+            "rawr neutral" | "adobe neutral" | "adobe_neutral" | "camera neutral" => {
+                Some(Self::AdobeNeutral)
             }
+            "rawr monochrome" | "adobe monochrome" | "adobe_monochrome" | "monochrome"
+            | "camera monochrome" => Some(Self::AdobeMonochrome),
             "camera fl"
             | "camera: film look fl"
             | "film look fl"
             | "creative look fl"
             | "sony_creative_look_fl"
             | "fl" => Some(Self::SonyCreativeLookFL),
-            _ if norm.contains("classic chrome") || norm.contains("classic_chrome") => {
+            _ if norm.contains("documentary chrome")
+                || norm.contains("classic chrome")
+                || norm.contains("classic_chrome") =>
+            {
                 Some(Self::FujiClassicChrome)
             }
-            _ if norm.contains("velvia") => Some(Self::FujiVelvia),
-            _ if norm.contains("acros") => Some(Self::FujiAcros),
+            _ if norm.contains("vivid slide") || norm.contains("velvia") => Some(Self::FujiVelvia),
+            _ if norm.contains("high-contrast b&w") || norm.contains("acros") => {
+                Some(Self::FujiAcros)
+            }
             _ if norm.contains("faithful") => Some(Self::CanonFaithful),
             _ if norm.contains("creative look fl") || norm.contains("film look fl") => {
                 Some(Self::SonyCreativeLookFL)

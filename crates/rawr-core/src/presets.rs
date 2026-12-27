@@ -185,7 +185,7 @@ pub fn builtin_presets() -> Vec<Preset> {
         },
         Preset {
             id: "builtin_portra_warm".to_owned(),
-            name: "Warm Film (Portra-style)".to_owned(),
+            name: "Warm Negative Film".to_owned(),
             category: "Film".to_owned(),
             built_in: true,
             recipe: EditRecipe {
