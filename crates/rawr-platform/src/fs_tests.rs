@@ -1,6 +1,7 @@
 use super::*;
 use crate::fs_replace::{
-    file_sha256, file_sha256_cancellable, replace_matching_file, replace_matching_file_with_hooks,
+    file_sha256, file_sha256_cancellable, move_file_no_clobber_cross_volume_with_hooks,
+    replace_matching_file, replace_matching_file_with_hooks,
 };
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -215,6 +216,115 @@ fn atomic_write_preserving_mtime_and_cancellable_sha256() {
     assert_eq!(
         file_sha256_cancellable(&target, &cancel).unwrap(),
         Some(file_sha256(&target).unwrap())
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cross_volume_move_isolates_competing_writers_on_success_and_failure() {
+    let dir = test_dir("xvol_race");
+
+    // Scenario 1: Competing writer creates a brand-new file at `src` after claim.
+    let src1 = dir.join("src1.bin");
+    let dst1 = dir.join("dst1.bin");
+    fs::write(&src1, b"original-payload-1").unwrap();
+    let old_mtime = UNIX_EPOCH + Duration::from_secs(1_700_000_100);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&src1)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+    let src1_clone = src1.clone();
+    move_file_no_clobber_cross_volume_with_hooks(
+        &src1,
+        &dst1,
+        move || {
+            fs::write(&src1_clone, b"competing-brand-new-src").unwrap();
+        },
+        |claimed| fs::remove_file(claimed),
+    )
+    .expect("cross-volume move must succeed without deleting competing src");
+    assert_eq!(fs::read(&dst1).unwrap(), b"original-payload-1");
+    assert_eq!(
+        fs::read(&src1).unwrap(),
+        b"competing-brand-new-src",
+        "competing writer's new file at src must survive untouched"
+    );
+    let dst1_mtime = fs::metadata(&dst1).unwrap().modified().unwrap();
+    let drift = dst1_mtime
+        .duration_since(old_mtime)
+        .or_else(|e| Ok::<Duration, ()>(e.duration()))
+        .unwrap();
+    assert!(drift <= Duration::from_secs(2));
+
+    // Scenario 2: Copy fails (competing dst appears) AND competing src appears ->
+    // NEITHER competing file is overwritten, AND original payload is preserved on disk.
+    let sub2 = dir.join("s2");
+    fs::create_dir_all(&sub2).unwrap();
+    let src2 = sub2.join("src2.bin");
+    let dst2 = sub2.join("dst2.bin");
+    fs::write(&src2, b"original-payload-2").unwrap();
+    let src2_c = src2.clone();
+    let dst2_c = dst2.clone();
+    let err2 = move_file_no_clobber_cross_volume_with_hooks(
+        &src2,
+        &dst2,
+        move || {
+            fs::write(&src2_c, b"competing-src-v2").unwrap();
+            fs::write(&dst2_c, b"competing-dst-v2").unwrap();
+        },
+        |claimed| fs::remove_file(claimed),
+    )
+    .expect_err("copy onto competing dst must fail");
+    assert!(
+        matches!(err2, MoveNoClobberError::AfterCopyOrphanedDest { .. }),
+        "unrestorable claimed src must report incomplete rollback, got {err2:?}"
+    );
+    assert_eq!(fs::read(&src2).unwrap(), b"competing-src-v2");
+    assert_eq!(fs::read(&dst2).unwrap(), b"competing-dst-v2");
+    let all_s2_bytes: Vec<Vec<u8>> = fs::read_dir(&sub2)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| fs::read(e.path()).ok())
+        .collect();
+    assert!(
+        all_s2_bytes.iter().any(|b| b == b"original-payload-2"),
+        "original source payload must be preserved in displaced backup"
+    );
+
+    // Scenario 3: Post-copy unlink of claimed temp fails after a competing writer swaps `dst`
+    // -> SHA-256 guard must preserve competing `dst` AND restore original `src`.
+    let sub3 = dir.join("s3");
+    fs::create_dir_all(&sub3).unwrap();
+    let src3 = sub3.join("src3.bin");
+    let dst3 = sub3.join("dst3.bin");
+    fs::write(&src3, b"original-payload-3").unwrap();
+    let dst3_c = dst3.clone();
+    let err3 = move_file_no_clobber_cross_volume_with_hooks(
+        &src3,
+        &dst3,
+        || {},
+        move |_| {
+            fs::write(&dst3_c, b"competing-dst-after-copy").unwrap();
+            Err(io::Error::other("simulated claimed-temp unlink failure"))
+        },
+    )
+    .expect_err("post-copy unlink failure must return error");
+    assert!(
+        matches!(err3, MoveNoClobberError::AfterCopyOrphanedDest { .. }),
+        "competing dst preserved must report AfterCopyOrphanedDest, got {err3:?}"
+    );
+    assert_eq!(
+        fs::read(&dst3).unwrap(),
+        b"competing-dst-after-copy",
+        "SHA-256 guard must not delete competing dst"
+    );
+    assert_eq!(
+        fs::read(&src3).unwrap(),
+        b"original-payload-3",
+        "original claimed source must be restored back to src"
     );
 
     let _ = fs::remove_dir_all(&dir);

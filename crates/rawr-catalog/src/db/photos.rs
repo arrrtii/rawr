@@ -173,6 +173,42 @@ impl CatalogDb {
         Ok(out)
     }
 
+    /// Checks whether any destination path in `dests` collides with an existing SQLite
+    /// `photos` row (including offline photos missing on disk and path aliases) outside
+    /// `vacated_stored_keys`.
+    pub(crate) fn find_indexed_destination_conflict(
+        &self,
+        dests: &[PathBuf],
+        vacated_stored_keys: &HashSet<String>,
+    ) -> Result<Option<(PathBuf, String)>, DbError> {
+        let mut by_name_stmt = self
+            .conn
+            .prepare_cached("SELECT path FROM photos WHERE file_name = ?1 COLLATE NOCASE")?;
+        for dst in dests {
+            let dst_norm = normalize_path_key(dst);
+            let dst_canon_norm = normalize_path_key(&canonicalize_media_identity(dst));
+            if let Some(name) = dst.file_name().map(|n| n.to_string_lossy()) {
+                let rows = by_name_stmt
+                    .query_map(params![name.as_ref()], |row| row.get::<_, String>(0))?;
+                for row_res in rows {
+                    let stored = row_res?;
+                    if vacated_stored_keys.contains(&stored) {
+                        continue;
+                    }
+                    let stored_canon_norm =
+                        normalize_path_key(&canonicalize_media_identity(Path::new(&stored)));
+                    if stored == dst.to_string_lossy().as_ref()
+                        || normalize_path_str(&stored) == dst_norm
+                        || stored_canon_norm == dst_canon_norm
+                    {
+                        return Ok(Some((dst.clone(), stored)));
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Resolves all indexed catalog rows residing beneath `old_dir` (including rows stored
     /// via case, separator, relative, or parent-symlink aliases), returning exact stored
     /// `(stored_path, canonical_path)` pairs.
@@ -180,18 +216,35 @@ impl CatalogDb {
         &self,
         old_dir: &Path,
     ) -> Result<Vec<(String, PathBuf)>, DbError> {
-        let old_dir_canon = canonicalize_media_identity(old_dir);
+        let dir_canon_norm = normalize_path_key(&canonicalize_media_identity(old_dir));
+        let dir_norm_path = Path::new(&dir_canon_norm);
         let mut stmt = self.conn.prepare_cached("SELECT path FROM photos")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut out = Vec::new();
         for row_res in rows {
             let stored = row_res?;
             let canon = canonicalize_media_identity(Path::new(&stored));
-            if canon.starts_with(&old_dir_canon) && canon != old_dir_canon {
+            let canon_norm = normalize_path_key(&canon);
+            if Path::new(&canon_norm).starts_with(dir_norm_path) && canon_norm != dir_canon_norm {
                 out.push((stored, canon));
             }
         }
         Ok(out)
+    }
+
+    /// Normalized canonical keys of indexed catalog rows beneath `dir` outside
+    /// `vacated_stored_keys`, so ingest collision planning auto-suffixes around offline rows.
+    pub(crate) fn indexed_dest_keys_under(
+        &self,
+        dir: &Path,
+        vacated_stored_keys: &HashSet<String>,
+    ) -> Result<HashSet<String>, DbError> {
+        Ok(self
+            .list_folder_paths_canonical_under(dir)?
+            .into_iter()
+            .filter(|(stored, _)| !vacated_stored_keys.contains(stored))
+            .map(|(_, canon)| normalize_path_key(&canon))
+            .collect())
     }
 
     pub fn upsert_entry(&self, entry: &CatalogEntry) -> Result<(), DbError> {

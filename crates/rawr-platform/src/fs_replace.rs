@@ -8,8 +8,9 @@
 //! - Windows: `ReplaceFileW` with a unique sibling backup preserving the displaced occupant
 
 use crate::fs::{
-    AtomicWriteError, TempFileGuard, create_exclusive_sibling, move_file_no_clobber,
-    next_atomic_seq, sync_parent_dir_durable,
+    AtomicWriteError, Durability, MoveNoClobberError, SameVolumeMoveError, TempFileGuard,
+    atomic_create_new_with_status_mtime, create_exclusive_sibling, move_file_no_clobber,
+    move_file_no_clobber_same_volume, next_atomic_seq, sync_parent_dir_durable,
 };
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -99,7 +100,7 @@ impl<W: Write> Write for HashingWriter<'_, W> {
     }
 }
 
-fn unique_unused_sibling(target: &Path, suffix: &str) -> io::Result<PathBuf> {
+pub(crate) fn unique_unused_sibling(target: &Path, suffix: &str) -> io::Result<PathBuf> {
     let pid = std::process::id();
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -508,4 +509,176 @@ fn replace_matching_unix(
             preserved.display()
         ),
     )))
+}
+
+fn restore_claimed_source(claimed_src: &Path, src: &Path) -> Result<(), io::Error> {
+    match move_file_no_clobber_same_volume(claimed_src, src) {
+        Ok(()) | Err(SameVolumeMoveError::Fatal(MoveNoClobberError::AfterMoveDurability(_))) => {
+            Ok(())
+        }
+        Err(restore_err) => {
+            let reason = match restore_err {
+                SameVolumeMoveError::CrossDevice(e) => e.to_string(),
+                SameVolumeMoveError::Fatal(e) => e.to_string(),
+            };
+            let preserved = match unique_unused_sibling(src, "displaced.bak") {
+                Ok(named)
+                    if matches!(
+                        move_file_no_clobber_same_volume(claimed_src, &named),
+                        Ok(())
+                            | Err(SameVolumeMoveError::Fatal(
+                                MoveNoClobberError::AfterMoveDurability(_)
+                            ))
+                    ) =>
+                {
+                    named
+                }
+                _ => claimed_src.to_path_buf(),
+            };
+            Err(io::Error::other(format!(
+                "could not restore '{}' ({reason}); preserved original source at '{}'",
+                src.display(),
+                preserved.display()
+            )))
+        }
+    }
+}
+
+fn cleanup_cross_volume_failure(
+    claimed_src: &Path,
+    src: &Path,
+    dst_with_digest: Option<(&Path, [u8; 32])>,
+    primary_err: io::Error,
+) -> MoveNoClobberError {
+    let mut notes = Vec::new();
+    if let Some((dst, expected_sha256)) = dst_with_digest {
+        match file_sha256(dst) {
+            Ok(actual) if actual == expected_sha256 => {
+                if let Err(err) = fs::remove_file(dst)
+                    && err.kind() != io::ErrorKind::NotFound
+                {
+                    notes.push(format!(
+                        "failed to remove destination '{}': {err}",
+                        dst.display()
+                    ));
+                }
+            }
+            Ok(_) => notes.push(format!(
+                "destination '{}' was replaced concurrently and preserved",
+                dst.display()
+            )),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => notes.push(format!(
+                "could not verify destination '{}' before cleanup: {err}",
+                dst.display()
+            )),
+        }
+    }
+    if let Err(err) = restore_claimed_source(claimed_src, src) {
+        notes.push(err.to_string());
+    }
+    if notes.is_empty() {
+        MoveNoClobberError::BeforeMove(primary_err)
+    } else {
+        MoveNoClobberError::AfterCopyOrphanedDest {
+            source: primary_err,
+            cleanup: io::Error::other(notes.join("; ")),
+        }
+    }
+}
+
+/// Cross-volume no-clobber move that exclusively claims `src` on its source volume before
+/// copying, verifies SHA-256 before cleaning `dst` on failure, and never overwrites a
+/// competing writer's newer file at `src` or `dst`.
+pub(crate) fn move_file_no_clobber_cross_volume_with_hooks<F1, F2>(
+    src: &Path,
+    dst: &Path,
+    after_claim_before_copy: F1,
+    remove_claimed: F2,
+) -> Result<(), MoveNoClobberError>
+where
+    F1: FnOnce(),
+    F2: FnOnce(&Path) -> io::Result<()>,
+{
+    match fs::symlink_metadata(dst) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("destination already exists: {}", dst.display()),
+            )
+            .into());
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let src_meta = fs::symlink_metadata(src)?;
+    if !src_meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("source is not a regular file: {}", src.display()),
+        )
+        .into());
+    }
+
+    let claimed_src = unique_unused_sibling(src, "movetmp")?;
+    match move_file_no_clobber_same_volume(src, &claimed_src) {
+        Ok(()) => {}
+        Err(SameVolumeMoveError::Fatal(MoveNoClobberError::AfterMoveDurability(sync_err))) => {
+            return Err(cleanup_cross_volume_failure(
+                &claimed_src,
+                src,
+                None,
+                sync_err,
+            ));
+        }
+        Err(SameVolumeMoveError::Fatal(err)) => return Err(err),
+        Err(SameVolumeMoveError::CrossDevice(err)) => return Err(err.into()),
+    }
+
+    after_claim_before_copy();
+
+    let src_mtime = match fs::metadata(&claimed_src).and_then(|m| m.modified()) {
+        Ok(m) => m,
+        Err(err) => {
+            return Err(cleanup_cross_volume_failure(&claimed_src, src, None, err));
+        }
+    };
+    let mut copied_sha256 = [0u8; 32];
+    if let Err(err) =
+        atomic_create_new_with_status_mtime(dst, Durability::Durable, Some(src_mtime), |writer| {
+            let mut src_file = File::open(&claimed_src)?;
+            let mut hasher = hmac_sha256::Hash::new();
+            let mut buf = [0u8; 65_536];
+            loop {
+                let n = src_file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                writer.write_all(&buf[..n])?;
+            }
+            copied_sha256 = hasher.finalize();
+            Ok(())
+        })
+    {
+        return Err(match err {
+            AtomicWriteError::BeforeReplace(e) => {
+                cleanup_cross_volume_failure(&claimed_src, src, None, e)
+            }
+            AtomicWriteError::AfterReplaceDurability(e) => {
+                cleanup_cross_volume_failure(&claimed_src, src, Some((dst, copied_sha256)), e)
+            }
+        });
+    }
+
+    if let Err(rm_err) = remove_claimed(&claimed_src) {
+        return Err(cleanup_cross_volume_failure(
+            &claimed_src,
+            src,
+            Some((dst, copied_sha256)),
+            rm_err,
+        ));
+    }
+    sync_parent_dir_durable(&claimed_src).map_err(MoveNoClobberError::AfterMoveDurability)?;
+    Ok(())
 }

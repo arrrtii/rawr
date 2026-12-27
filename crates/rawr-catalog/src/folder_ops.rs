@@ -3,7 +3,7 @@
 
 pub(crate) use crate::ai_relocation::{
     StagedAiMigration, cleanup_staged_ai_migrations, commit_staged_ai_migrations,
-    stage_ai_caches_for_relocation,
+    enforce_xmp_precedence_checks, snapshot_xmp_precedence, stage_ai_caches_for_relocation,
 };
 pub(crate) use crate::sidecar_ownership::{
     DirectorySnapshot, IncomingMediaPlan, PlannedSidecarDest, collect_owned_source_sidecars_strict,
@@ -374,6 +374,17 @@ impl CatalogService {
             }
             expected_indexed.insert(stored);
         }
+        if let Some((stored, _)) = self
+            .db
+            .list_folder_paths_canonical_under(&new_dir)?
+            .into_iter()
+            .find(|(stored, _)| !expected_indexed.contains(stored))
+        {
+            return Err(RelocationError::Preflight(format!(
+                "Destination folder '{}' already has an indexed catalog entry ('{stored}')",
+                new_dir.display()
+            )));
+        }
 
         // 3. Validate sidecar ownership per subdirectory and stage migrated AI caches BEFORE
         //    renaming the directory on disk.
@@ -730,6 +741,17 @@ impl CatalogService {
             validate_final_directory_state(dst_dir, snap, vac_media, vac_sc, incoming, false)?;
         }
 
+        let dst_paths: Vec<PathBuf> = plans.iter().map(|p| p.dst.clone()).collect();
+        if let Some((dst, stored)) = self
+            .db
+            .find_indexed_destination_conflict(&dst_paths, &expected_indexed)?
+        {
+            return Err(RelocationError::Preflight(format!(
+                "Destination '{}' collides with existing catalog entry '{stored}'",
+                dst.display()
+            )));
+        }
+
         // Also check destination Smart Previews across the batch (including photos without
         // a source preview, and resolving stored SQLite path aliases when a preview was built
         // under the indexed spelling).
@@ -751,6 +773,7 @@ impl CatalogService {
 
         // 4. Stage all migrated AI caches BEFORE moving any media file.
         let mut staged_ai = Vec::new();
+        let mut non_ai_xmp_checks = Vec::new();
         for plan in &plans {
             match stage_ai_caches_for_relocation(
                 ai_cache_dir,
@@ -760,7 +783,16 @@ impl CatalogService {
                 plan.sidecars.iter().map(|(s, d)| (s, d)),
             ) {
                 Ok(Some(m)) => staged_ai.push(m),
-                Ok(None) => {}
+                Ok(None) => {
+                    match snapshot_xmp_precedence(plan.sidecars.iter().map(|(s, d)| (s, d))) {
+                        Ok(Some(chk)) => non_ai_xmp_checks.push(chk),
+                        Ok(None) => {}
+                        Err(err) => {
+                            cleanup_staged_ai_migrations(&self.ai_cache_dir, &staged_ai);
+                            return Err(err.into());
+                        }
+                    }
+                }
                 Err(err) => {
                     cleanup_staged_ai_migrations(&self.ai_cache_dir, &staged_ai);
                     return Err(err.into());
@@ -828,7 +860,8 @@ impl CatalogService {
             ));
         }
 
-        let warnings = commit_staged_ai_migrations(&self.ai_cache_dir, staged_ai, true);
+        let mut warnings = commit_staged_ai_migrations(&self.ai_cache_dir, staged_ai, true);
+        enforce_xmp_precedence_checks(&non_ai_xmp_checks, &mut warnings);
 
         let mut moved_pairs = already_in_place;
         for plan in plans {

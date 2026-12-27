@@ -380,30 +380,87 @@ pub(crate) fn save_relocated_json_staged(
     doc.ai_enhance = updated.clone();
     write_json_staged_preserving_mtime(rawr_path, &doc, original_json_mtime)?;
     if let Some((xmp_path, expected_xmp_newer)) = sibling_xmp_check {
-        let actual_xmp_newer = match (
-            std::fs::metadata(xmp_path).and_then(|m| m.modified()),
-            std::fs::metadata(rawr_path).and_then(|m| m.modified()),
-        ) {
-            (Ok(xm), Ok(rm)) => xm > rm,
-            (Err(err), _) | (_, Err(err)) => {
-                return Err(SidecarPersistError::AfterJsonCommit {
-                    stage: "xmp_precedence_verify",
-                    source: err,
-                });
-            }
-        };
-        if actual_xmp_newer != expected_xmp_newer {
-            return Err(SidecarPersistError::AfterJsonCommit {
+        verify_or_repair_xmp_mtime_precedence(rawr_path, xmp_path, expected_xmp_newer).map_err(
+            |source| SidecarPersistError::AfterJsonCommit {
                 stage: "xmp_precedence_verify",
-                source: std::io::Error::other(format!(
-                    "Could not preserve XMP/JSON modification-time precedence for '{}' vs '{}'",
-                    xmp_path.display(),
-                    rawr_path.display()
-                )),
-            });
-        }
+                source,
+            },
+        )?;
     }
     Ok(())
+}
+
+/// Verifies that `(dst_xmp, dst_json)` preserves pre-move/copy modification-time ordering
+/// (`xmp_mtime > json_mtime == expected_xmp_newer`) used by [`load_sidecar_checked`] to
+/// detect external XMP edits.
+///
+/// On coarse-timestamp filesystems (e.g. FAT32 2-second or SMB 1-second granularity),
+/// closely spaced source timestamps can quantize equal at the destination. When that flips
+/// precedence, this helper adjusts `dst_json`'s modification time by 2 seconds (leaving
+/// `dst_xmp` untouched unless `dst_json` cannot be stepped back) and re-reads metadata to
+/// confirm the ordering before succeeding.
+pub(crate) fn verify_or_repair_xmp_mtime_precedence(
+    dst_json: &Path,
+    dst_xmp: &Path,
+    expected_xmp_newer: bool,
+) -> std::io::Result<()> {
+    let read_pair = || -> std::io::Result<(SystemTime, SystemTime)> {
+        let jm = std::fs::metadata(dst_json)?.modified()?;
+        let xm = std::fs::metadata(dst_xmp)?.modified()?;
+        Ok((jm, xm))
+    };
+    let set_mtime = |path: &Path, t: SystemTime| -> std::io::Result<()> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_modified(t)
+    };
+
+    let (jm, xm) = read_pair()?;
+    if (xm > jm) == expected_xmp_newer {
+        return Ok(());
+    }
+
+    let step = std::time::Duration::from_secs(2);
+    if expected_xmp_newer {
+        if let Some(earlier_json) = xm.checked_sub(step) {
+            let _ = set_mtime(dst_json, earlier_json);
+            if let Ok((jm2, xm2)) = read_pair()
+                && xm2 > jm2
+            {
+                return Ok(());
+            }
+        }
+        if let Some(later_xmp) = jm.checked_add(step) {
+            let _ = set_mtime(dst_xmp, later_xmp);
+            if let Ok((jm2, xm2)) = read_pair()
+                && xm2 > jm2
+            {
+                return Ok(());
+            }
+        }
+    } else {
+        let _ = set_mtime(dst_json, xm);
+        if let Ok((jm2, xm2)) = read_pair()
+            && xm2 <= jm2
+        {
+            return Ok(());
+        }
+        if let Some(later_json) = xm.checked_add(step) {
+            let _ = set_mtime(dst_json, later_json);
+            if let Ok((jm2, xm2)) = read_pair()
+                && xm2 <= jm2
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    Err(std::io::Error::other(format!(
+        "Could not preserve XMP/JSON modification-time precedence for '{}' vs '{}'",
+        dst_xmp.display(),
+        dst_json.display()
+    )))
 }
 
 fn write_json_staged(

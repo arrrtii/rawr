@@ -112,6 +112,36 @@ impl DirectorySnapshot {
         })
     }
 
+    /// Returns a colliding case-distinct sibling in `self.media_files` when two or more
+    /// distinct filenames share `media_path`'s ASCII case-folded basename (e.g. `A.jpg` and
+    /// `a.JPG` on Linux or case-sensitive APFS/NTFS).
+    ///
+    /// Because RAWr resolves sidecars case-insensitively by basename across platforms,
+    /// case-distinct sibling media share the exact same full-filename and stem sidecar
+    /// namespaces and cannot safely adopt, create, or relocate sidecars independently.
+    pub(crate) fn case_only_media_conflict(&self, media_path: &Path) -> Option<&PathBuf> {
+        let full_lower = basename_lower(media_path)?;
+        let matching: Vec<&PathBuf> = self
+            .media_files
+            .iter()
+            .filter(|other| basename_lower(other).as_deref() == Some(full_lower.as_str()))
+            .collect();
+        if matching.len() > 1 {
+            return matching
+                .iter()
+                .copied()
+                .find(|other| other.file_name() != media_path.file_name())
+                .or_else(|| matching.first().copied());
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        if let Some(only) = matching.first()
+            && only.file_name() != media_path.file_name()
+        {
+            return Some(*only);
+        }
+        None
+    }
+
     fn media_matches_for(&self, media_path: &Path) -> (Vec<&PathBuf>, Vec<&PathBuf>) {
         let self_key = normalized_move_key(media_path);
         let Some(full_lower) = basename_lower(media_path) else {
@@ -227,6 +257,13 @@ pub(crate) fn resolve_sidecar_in_snapshot(
     snap: &DirectorySnapshot,
 ) -> SidecarResolution {
     let ext_lower = ext.trim_start_matches('.').to_ascii_lowercase();
+    if let Some(conflict) = snap.case_only_media_conflict(media_path) {
+        return SidecarResolution::Ambiguous(format!(
+            "Ambiguous '{ext_lower}' sidecar ownership: case-distinct sibling media '{}' and '{}' share the same case-folded sidecar namespace",
+            media_path.display(),
+            conflict.display()
+        ));
+    }
     let (full_matches, stem_matches) = snap.find_sidecar_matches(media_path, &ext_lower);
     let (same_stem_siblings, cross_name_siblings) = snap.media_matches_for(media_path);
 
@@ -293,12 +330,22 @@ pub(crate) fn collect_owned_source_sidecars_strict(
     relocating_media_keys: &HashSet<String>,
     allow_intact_folder_shared_non_ai: bool,
 ) -> Result<Vec<OwnedSourceSidecar>, String> {
+    let case_conflict = src_snap.case_only_media_conflict(src_media);
     let (same_stem_siblings, _) = src_snap.media_matches_for(src_media);
     let mut out = Vec::new();
     let mut seen_dst = HashSet::<String>::new();
 
     for ext in SIDECAR_EXTS {
         let (full_matches, stem_matches) = src_snap.find_sidecar_matches(src_media, ext);
+        if let Some(conflict) = case_conflict
+            && (!full_matches.is_empty() || !stem_matches.is_empty())
+        {
+            return Err(format!(
+                "Ambiguous '{ext}' sidecar ownership between case-distinct sibling media '{}' and '{}'",
+                src_media.display(),
+                conflict.display()
+            ));
+        }
         if full_matches.len() > 1 || stem_matches.len() > 1 {
             return Err(format!(
                 "Ambiguous duplicate '{ext}' sidecars for '{}'",

@@ -537,9 +537,8 @@ where
 
     #[cfg(unix)]
     {
-        match fs::hard_link(&tmp_path, target) {
+        match move_file_no_clobber_unix_fallback(&tmp_path, target) {
             Ok(()) => {
-                let _ = fs::remove_file(&tmp_path);
                 tmp_guard.disarm();
                 if durability == Durability::Durable {
                     sync_parent_dir(target).map_err(AtomicWriteError::AfterReplaceDurability)?;
@@ -549,26 +548,30 @@ where
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
                 Err(AtomicWriteError::BeforeReplace(err))
             }
-            Err(link_err) => match move_file_no_clobber_unix_fallback(&tmp_path, target) {
-                Ok(()) => {
-                    tmp_guard.disarm();
-                    if durability == Durability::Durable {
-                        sync_parent_dir(target)
-                            .map_err(AtomicWriteError::AfterReplaceDurability)?;
+            Err(rename_err) if is_no_clobber_rename_unsupported(&rename_err) => {
+                match fs::hard_link(&tmp_path, target) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&tmp_path);
+                        tmp_guard.disarm();
+                        if durability == Durability::Durable {
+                            sync_parent_dir(target)
+                                .map_err(AtomicWriteError::AfterReplaceDurability)?;
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                        Err(AtomicWriteError::BeforeReplace(err))
+                    }
+                    Err(link_err) => Err(AtomicWriteError::BeforeReplace(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        format!(
+                            "atomic no-clobber creation failed for {} (rename: {rename_err}; hard_link: {link_err})",
+                            target.display()
+                        ),
+                    ))),
                 }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    Err(AtomicWriteError::BeforeReplace(err))
-                }
-                Err(rename_err) => Err(AtomicWriteError::BeforeReplace(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!(
-                        "atomic no-clobber creation failed for {} (hard_link: {link_err}; fallback: {rename_err})",
-                        target.display()
-                    ),
-                ))),
-            },
+            }
+            Err(rename_err) => Err(AtomicWriteError::BeforeReplace(rename_err)),
         }
     }
 
@@ -609,17 +612,156 @@ impl MoveNoClobberError {
     }
 }
 
-fn cleanup_created_dest_after_failure(dst: &Path, source: io::Error) -> MoveNoClobberError {
-    match fs::remove_file(dst) {
-        Ok(()) => MoveNoClobberError::BeforeMove(source),
+#[cfg(unix)]
+fn is_no_clobber_rename_unsupported(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+    )
+}
+
+#[cfg(unix)]
+fn cleanup_hardlink_dest_if_same_inode(
+    dst: &Path,
+    expected_dev: u64,
+    expected_ino: u64,
+    source: io::Error,
+) -> MoveNoClobberError {
+    use std::os::unix::fs::MetadataExt;
+
+    match fs::symlink_metadata(dst) {
+        Ok(meta) if meta.dev() == expected_dev && meta.ino() == expected_ino => {
+            match fs::remove_file(dst) {
+                Ok(()) => MoveNoClobberError::BeforeMove(source),
+                Err(cleanup) => MoveNoClobberError::AfterCopyOrphanedDest { source, cleanup },
+            }
+        }
+        Ok(_) => MoveNoClobberError::AfterCopyOrphanedDest {
+            source,
+            cleanup: io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "destination '{}' was replaced concurrently and preserved",
+                    dst.display()
+                ),
+            ),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => MoveNoClobberError::BeforeMove(source),
         Err(cleanup) => MoveNoClobberError::AfterCopyOrphanedDest { source, cleanup },
+    }
+}
+
+pub(crate) enum SameVolumeMoveError {
+    CrossDevice(io::Error),
+    Fatal(MoveNoClobberError),
+}
+
+pub(crate) fn move_file_no_clobber_same_volume(
+    src: &Path,
+    dst: &Path,
+) -> Result<(), SameVolumeMoveError> {
+    #[cfg(target_os = "windows")]
+    {
+        match move_file_no_clobber_win32(src, dst, true) {
+            Ok(()) => Ok(()),
+            Err(err) if is_cross_device_error(&err) => Err(SameVolumeMoveError::CrossDevice(err)),
+            Err(err) => Err(SameVolumeMoveError::Fatal(err.into())),
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // Prefer single-syscall kernel-atomic no-clobber rename (`renameat2(RENAME_NOREPLACE)`
+        // on Linux, `renamex_np(RENAME_EXCL)` on macOS) so there is zero link/unlink race window
+        // where a competing writer replacing `src` could be deleted.
+        match move_file_no_clobber_unix_fallback(src, dst) {
+            Ok(()) => {
+                sync_parent_dir(dst).map_err(|e| {
+                    SameVolumeMoveError::Fatal(MoveNoClobberError::AfterMoveDurability(e))
+                })?;
+                sync_parent_dir(src).map_err(|e| {
+                    SameVolumeMoveError::Fatal(MoveNoClobberError::AfterMoveDurability(e))
+                })?;
+                return Ok(());
+            }
+            Err(err) if is_cross_device_error(&err) => {
+                return Err(SameVolumeMoveError::CrossDevice(err));
+            }
+            Err(err) if !is_no_clobber_rename_unsupported(&err) => {
+                return Err(SameVolumeMoveError::Fatal(err.into()));
+            }
+            Err(_) => {}
+        }
+
+        // Legacy/FUSE fallback lacking RENAME_NOREPLACE / RENAME_EXCL: verify `(dev, ino)`
+        // before unlinking `src` or cleaning `dst` so competing writers are never deleted.
+        let src_meta =
+            fs::symlink_metadata(src).map_err(|e| SameVolumeMoveError::Fatal(e.into()))?;
+        let (src_dev, src_ino) = (src_meta.dev(), src_meta.ino());
+        match fs::hard_link(src, dst) {
+            Ok(()) => {
+                if let Err(sync_err) = sync_parent_dir(dst) {
+                    return Err(SameVolumeMoveError::Fatal(
+                        cleanup_hardlink_dest_if_same_inode(dst, src_dev, src_ino, sync_err),
+                    ));
+                }
+                match fs::symlink_metadata(src) {
+                    Ok(cur) if cur.dev() == src_dev && cur.ino() == src_ino => {}
+                    Ok(_) => {
+                        let busy = io::Error::other(format!(
+                            "source '{}' was replaced concurrently during move",
+                            src.display()
+                        ));
+                        return Err(SameVolumeMoveError::Fatal(
+                            cleanup_hardlink_dest_if_same_inode(dst, src_dev, src_ino, busy),
+                        ));
+                    }
+                    Err(err) => {
+                        return Err(SameVolumeMoveError::Fatal(
+                            cleanup_hardlink_dest_if_same_inode(dst, src_dev, src_ino, err),
+                        ));
+                    }
+                }
+                if let Err(rm_err) = fs::remove_file(src) {
+                    return Err(SameVolumeMoveError::Fatal(
+                        cleanup_hardlink_dest_if_same_inode(dst, src_dev, src_ino, rm_err),
+                    ));
+                }
+                sync_parent_dir(src).map_err(|e| {
+                    SameVolumeMoveError::Fatal(MoveNoClobberError::AfterMoveDurability(e))
+                })?;
+                Ok(())
+            }
+            Err(err) if is_cross_device_error(&err) => Err(SameVolumeMoveError::CrossDevice(err)),
+            Err(err) => Err(SameVolumeMoveError::Fatal(err.into())),
+        }
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        match fs::hard_link(src, dst) {
+            Ok(()) => {
+                if let Err(rm_err) = fs::remove_file(src) {
+                    return Err(SameVolumeMoveError::Fatal(match fs::remove_file(dst) {
+                        Ok(()) => MoveNoClobberError::BeforeMove(rm_err),
+                        Err(cleanup) => MoveNoClobberError::AfterCopyOrphanedDest {
+                            source: rm_err,
+                            cleanup,
+                        },
+                    }));
+                }
+                Ok(())
+            }
+            Err(err) if is_cross_device_error(&err) => Err(SameVolumeMoveError::CrossDevice(err)),
+            Err(err) => Err(SameVolumeMoveError::Fatal(err.into())),
+        }
     }
 }
 
 /// Moves regular file `src` to `dst` strictly without replacing any existing file or
 /// directory at `dst` and without exposing a partial file at `dst`, across both same-volume
 /// and cross-volume filesystems, preserving the source modification timestamp on cross-volume
-/// copy fallback.
+/// copy fallback and isolating `src` from competing writers during cross-volume copies.
 pub fn move_file_no_clobber(src: &Path, dst: &Path) -> Result<(), MoveNoClobberError> {
     match fs::symlink_metadata(dst) {
         Ok(_) => {
@@ -633,84 +775,18 @@ pub fn move_file_no_clobber(src: &Path, dst: &Path) -> Result<(), MoveNoClobberE
         Err(err) => return Err(err.into()),
     }
 
-    let same_volume_err: io::Error = {
-        #[cfg(target_os = "windows")]
-        {
-            match move_file_no_clobber_win32(src, dst, true) {
-                Ok(()) => return Ok(()),
-                Err(err) => err,
-            }
+    match move_file_no_clobber_same_volume(src, dst) {
+        Ok(()) => Ok(()),
+        Err(SameVolumeMoveError::Fatal(err)) => Err(err),
+        Err(SameVolumeMoveError::CrossDevice(_)) => {
+            crate::fs_replace::move_file_no_clobber_cross_volume_with_hooks(
+                src,
+                dst,
+                || {},
+                |p| fs::remove_file(p),
+            )
         }
-        #[cfg(unix)]
-        {
-            match fs::hard_link(src, dst) {
-                Ok(()) => {
-                    if let Err(sync_err) = sync_parent_dir(dst) {
-                        return Err(cleanup_created_dest_after_failure(dst, sync_err));
-                    }
-                    if let Err(rm_err) = fs::remove_file(src) {
-                        return Err(cleanup_created_dest_after_failure(dst, rm_err));
-                    }
-                    sync_parent_dir(src).map_err(MoveNoClobberError::AfterMoveDurability)?;
-                    return Ok(());
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Err(err.into()),
-                Err(err) if is_cross_device_error(&err) => err,
-                Err(link_err) => match move_file_no_clobber_unix_fallback(src, dst) {
-                    Ok(()) => {
-                        sync_parent_dir(dst).map_err(MoveNoClobberError::AfterMoveDurability)?;
-                        sync_parent_dir(src).map_err(MoveNoClobberError::AfterMoveDurability)?;
-                        return Ok(());
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                        return Err(err.into());
-                    }
-                    Err(rename_err) if is_cross_device_error(&rename_err) => rename_err,
-                    Err(_) => link_err,
-                },
-            }
-        }
-        #[cfg(not(any(target_os = "windows", unix)))]
-        {
-            match fs::hard_link(src, dst) {
-                Ok(()) => {
-                    if let Err(rm_err) = fs::remove_file(src) {
-                        return Err(cleanup_created_dest_after_failure(dst, rm_err));
-                    }
-                    return Ok(());
-                }
-                Err(err) => err,
-            }
-        }
-    };
-
-    if !is_cross_device_error(&same_volume_err) {
-        return Err(same_volume_err.into());
     }
-
-    // Cross-volume fallback: stage completely into a sibling temp next to `dst`, preserve
-    // `src`'s modification time, promote atomically without clobbering, then remove `src`.
-    let src_mtime = fs::metadata(src)?.modified()?;
-    if let Err(err) =
-        atomic_create_new_with_status_mtime(dst, Durability::Durable, Some(src_mtime), |writer| {
-            let mut src_file = File::open(src)?;
-            io::copy(&mut src_file, writer)?;
-            Ok(())
-        })
-    {
-        return Err(match err {
-            AtomicWriteError::BeforeReplace(e) => MoveNoClobberError::BeforeMove(e),
-            AtomicWriteError::AfterReplaceDurability(e) => {
-                cleanup_created_dest_after_failure(dst, e)
-            }
-        });
-    }
-    if let Err(rm_err) = fs::remove_file(src) {
-        return Err(cleanup_created_dest_after_failure(dst, rm_err));
-    }
-    #[cfg(unix)]
-    sync_parent_dir(src).map_err(MoveNoClobberError::AfterMoveDurability)?;
-    Ok(())
 }
 
 /// Atomically replaces `target` with `staged_tmp` (which must live in the same directory)

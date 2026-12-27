@@ -854,3 +854,315 @@ fn symlinked_media_and_orphaned_copy_errors_and_cancellable_publish_behave_stric
         }
     });
 }
+
+#[test]
+fn case_distinct_sibling_media_rejects_shared_sidecar_adoption_and_relocation() {
+    use crate::sidecar_ownership::{
+        DirectorySnapshot, SidecarResolution, collect_owned_source_sidecars_strict,
+        normalized_move_key, resolve_sidecar_in_snapshot,
+    };
+    use std::collections::HashSet;
+
+    let dir = PathBuf::from("/virtual_linux_dir");
+    let dst = PathBuf::from("/virtual_dst");
+    let upper = dir.join("A.jpg");
+    let lower = dir.join("a.JPG");
+    let sc_json = dir.join("A.jpg.rawr.json");
+    let sc_xmp = dir.join("A.jpg.xmp");
+
+    // 1. Directory containing both `A.jpg` and `a.JPG` with `A.jpg.rawr.json` / `A.jpg.xmp`:
+    //    neither sibling may adopt or relocate sidecars across the shared case-folded namespace.
+    let snap_with_sc = DirectorySnapshot {
+        media_files: vec![upper.clone(), lower.clone()],
+        sidecar_files: vec![sc_json.clone(), sc_xmp.clone()],
+    };
+    assert!(matches!(
+        resolve_sidecar_in_snapshot(&lower, "rawr.json", &snap_with_sc),
+        SidecarResolution::Ambiguous(_)
+    ));
+    assert!(matches!(
+        resolve_sidecar_in_snapshot(&upper, "rawr.json", &snap_with_sc),
+        SidecarResolution::Ambiguous(_)
+    ));
+    assert!(matches!(
+        resolve_sidecar_in_snapshot(&lower, "xmp", &snap_with_sc),
+        SidecarResolution::Ambiguous(_)
+    ));
+
+    let mut reloc = HashSet::new();
+    reloc.insert(normalized_move_key(&lower));
+    assert!(
+        collect_owned_source_sidecars_strict(
+            &lower,
+            &dst.join("a.JPG"),
+            &snap_with_sc,
+            &reloc,
+            false
+        )
+        .is_err(),
+        "moving a.JPG must refuse stealing A.jpg.rawr.json/A.jpg.xmp"
+    );
+
+    // 2. Even without existing sidecars, creating a new sidecar while both coexist is ambiguous,
+    //    while moving a sidecar-less colliding photo out remains permitted to resolve the clash.
+    let snap_no_sc = DirectorySnapshot {
+        media_files: vec![upper.clone(), lower.clone()],
+        sidecar_files: Vec::new(),
+    };
+    assert!(matches!(
+        resolve_sidecar_in_snapshot(&lower, "rawr.json", &snap_no_sc),
+        SidecarResolution::Ambiguous(_)
+    ));
+    assert!(
+        collect_owned_source_sidecars_strict(
+            &lower,
+            &dst.join("a.JPG"),
+            &snap_no_sc,
+            &reloc,
+            false
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // 3. On Windows/macOS, querying a single on-disk file through a differently cased alias
+    //    must still resolve cleanly to its existing sidecar; on Linux, a distinct exact spelling
+    //    against an existing case-folded sibling is treated as ambiguous.
+    let single_snap = DirectorySnapshot {
+        media_files: vec![upper.clone()],
+        sidecar_files: vec![sc_json.clone()],
+    };
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    assert_eq!(
+        resolve_sidecar_in_snapshot(&lower, "rawr.json", &single_snap),
+        SidecarResolution::Existing(sc_json)
+    );
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    assert!(matches!(
+        resolve_sidecar_in_snapshot(&lower, "rawr.json", &single_snap),
+        SidecarResolution::Ambiguous(_)
+    ));
+}
+
+#[test]
+fn offline_indexed_destination_rows_block_relocations_and_autosuffix_ingest() {
+    fixture("offline-row-guard", |service, src, dst| {
+        // Index `dst/OFFLINE.jpg` with album, person, and publish associations, then remove
+        // the file from disk so it becomes an offline catalog row.
+        let offline_dst = photo(dst, "OFFLINE.jpg");
+        service.scan_folder(dst).unwrap();
+        let album = service.create_album("OfflineAlbum").unwrap();
+        let person = service.create_or_get_person("OfflinePerson").unwrap();
+        let pub_svc = service
+            .create_publish_service("OfflinePub", src, "{}")
+            .unwrap();
+        service
+            .add_photos_to_album(album, std::slice::from_ref(&offline_dst))
+            .unwrap();
+        service
+            .tag_person_on_photos(person, std::slice::from_ref(&offline_dst))
+            .unwrap();
+        service
+            .add_photos_to_publish_service(pub_svc, std::slice::from_ref(&offline_dst))
+            .unwrap();
+        fs::remove_file(&offline_dst).unwrap();
+        assert!(!offline_dst.exists());
+
+        // 1. Moving an unindexed `src/OFFLINE.jpg` into `dst` must fail preflight.
+        let incoming = photo(src, "OFFLINE.jpg");
+        assert!(
+            matches!(
+                service.move_photos_to_folder(std::slice::from_ref(&incoming), dst),
+                Err(RelocationError::Preflight(_))
+            ),
+            "move_photos_to_folder must reject colliding with an offline indexed row"
+        );
+        assert!(incoming.is_file() && !offline_dst.exists());
+
+        // 2. Batch-renaming another file onto `dst/OFFLINE.jpg` must fail preflight.
+        let other = photo(dst, "OTHER.jpg");
+        let ren = vec![crate::BatchRenamePreview {
+            old_path: other.clone(),
+            new_path: offline_dst.clone(),
+            old_name: "OTHER.jpg".to_owned(),
+            new_name: "OFFLINE.jpg".to_owned(),
+            conflict: false,
+        }];
+        assert!(
+            matches!(
+                crate::execute_batch_rename(service, &ren),
+                Err(RelocationError::Preflight(_))
+            ),
+            "execute_batch_rename must reject colliding with an offline indexed row"
+        );
+        assert!(other.is_file() && !offline_dst.exists());
+
+        // 3. Subfolder rename into a folder path that still holds offline indexed rows must fail.
+        let parent = dst.parent().unwrap();
+        let offline_folder = parent.join("offline_sub");
+        fs::create_dir_all(&offline_folder).unwrap();
+        let sub_photo = photo(&offline_folder, "SUB.jpg");
+        service.scan_folder(&offline_folder).unwrap();
+        fs::remove_dir_all(&offline_folder).unwrap();
+        let live_sub = parent.join("live_sub");
+        fs::create_dir_all(&live_sub).unwrap();
+        let live_photo = photo(&live_sub, "LIVE.jpg");
+        assert!(
+            matches!(
+                service.rename_subfolder(&live_sub, "offline_sub"),
+                Err(RelocationError::Preflight(_))
+            ),
+            "rename_subfolder must reject renaming onto a directory with offline catalog rows"
+        );
+        assert!(live_photo.is_file() && !sub_photo.exists());
+
+        // 4. Ingest Copy & Move auto-suffix around offline indexed rows instead of hijacking them.
+        let copy_opts = IngestOptions {
+            mode: IngestMode::Copy,
+            dest_dir: dst.to_path_buf(),
+            organization: FolderOrganization::Flat,
+            skip_duplicates: false,
+            ..Default::default()
+        };
+        let copy_rep = execute_ingest(
+            service,
+            &scan_ingest_candidates(src, false, None),
+            &copy_opts,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(copy_rep.errors.is_empty(), "{:?}", copy_rep.errors);
+        assert_eq!(copy_rep.imported_paths, vec![dst.join("OFFLINE_1.jpg")]);
+        assert!(!offline_dst.exists());
+
+        let move_opts = IngestOptions {
+            mode: IngestMode::Move,
+            dest_dir: dst.to_path_buf(),
+            organization: FolderOrganization::Flat,
+            skip_duplicates: false,
+            ..Default::default()
+        };
+        let move_rep = execute_ingest(
+            service,
+            &scan_ingest_candidates(src, false, None),
+            &move_opts,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(move_rep.errors.is_empty(), "{:?}", move_rep.errors);
+        assert_eq!(move_rep.imported_paths, vec![dst.join("OFFLINE_2.jpg")]);
+        assert!(!offline_dst.exists());
+
+        // Offline row's relationships remain strictly attached to `offline_dst` only.
+        assert_eq!(service.albums_for_photo(&offline_dst).unwrap(), [album]);
+        assert_eq!(service.people_for_photo(&offline_dst).unwrap(), [person]);
+        assert_eq!(
+            service.publish_services_for_photo(&offline_dst).unwrap(),
+            [pub_svc]
+        );
+        assert!(
+            service
+                .albums_for_photo(&dst.join("OFFLINE_1.jpg"))
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn non_ai_xmp_mtime_precedence_repairs_coarse_ties_and_survives_moves_and_copies() {
+    use crate::sidecar::verify_or_repair_xmp_mtime_precedence;
+    use std::time::{Duration, SystemTime};
+
+    fixture("non-ai-xmp-coarse", |service, src, dst| {
+        let base = SystemTime::now() - Duration::from_secs(120);
+        let set_mtime = |path: &Path, t: SystemTime| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        let xmp_5 = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>"#;
+
+        // 1. Direct coarse-timestamp tie repair: equal mtimes lose XMP precedence until repaired.
+        let tie_p = photo(src, "TIE.jpg");
+        let tie_json = src.join("TIE.rawr.json");
+        let tie_xmp = src.join("TIE.xmp");
+        let mut sc = SidecarDocument::default();
+        sc.curation.rating = 3;
+        fs::write(&tie_json, sc.to_json_pretty().unwrap()).unwrap();
+        fs::write(&tie_xmp, xmp_5).unwrap();
+        set_mtime(&tie_json, base);
+        set_mtime(&tie_xmp, base);
+        let orig_xmp_mtime = fs::metadata(&tie_xmp).unwrap().modified().unwrap();
+        assert_eq!(crate::load_sidecar(&tie_p).curation.rating, 3);
+
+        verify_or_repair_xmp_mtime_precedence(&tie_json, &tie_xmp, true).unwrap();
+        assert_eq!(
+            fs::metadata(&tie_xmp).unwrap().modified().unwrap(),
+            orig_xmp_mtime,
+            "repair must step JSON back rather than mutating external XMP timestamp"
+        );
+        assert_eq!(fs::read(&tie_xmp).unwrap(), xmp_5);
+        assert_eq!(crate::load_sidecar(&tie_p).curation.rating, 5);
+
+        // Inverse: when JSON must remain authoritative (`expected_xmp_newer = false`),
+        // repair restores `xmp_mtime <= json_mtime`.
+        verify_or_repair_xmp_mtime_precedence(&tie_json, &tie_xmp, false).unwrap();
+        assert_eq!(crate::load_sidecar(&tie_p).curation.rating, 3);
+
+        // 2. End-to-end non-AI Copy ingest, Move, and Batch Rename preserve newer XMP rating.
+        set_mtime(&tie_json, base);
+        set_mtime(&tie_xmp, base + Duration::from_secs(10));
+        assert_eq!(crate::load_sidecar(&tie_p).curation.rating, 5);
+
+        let copy_dir = dst.join("copied_non_ai");
+        fs::create_dir_all(&copy_dir).unwrap();
+        let copy_opts = IngestOptions {
+            mode: IngestMode::Copy,
+            dest_dir: copy_dir.clone(),
+            organization: FolderOrganization::Flat,
+            ..Default::default()
+        };
+        let rep = execute_ingest(
+            service,
+            &scan_ingest_candidates(src, false, None),
+            &copy_opts,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+        assert_eq!(
+            crate::load_sidecar(&copy_dir.join("TIE.jpg"))
+                .curation
+                .rating,
+            5
+        );
+
+        let move_dir = dst.join("moved_non_ai");
+        fs::create_dir_all(&move_dir).unwrap();
+        let moved_out = service
+            .move_photos_to_folder(std::slice::from_ref(&tie_p), &move_dir)
+            .unwrap();
+        assert!(moved_out.warnings.is_empty(), "{:?}", moved_out.warnings);
+        let moved_p = move_dir.join("TIE.jpg");
+        assert_eq!(crate::load_sidecar(&moved_p).curation.rating, 5);
+
+        let renamed_p = move_dir.join("TIE_RENAMED.jpg");
+        let ren_out = crate::execute_batch_rename(
+            service,
+            &[crate::BatchRenamePreview {
+                old_path: moved_p,
+                new_path: renamed_p.clone(),
+                old_name: "TIE.jpg".to_owned(),
+                new_name: "TIE_RENAMED.jpg".to_owned(),
+                conflict: false,
+            }],
+        )
+        .unwrap();
+        assert!(ren_out.warnings.is_empty(), "{:?}", ren_out.warnings);
+        assert_eq!(crate::load_sidecar(&renamed_p).curation.rating, 5);
+    });
+}

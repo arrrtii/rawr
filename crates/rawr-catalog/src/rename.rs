@@ -6,9 +6,10 @@ use crate::db::CatalogEntry;
 use crate::folder_ops::{
     DirectorySnapshot, IncomingMediaPlan, PlannedSidecarDest, RelocationError, RelocationOutcome,
     StagedAiMigration, cleanup_staged_ai_migrations, collect_owned_source_sidecars_strict,
-    commit_staged_ai_migrations, ensure_regular_source_media, move_recorded, normalized_move_key,
-    path_exists_strict, plan_smart_preview_moves, rollback_moves_checked,
-    stage_ai_caches_for_relocation, validate_final_directory_state,
+    commit_staged_ai_migrations, enforce_xmp_precedence_checks, ensure_regular_source_media,
+    move_recorded, normalized_move_key, path_exists_strict, plan_smart_preview_moves,
+    rollback_moves_checked, snapshot_xmp_precedence, stage_ai_caches_for_relocation,
+    validate_final_directory_state,
 };
 use crate::ingest::{format_ingest_filename, unix_secs_to_ymd};
 use rawr_platform::ai_cache::canonicalize_media_identity;
@@ -314,6 +315,17 @@ pub fn execute_batch_rename(
         validate_final_directory_state(dst_dir, snap, vac_media, vac_sc, incoming, false)?;
     }
 
+    let new_paths: Vec<PathBuf> = plans.iter().map(|p| p.new_path.clone()).collect();
+    if let Some((dst, stored)) = service
+        .db()
+        .find_indexed_destination_conflict(&new_paths, &expected_indexed)?
+    {
+        return Err(RelocationError::Preflight(format!(
+            "Cannot execute batch rename: destination '{}' collides with existing catalog entry '{stored}'",
+            dst.display()
+        )));
+    }
+
     // Revalidate ALL media destinations live against disk (defense in depth against non-media
     // files/directories at `new_path` that `DirectorySnapshot.media_files` wouldn't list).
     let old_media_keys: HashSet<String> = plans
@@ -363,6 +375,7 @@ pub fn execute_batch_rename(
 
     // 5. Stage all migrated AI caches BEFORE moving any media file.
     let mut staged_ai = Vec::new();
+    let mut non_ai_xmp_checks = Vec::new();
     for plan in &plans {
         match stage_ai_caches_for_relocation(
             Some(service.ai_cache_dir()),
@@ -372,7 +385,16 @@ pub fn execute_batch_rename(
             plan.sidecars.iter().map(|(s, _, d)| (s, d)),
         ) {
             Ok(Some(m)) => staged_ai.push(m),
-            Ok(None) => {}
+            Ok(None) => {
+                match snapshot_xmp_precedence(plan.sidecars.iter().map(|(s, _, d)| (s, d))) {
+                    Ok(Some(chk)) => non_ai_xmp_checks.push(chk),
+                    Ok(None) => {}
+                    Err(err) => {
+                        cleanup_staged_ai_migrations(service.ai_cache_dir(), &staged_ai);
+                        return Err(err.into());
+                    }
+                }
+            }
             Err(err) => {
                 cleanup_staged_ai_migrations(service.ai_cache_dir(), &staged_ai);
                 return Err(err.into());
@@ -499,8 +521,9 @@ pub fn execute_batch_rename(
         ));
     }
 
-    // Phase 4: Commit pre-staged AI cache migrations & prune superseded generations cleanly.
-    let warnings = commit_staged_ai_migrations(service.ai_cache_dir(), staged_ai, true);
+    // Phase 4: Commit pre-staged AI cache migrations & verify non-AI XMP mtime precedence.
+    let mut warnings = commit_staged_ai_migrations(service.ai_cache_dir(), staged_ai, true);
+    enforce_xmp_precedence_checks(&non_ai_xmp_checks, &mut warnings);
 
     for plan in plans {
         let key_path = plan

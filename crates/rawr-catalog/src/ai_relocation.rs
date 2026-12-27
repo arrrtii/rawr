@@ -253,3 +253,72 @@ pub(crate) fn commit_staged_ai_migrations(
 
     warnings
 }
+
+/// Snapshot of a relocated/copied `(dst_json, dst_xmp)` pair's pre-operation mtime ordering.
+#[derive(Debug, Clone)]
+pub(crate) struct XmpPrecedenceCheck {
+    pub(crate) dst_json: PathBuf,
+    pub(crate) dst_xmp: PathBuf,
+    pub(crate) expected_xmp_newer: bool,
+}
+
+/// Snapshots whether a source `.xmp` was strictly newer than its paired `.rawr.json` before
+/// a non-AI move, rename, or copy so coarse-timestamp destinations preserve external edits.
+pub(crate) fn snapshot_xmp_precedence<'a>(
+    sidecars: impl Iterator<Item = (&'a PathBuf, &'a PathBuf)>,
+) -> Result<Option<XmpPrecedenceCheck>, String> {
+    let mut json_pair: Option<(&PathBuf, &PathBuf)> = None;
+    let mut xmp_pair: Option<(&PathBuf, &PathBuf)> = None;
+    for (src, dst) in sidecars {
+        if src
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
+            json_pair = Some((src, dst));
+        } else if src
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xmp"))
+        {
+            xmp_pair = Some((src, dst));
+        }
+    }
+    let (Some((src_json, dst_json)), Some((src_xmp, dst_xmp))) = (json_pair, xmp_pair) else {
+        return Ok(None);
+    };
+    let jm = std::fs::metadata(src_json)
+        .and_then(|m| m.modified())
+        .map_err(|e| {
+            format!(
+                "Failed to read modification time for '{}': {e}",
+                src_json.display()
+            )
+        })?;
+    let xm = std::fs::metadata(src_xmp)
+        .and_then(|m| m.modified())
+        .map_err(|e| {
+            format!(
+                "Failed to read modification time for '{}': {e}",
+                src_xmp.display()
+            )
+        })?;
+    Ok(Some(XmpPrecedenceCheck {
+        dst_json: dst_json.clone(),
+        dst_xmp: dst_xmp.clone(),
+        expected_xmp_newer: xm > jm,
+    }))
+}
+
+pub(crate) fn enforce_xmp_precedence_checks(
+    checks: &[XmpPrecedenceCheck],
+    warnings: &mut Vec<String>,
+) {
+    for check in checks {
+        if let Err(err) = crate::sidecar::verify_or_repair_xmp_mtime_precedence(
+            &check.dst_json,
+            &check.dst_xmp,
+            check.expected_xmp_newer,
+        ) {
+            warnings.push(err.to_string());
+        }
+    }
+}

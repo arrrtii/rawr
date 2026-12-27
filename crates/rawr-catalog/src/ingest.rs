@@ -3,8 +3,9 @@
 
 use crate::folder_ops::{
     DirectorySnapshot, IncomingMediaPlan, PlannedSidecarDest, cleanup_staged_ai_migrations,
-    collect_owned_source_sidecars_strict, commit_staged_ai_migrations, ensure_regular_source_media,
-    normalized_move_key, path_exists_strict, stage_ai_caches_for_relocation,
+    collect_owned_source_sidecars_strict, commit_staged_ai_migrations,
+    enforce_xmp_precedence_checks, ensure_regular_source_media, normalized_move_key,
+    path_exists_strict, snapshot_xmp_precedence, stage_ai_caches_for_relocation,
     validate_final_directory_state,
 };
 #[cfg(test)]
@@ -305,8 +306,10 @@ pub fn execute_ingest(
     // existing destination neighbor sidecar conflicts get clean collision-free names.
     let mut src_snaps = HashMap::<PathBuf, DirectorySnapshot>::new();
     let mut dst_snaps = HashMap::<PathBuf, DirectorySnapshot>::new();
+    let mut dst_indexed_keys = HashMap::<PathBuf, HashSet<String>>::new();
     let mut planned_by_dst_dir = HashMap::<PathBuf, Vec<IncomingMediaPlan>>::new();
     let mut relocating_by_src_dir = HashMap::<PathBuf, HashSet<String>>::new();
+    let empty_vacated = HashSet::new();
     if options.mode != IngestMode::AddInPlace {
         for candidate in &selected_items {
             if let Some(p) = candidate.path.parent() {
@@ -374,19 +377,26 @@ pub fn execute_ingest(
                         })?;
                         slot.insert(snap);
                     }
-                    let src_snap = &src_snaps[&src_parent];
-                    let reloc_keys = &relocating_by_src_dir[&src_parent];
-                    let dst_snap = &dst_snaps[&target_dir];
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        dst_indexed_keys.entry(target_dir.clone())
+                    {
+                        let keys = service
+                            .db()
+                            .indexed_dest_keys_under(slot.key(), &empty_vacated)
+                            .map_err(|e| format!("Failed to inspect catalog entries: {e}"))?;
+                        slot.insert(keys);
+                    }
                     let incoming_list = planned_by_dst_dir.entry(target_dir.clone()).or_default();
-                    let (dest_path, incoming_plan) = unique_dest_path_planned(
-                        &candidate.path,
-                        src_snap,
-                        reloc_keys,
-                        &target_dir,
-                        &target_name,
-                        dst_snap,
-                        incoming_list,
-                    )?;
+                    let plan_ctx = IngestPlanCtx {
+                        src_snap: &src_snaps[&src_parent],
+                        relocating_keys: &relocating_by_src_dir[&src_parent],
+                        dir: &target_dir,
+                        dst_snap: &dst_snaps[&target_dir],
+                        existing_planned: incoming_list,
+                        blocked_indexed_keys: &dst_indexed_keys[&target_dir],
+                    };
+                    let (dest_path, incoming_plan) =
+                        unique_dest_path_planned(&candidate.path, &target_name, &plan_ctx)?;
                     incoming_list.push(incoming_plan);
                     Ok(dest_path)
                 })();
@@ -417,11 +427,23 @@ pub fn execute_ingest(
                             ))
                         } else {
                             match options.mode {
-                                IngestMode::Copy => copy_media_and_sidecars(
-                                    &candidate.path,
-                                    &dest_path,
-                                    options.ai_cache_dir.as_deref(),
-                                ),
+                                IngestMode::Copy => match service
+                                    .db()
+                                    .find_indexed_destination_conflict(
+                                        std::slice::from_ref(&dest_path),
+                                        &empty_vacated,
+                                    ) {
+                                    Ok(Some((_, stored))) => Err(format!(
+                                        "Destination '{}' collides with existing catalog entry '{stored}'",
+                                        dest_path.display()
+                                    )),
+                                    Ok(None) => copy_media_and_sidecars(
+                                        &candidate.path,
+                                        &dest_path,
+                                        options.ai_cache_dir.as_deref(),
+                                    ),
+                                    Err(e) => Err(format!("Catalog conflict check failed: {e}")),
+                                },
                                 IngestMode::Move => {
                                     match service.move_photo_pairs(
                                         &[(candidate.path.clone(), dest_path.clone())],
@@ -635,6 +657,11 @@ fn copy_media_and_sidecars(
         dst,
         sidecars.iter().map(|(s, d)| (s, d)),
     )?;
+    let non_ai_xmp_check = if staged_ai.is_none() {
+        snapshot_xmp_precedence(sidecars.iter().map(|(s, d)| (s, d)))?
+    } else {
+        None
+    };
 
     let mut created = Vec::new();
     match copy_file_no_clobber_preserving_mtime(src, dst) {
@@ -681,13 +708,16 @@ fn copy_media_and_sidecars(
         }
     }
 
-    let warnings = match (ai_cache_dir, staged_ai) {
+    let mut warnings = match (ai_cache_dir, staged_ai) {
         (Some(cache_dir), Some(item)) => {
             // Ingest Copy keeps the source photo intact, so NEVER prune the source's cache!
             commit_staged_ai_migrations(cache_dir, vec![item], false)
         }
         _ => Vec::new(),
     };
+    if let Some(chk) = non_ai_xmp_check {
+        enforce_xmp_precedence_checks(&[chk], &mut warnings);
+    }
     Ok(warnings)
 }
 
@@ -733,23 +763,34 @@ fn parse_ymd_parts(date: &str) -> Option<(&str, &str)> {
     }
 }
 
+struct IngestPlanCtx<'a> {
+    src_snap: &'a DirectorySnapshot,
+    relocating_keys: &'a HashSet<String>,
+    dir: &'a Path,
+    dst_snap: &'a DirectorySnapshot,
+    existing_planned: &'a [IncomingMediaPlan],
+    blocked_indexed_keys: &'a HashSet<String>,
+}
+
 fn try_candidate_in_plan(
     src_media: &Path,
-    src_snap: &DirectorySnapshot,
-    relocating_keys: &HashSet<String>,
-    dir: &Path,
     candidate: &Path,
-    dst_snap: &DirectorySnapshot,
-    existing_planned: &[IncomingMediaPlan],
+    ctx: &IngestPlanCtx<'_>,
 ) -> Result<Option<IncomingMediaPlan>, String> {
-    if path_exists_strict(candidate)? {
+    if path_exists_strict(candidate)?
+        || ctx
+            .blocked_indexed_keys
+            .contains(&normalized_move_key(&canonicalize_media_identity(
+                candidate,
+            )))
+    {
         return Ok(None);
     }
     let owned = collect_owned_source_sidecars_strict(
         src_media,
         candidate,
-        src_snap,
-        relocating_keys,
+        ctx.src_snap,
+        ctx.relocating_keys,
         false,
     )?;
     let incoming = IncomingMediaPlan {
@@ -762,10 +803,10 @@ fn try_candidate_in_plan(
             })
             .collect(),
     };
-    let mut trial = existing_planned.to_vec();
+    let mut trial = ctx.existing_planned.to_vec();
     trial.push(incoming.clone());
     let empty = HashSet::new();
-    match validate_final_directory_state(dir, dst_snap, &empty, &empty, &trial, false) {
+    match validate_final_directory_state(ctx.dir, ctx.dst_snap, &empty, &empty, &trial, false) {
         Ok(()) => Ok(Some(incoming)),
         Err(_) => Ok(None),
     }
@@ -773,23 +814,11 @@ fn try_candidate_in_plan(
 
 fn unique_dest_path_planned(
     src_media: &Path,
-    src_snap: &DirectorySnapshot,
-    relocating_keys: &HashSet<String>,
-    dir: &Path,
     file_name: &str,
-    dst_snap: &DirectorySnapshot,
-    existing_planned: &[IncomingMediaPlan],
+    ctx: &IngestPlanCtx<'_>,
 ) -> Result<(PathBuf, IncomingMediaPlan), String> {
-    let candidate = dir.join(file_name);
-    if let Some(plan) = try_candidate_in_plan(
-        src_media,
-        src_snap,
-        relocating_keys,
-        dir,
-        &candidate,
-        dst_snap,
-        existing_planned,
-    )? {
+    let candidate = ctx.dir.join(file_name);
+    if let Some(plan) = try_candidate_in_plan(src_media, &candidate, ctx)? {
         return Ok((candidate, plan));
     }
 
@@ -805,23 +834,15 @@ fn unique_dest_path_planned(
             Some(e) if !e.is_empty() => format!("{stem}_{counter}.{e}"),
             _ => format!("{stem}_{counter}"),
         };
-        let next_path = dir.join(next_name);
-        if let Some(plan) = try_candidate_in_plan(
-            src_media,
-            src_snap,
-            relocating_keys,
-            dir,
-            &next_path,
-            dst_snap,
-            existing_planned,
-        )? {
+        let next_path = ctx.dir.join(next_name);
+        if let Some(plan) = try_candidate_in_plan(src_media, &next_path, ctx)? {
             return Ok((next_path, plan));
         }
     }
     Err(format!(
         "Exhausted {MAX_INGEST_COLLISION_ATTEMPTS} collision-free destination attempts for '{}' in '{}'",
         file_name,
-        dir.display()
+        ctx.dir.display()
     ))
 }
 
