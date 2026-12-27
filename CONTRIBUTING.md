@@ -50,13 +50,18 @@ cargo test --workspace -- --test-threads=1
 # Build and run from source
 cargo run --release -p rawr-app
 
-# Build a signed macOS .app bundle, distributable .zip, and .dmg
+# Build a macOS .app bundle, .zip, and .dmg locally.
+# Automatically detects an installed "Developer ID Application" certificate and
+# local `rawr-notary` notarytool keychain profile (keeping all certs local to
+# your Mac — never uploaded to GitHub Secrets). Falls back to ad-hoc signing if
+# no Developer ID certificate is installed.
 ./packaging/macos/bundle_app.sh --dmg
 
-# Optional Developer ID signing & Apple notarization:
-# APPLE_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-# APPLE_NOTARY_PROFILE="rawr-notary" \
-#   ./packaging/macos/bundle_app.sh --dmg
+# Build locally and upload signed/notarized macOS artifacts + updated SHA256SUMS.txt
+# to an existing GitHub Release:
+./packaging/macos/bundle_app.sh --dmg --upload-release v0.1.0
+
+# Optional flags: --adhoc (skip Developer ID), --no-notarize (skip notarytool)
 
 # Run the full test suite
 cargo test --workspace

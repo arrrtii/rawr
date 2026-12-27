@@ -118,67 +118,9 @@ jobs:
             dist/*.exe
           if-no-files-found: error
 
-  build-macos:
-    name: Build macOS (Apple Silicon)
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Import Apple Developer ID certificate (optional)
-        env:
-          APPLE_SIGN_CERT_BASE64: ${{ secrets.APPLE_SIGN_CERT_BASE64 }}
-          APPLE_SIGN_CERT_PASSWORD: ${{ secrets.APPLE_SIGN_CERT_PASSWORD }}
-        run: |
-          if [[ -z "${APPLE_SIGN_CERT_BASE64:-}" || -z "${APPLE_SIGN_CERT_PASSWORD:-}" ]]; then
-            echo "Apple Developer ID certificate secret not configured; continuing with ad-hoc or pre-installed identity."
-            exit 0
-          fi
-          KEYCHAIN_PATH="$RUNNER_TEMP/rawr-signing.keychain-db"
-          KEYCHAIN_PASS="$(uuidgen)"
-          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
-          echo "$APPLE_SIGN_CERT_BASE64" | base64 --decode > "$CERT_PATH"
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security import "$CERT_PATH" -P "$APPLE_SIGN_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          rm -f "$CERT_PATH"
-
-      - name: Build, sign, notarize, and bundle macOS .app / .zip / .dmg
-        env:
-          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
-          APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          chmod +x ./packaging/macos/bundle_app.sh
-          ./packaging/macos/bundle_app.sh --dmg
-
-      - name: Clean up temporary macOS keychain
-        if: always()
-        run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/rawr-signing.keychain-db"
-          if [[ -f "$KEYCHAIN_PATH" ]]; then
-            security delete-keychain "$KEYCHAIN_PATH" || true
-          fi
-
-      - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: rawr-macos-arm64
-          path: |
-            dist/rawr-macos-*.zip
-            dist/rawr-macos-*.dmg
-          if-no-files-found: error
+  # Note: macOS Apple Silicon release packages (.dmg / .zip) are built, Developer ID
+  # signed, notarized, stapled, and uploaded locally via `./packaging/macos/bundle_app.sh --dmg --upload-release <tag>`
+  # so Apple signing certificates and notary credentials never leave the maintainer's Mac.
 
   build-linux:
     name: Build Linux (x86_64)
@@ -255,7 +197,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos, build-linux]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
