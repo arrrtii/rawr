@@ -18,7 +18,7 @@ use tracing::info;
 /// Upscales a [`DecodedImage`] by exactly 2x in both width and height, returning the
 /// upscaled `LinearRec2020F16` image and the active engine label.
 ///
-/// Uses the installed `SuperResolution` ONNX model (`Real-ESRGAN x2 Compact` / `FP16`)
+/// Uses the installed `SuperResolution` ONNX model (`Real-ESRGAN x2plus` / `FP16`)
 /// via overlapping GPU tile dispatch when available, otherwise falls back to a pure-Rust
 /// anti-ringing Lanczos3 2x resampler with edge-directed adaptive detail enhancement.
 pub fn super_resolution_2x(

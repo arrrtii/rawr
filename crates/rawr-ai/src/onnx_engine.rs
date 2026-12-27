@@ -769,7 +769,15 @@ fn build_session_with_gpu_fallback(
         }
     }
 
-    // 6. Multi-threaded CPU fallback (always available).
+    build_cpu_session(source_label, source)
+}
+
+fn build_cpu_session(
+    source_label: &str,
+    source: ModelSource<'_>,
+) -> Result<(Session, AiExecutionProvider), AiError> {
+    let env = get_ort_env()?;
+    let cpu_threads = default_cpu_intra_threads();
     // `AutoDevicePolicy::PreferCPU` is essential on macOS so `ort` 2.0 does not silently
     // auto-attach the CoreML EP when we explicitly requested multi-threaded CPU execution.
     let mut builder = (|| -> ort::Result<SessionBuilder> {
@@ -3341,7 +3349,57 @@ fn make_tile_axis_weights(
     w
 }
 
-/// Runs ONNX neural object-removal inpainting (`LaMa-512` / `LaMa-Big FP16`) on a context ROI.
+fn run_inpaint(
+    session: &mut Session,
+    spec: &ModelSpec,
+    resized_rgb: &[[f32; 3]],
+    resized_mask: &[f32],
+    in_w: usize,
+    in_h: usize,
+) -> Result<(Vec<i64>, Vec<f32>), AiError> {
+    let (mean, std) = spec.normalization.mean_std();
+    let inv_std = [1.0 / std[0], 1.0 / std[1], 1.0 / std[2]];
+
+    let hw = in_w * in_h;
+
+    let separate_mask = session.inputs().len() >= 2;
+    let packed_mask = !separate_mask
+        && matches!(
+            session.inputs().first().map(|o| o.dtype()),
+            Some(ValueType::Tensor { shape, .. }) if shape.len() == 4 && shape[1] == 4
+        );
+    let channels = if packed_mask { 4 } else { 3 };
+    let mut image = vec![0.0f32; channels * hw];
+    let mut mask = Vec::with_capacity(if separate_mask { hw } else { 0 });
+    for i in 0..hw {
+        let m = if resized_mask[i] >= 0.25 { 1.0 } else { 0.0 };
+        for c in 0..3 {
+            image[c * hw + i] = (resized_rgb[i][c] * (1.0 - m) - mean[c]) * inv_std[c];
+        }
+        if separate_mask {
+            mask.push(m);
+        } else if packed_mask {
+            image[3 * hw + i] = m;
+        }
+    }
+
+    let image = create_input_tensor_at_index(session, 0, [1, channels, in_h, in_w], image)?;
+    let outputs = if separate_mask {
+        let mask = create_input_tensor_at_index(session, 1, [1, 1, in_h, in_w], mask)?;
+        session.run(ort::inputs![image, mask])
+    } else {
+        session.run(ort::inputs![image])
+    }
+    .map_err(|e| AiError::Inference(format!("{} inpaint run failed: {e}", spec.name)))?;
+    if outputs.len() == 0 {
+        return Err(AiError::Inference(
+            "Inpaint model returned zero outputs".to_owned(),
+        ));
+    }
+    extract_tensor_as_f32(&outputs[0])
+}
+
+/// Runs ONNX neural object-removal inpainting (`LaMa-512` / `LaMa-512 FP16`) on a context ROI.
 ///
 /// Supports both 2-input `(image [1, 3, H, W], mask [1, 1, H, W])` graphs and 1-input
 /// (`[1, 3, H, W]` or `[1, 4, H, W]`) graphs in FP32 or FP16.
@@ -3357,102 +3415,33 @@ pub(crate) fn infer_inpaint_roi(
     let mut guard = cached
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let provider = guard.provider.label();
     let (in_w, in_h) = resolve_input_hw(
         &guard.session,
         spec.input_width as usize,
         spec.input_height as usize,
     );
-    let (mean, std) = spec.normalization.mean_std();
-    let inv_std = [1.0 / std[0], 1.0 / std[1], 1.0 / std[2]];
-
     let resized_rgb = resize_rgb_f32_bilinear(roi_rgb, roi_w, roi_h, in_w, in_h);
     let resized_mask = resize_mask_maxpool_or_bilinear(roi_mask, roi_w, roi_h, in_w, in_h);
-    let hw = in_w * in_h;
-
-    let input_count = guard.session.inputs().len();
-    let first_channels = match guard.session.inputs().first().map(|o| o.dtype()) {
-        Some(ValueType::Tensor { shape, .. }) if shape.len() == 4 && shape[1] > 0 => {
-            shape[1] as usize
+    let run =
+        |session: &mut Session| run_inpaint(session, spec, &resized_rgb, &resized_mask, in_w, in_h);
+    // DirectML can load LaMa but reject a Fourier block's MatMul at run time.
+    // Retry once and keep the working session for subsequent strokes.
+    let (shape, data) = match run(&mut guard.session) {
+        Err(err) if guard.provider == AiExecutionProvider::DirectML => {
+            warn!(
+                "DirectML inpainting failed for {} ({err}); retrying on CPU",
+                spec.name
+            );
+            let (mut session, provider) =
+                build_cpu_session(&spec.name, ModelSource::File(model_path))?;
+            let result = run(&mut session)?;
+            *guard = CachedSession { session, provider };
+            result
         }
-        _ => 3,
+        result => result?,
     };
-
-    let (shape, data) = if input_count >= 2 {
-        let mut img_nchw = vec![0.0f32; 3 * hw];
-        let mut mask_nchw = vec![0.0f32; hw];
-        for i in 0..hw {
-            let m = if resized_mask[i] >= 0.25 { 1.0 } else { 0.0 };
-            let px = resized_rgb[i];
-            img_nchw[i] = (px[0] * (1.0 - m) - mean[0]) * inv_std[0];
-            img_nchw[hw + i] = (px[1] * (1.0 - m) - mean[1]) * inv_std[1];
-            img_nchw[2 * hw + i] = (px[2] * (1.0 - m) - mean[2]) * inv_std[2];
-            mask_nchw[i] = m;
-        }
-        let img_t = create_input_tensor_at_index(&guard.session, 0, [1, 3, in_h, in_w], img_nchw)?;
-        let mask_t =
-            create_input_tensor_at_index(&guard.session, 1, [1, 1, in_h, in_w], mask_nchw)?;
-        let outputs = guard
-            .session
-            .run(ort::inputs![img_t, mask_t])
-            .map_err(|e| AiError::Inference(format!("{} inpaint run failed: {e}", spec.name)))?;
-        if outputs.len() == 0 {
-            return Err(AiError::Inference(
-                "Inpaint model returned zero outputs".to_owned(),
-            ));
-        }
-        let extracted = extract_tensor_as_f32(&outputs[0])?;
-        drop(outputs);
-        drop(guard);
-        extracted
-    } else if first_channels == 4 {
-        let mut img_nchw = vec![0.0f32; 4 * hw];
-        for i in 0..hw {
-            let m = if resized_mask[i] >= 0.25 { 1.0 } else { 0.0 };
-            let px = resized_rgb[i];
-            img_nchw[i] = (px[0] * (1.0 - m) - mean[0]) * inv_std[0];
-            img_nchw[hw + i] = (px[1] * (1.0 - m) - mean[1]) * inv_std[1];
-            img_nchw[2 * hw + i] = (px[2] * (1.0 - m) - mean[2]) * inv_std[2];
-            img_nchw[3 * hw + i] = m;
-        }
-        let img_t = create_input_tensor_at_index(&guard.session, 0, [1, 4, in_h, in_w], img_nchw)?;
-        let outputs = guard
-            .session
-            .run(ort::inputs![img_t])
-            .map_err(|e| AiError::Inference(format!("{} inpaint run failed: {e}", spec.name)))?;
-        if outputs.len() == 0 {
-            return Err(AiError::Inference(
-                "Inpaint model returned zero outputs".to_owned(),
-            ));
-        }
-        let extracted = extract_tensor_as_f32(&outputs[0])?;
-        drop(outputs);
-        drop(guard);
-        extracted
-    } else {
-        let mut img_nchw = vec![0.0f32; 3 * hw];
-        for i in 0..hw {
-            let m = if resized_mask[i] >= 0.25 { 1.0 } else { 0.0 };
-            let px = resized_rgb[i];
-            img_nchw[i] = (px[0] * (1.0 - m) - mean[0]) * inv_std[0];
-            img_nchw[hw + i] = (px[1] * (1.0 - m) - mean[1]) * inv_std[1];
-            img_nchw[2 * hw + i] = (px[2] * (1.0 - m) - mean[2]) * inv_std[2];
-        }
-        let img_t = create_input_tensor_at_index(&guard.session, 0, [1, 3, in_h, in_w], img_nchw)?;
-        let outputs = guard
-            .session
-            .run(ort::inputs![img_t])
-            .map_err(|e| AiError::Inference(format!("{} inpaint run failed: {e}", spec.name)))?;
-        if outputs.len() == 0 {
-            return Err(AiError::Inference(
-                "Inpaint model returned zero outputs".to_owned(),
-            ));
-        }
-        let extracted = extract_tensor_as_f32(&outputs[0])?;
-        drop(outputs);
-        drop(guard);
-        extracted
-    };
+    let provider = guard.provider.label();
+    drop(guard);
 
     let (out_w, out_h) = validate_rgb_nchw_output(&shape, data.len())?;
     let out_hw = out_w * out_h;
@@ -4981,7 +4970,7 @@ fn softmax_class_sum(
     probs
 }
 
-/// Runs tiled 2x ONNX Super Resolution (`Real-ESRGAN x2 Compact` / `FP16`) over a Linear Rec.2020
+/// Runs tiled 2x ONNX Super Resolution (`Real-ESRGAN x2plus` / `FP16`) over a Linear Rec.2020
 /// image with cosine-feathered tile overlap and preserved HDR residual.
 pub(crate) fn infer_super_resolution_2x(
     decoded: &DecodedImage,

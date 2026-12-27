@@ -551,7 +551,7 @@ impl ModelManager {
                     tier: ModelTier::Standard,
                     name: "LaMa-512 (ONNX)".to_owned(),
                     filename: "lama_512.onnx".to_owned(),
-                    approx_size_mb: 51,
+                    approx_size_mb: 198,
                     description:
                         "Fourier-convolution neural object removal and background inpainting."
                             .to_owned(),
@@ -621,14 +621,14 @@ impl ModelManager {
                 ModelSpec {
                     kind: AiModelKind::SuperResolution,
                     tier: ModelTier::Standard,
-                    name: "Real-ESRGAN x2 Compact".to_owned(),
+                    name: "Real-ESRGAN x2plus".to_owned(),
                     filename: "realesrgan_x2_compact.onnx".to_owned(),
-                    approx_size_mb: 34,
+                    approx_size_mb: 64,
                     description:
-                        "Compact 2x neural photo super resolution with fine texture preservation."
+                        "2x neural photo super resolution with fine texture preservation."
                             .to_owned(),
                     download_url:
-                        "https://huggingface.co/deepghs/image_restoration/resolve/main/RealESRGAN_x2plus_compact.onnx"
+                        "https://huggingface.co/skillsafe-ai/realesrgan-x2plus/resolve/8166b63ed4baafea3c2867a01050c6af919527d7/model.onnx"
                             .to_owned(),
                     input_width: 256,
                     input_height: 256,
@@ -713,14 +713,14 @@ impl ModelManager {
                 ModelSpec {
                     kind: AiModelKind::ObjectRemove,
                     tier: ModelTier::NvidiaCuda,
-                    name: "LaMa-Big FP16".to_owned(),
+                    name: "LaMa-512 FP16".to_owned(),
                     filename: "lama_big_fp16.onnx".to_owned(),
-                    approx_size_mb: 196,
+                    approx_size_mb: 102,
                     description:
-                        "High-capacity FP16 Big-LaMa neural object removal for large complex scenes."
+                        "FP16 object removal and background inpainting."
                             .to_owned(),
                     download_url:
-                        "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp16.onnx"
+                        "https://huggingface.co/g-ronimo/lama/resolve/7be723c92809c3b52f1bc11c1c403081b5243656/lama_512_fp16.onnx"
                             .to_owned(),
                     input_width: 512,
                     input_height: 512,
@@ -785,14 +785,14 @@ impl ModelManager {
                 ModelSpec {
                     kind: AiModelKind::SuperResolution,
                     tier: ModelTier::NvidiaCuda,
-                    name: "Real-ESRGAN x2 FP16".to_owned(),
+                    name: "Real-ESRGAN x2plus FP16".to_owned(),
                     filename: "realesrgan_x2_fp16.onnx".to_owned(),
-                    approx_size_mb: 128,
+                    approx_size_mb: 32,
                     description:
                         "High-precision FP16 Real-ESRGAN 2x neural super resolution (512px GPU tiles)."
                             .to_owned(),
                     download_url:
-                        "https://huggingface.co/deepghs/image_restoration/resolve/main/RealESRGAN_x2plus_fp16.onnx"
+                        "https://huggingface.co/skillsafe-ai/realesrgan-x2plus/resolve/8166b63ed4baafea3c2867a01050c6af919527d7/model_fp16.onnx"
                             .to_owned(),
                     input_width: 256,
                     input_height: 256,

@@ -25,7 +25,7 @@ pub struct InpaintResult {
 }
 
 /// Removes masked objects from an sRGB `RGBA16` image using either the installed
-/// `ObjectRemove` ONNX model (`LaMa-512` / `LaMa-Big FP16`) or the built-in multi-scale
+/// `ObjectRemove` ONNX model (`LaMa-512` / `LaMa-512 FP16`) or the built-in multi-scale
 /// inward-marching + harmonic diffusion inpainting engine.
 pub fn inpaint_object_removal(
     rgba16_srgb: &[u16],
