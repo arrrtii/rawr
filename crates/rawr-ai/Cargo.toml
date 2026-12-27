@@ -21,6 +21,7 @@ image.workspace = true
 rawr-color.workspace = true
 rawr-core.workspace = true
 rawr-decode.workspace = true
+rawr-platform.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

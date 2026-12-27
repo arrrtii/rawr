@@ -110,7 +110,7 @@ cargo test --workspace -- --test-threads=1
 
 ## Pull Request Checklist
 
-Before opening a pull request or pushing to `main`, please verify (see also [AGENTS.md](AGENTS.md) for full CI & platform guidelines):
+Before opening a pull request or pushing to `main`, please verify (see [docs/GOLDEN_STANDARDS.md](docs/GOLDEN_STANDARDS.md) for engineering standards and [AGENTS.md](AGENTS.md) for full CI & platform guidelines):
 
 1. **Formatting**: `cargo fmt --all -- --check`
 2. **Clippy (zero warnings)**: `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets -- -D warnings` (audit `#[cfg(target_os = ...)]` helpers so other OS targets do not hit `dead_code` warnings).

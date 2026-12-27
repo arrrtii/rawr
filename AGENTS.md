@@ -1,6 +1,6 @@
 # RAWr Engineering & CI Guidelines
 
-Follow these guidelines on every change so GitHub Actions CI (`windows-latest`, `ubuntu-latest`, `macos-latest`) stays green without regressions.
+Follow these guidelines alongside the architectural and code-quality rules in [docs/GOLDEN_STANDARDS.md](docs/GOLDEN_STANDARDS.md) on every change so RAWr preserves user data through failures and GitHub Actions CI (`windows-latest`, `ubuntu-latest`, `macos-latest`) stays green without regressions.
 
 ## 1. Mandatory Pre-Push Checks
 

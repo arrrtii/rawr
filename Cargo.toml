@@ -20,7 +20,6 @@ edition = "2024"
 authors = ["Artur (@arrrtii)"]
 license = "GPL-3.0-or-later"
 description = "Fast, free, open-source GPU-accelerated RAW photo editor and layer studio"
-homepage = "https://github.com/arrrtii/rawr"
 repository = "https://github.com/arrrtii/rawr"
 
 [workspace.dependencies]
@@ -83,6 +82,7 @@ rayon = "1.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 half = "2"
+hmac-sha256 = "1.1.17"
 ureq = "3"
 
 [workspace.lints.rust]
@@ -90,6 +90,10 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+unwrap_used = "warn"
+undocumented_unsafe_blocks = "warn"
+missing_safety_doc = "warn"
 
 [profile.dev]
 [profile.dev.package."*"]

@@ -6,7 +6,7 @@
 
 use crate::{ExportError, write_file_atomic};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A single rasterized JPEG page to embed into a multi-page PDF document.
 #[derive(Debug, Clone)]
@@ -176,6 +176,23 @@ pub fn write_multipage_pdf(
     title: &str,
     output_path: &Path,
 ) -> Result<(), ExportError> {
+    write_multipage_pdf_checked(pages, title, output_path, &[])
+}
+
+/// Like [`write_multipage_pdf`], refusing to overwrite any original source media path listed
+/// in `protected_sources`.
+pub fn write_multipage_pdf_checked(
+    pages: &[PdfPageImage],
+    title: &str,
+    output_path: &Path,
+    protected_sources: &[PathBuf],
+) -> Result<(), ExportError> {
+    if protected_sources
+        .iter()
+        .any(|src| crate::paths_refer_to_same_file(src, output_path))
+    {
+        return Err(ExportError::WouldOverwriteSource(output_path.to_path_buf()));
+    }
     let bytes = build_multipage_pdf(pages, title)?;
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()

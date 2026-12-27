@@ -172,16 +172,17 @@ impl HostHardwareSpec {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-fn silent_cmd(program: &str) -> std::process::Command {
-    let mut cmd = std::process::Command::new(program);
-    cmd.stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
+fn run_probe_cmd(program: &str, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = rawr_platform::silent_command(program);
+    cmd.args(args);
+    let opts = rawr_platform::CommandRunOptions {
+        timeout: std::time::Duration::from_secs(4),
+        max_stdout_bytes: Some(64 * 1024),
+        max_stderr_bytes: Some(16 * 1024),
+    };
+    rawr_platform::run_command_cancellable(&mut cmd, opts, None)
+        .ok()
+        .filter(|o| o.status.success())
 }
 
 /// Parses `nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits` output,
@@ -209,16 +210,13 @@ fn parse_nvidia_smi_csv(stdout: &str) -> Option<(String, u64)> {
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn query_nvidia_smi() -> Option<(String, u64)> {
-    let out = silent_cmd("nvidia-smi")
-        .args([
+    let out = run_probe_cmd(
+        "nvidia-smi",
+        &[
             "--query-gpu=name,memory.total",
             "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
+        ],
+    )?;
     let text = String::from_utf8_lossy(&out.stdout);
     parse_nvidia_smi_csv(&text)
 }
@@ -245,11 +243,10 @@ fn probe_windows() -> HostHardwareSpec {
          Write-Output \"RAM=$ram\"; Write-Output \"GPU=$bestName|$bestMb\""
     };
 
-    if let Ok(out) = silent_cmd("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
-        .output()
-        && out.status.success()
-    {
+    if let Some(out) = run_probe_cmd(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", ps_script],
+    ) {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             let line = line.trim();
@@ -289,11 +286,7 @@ fn probe_windows() -> HostHardwareSpec {
 
 #[cfg(target_os = "macos")]
 fn probe_macos() -> HostHardwareSpec {
-    let total_ram_mb = silent_cmd("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
+    let total_ram_mb = run_probe_cmd("sysctl", &["-n", "hw.memsize"])
         .and_then(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .trim()

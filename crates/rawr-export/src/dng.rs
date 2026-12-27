@@ -10,7 +10,7 @@
 use crate::metadata::{
     ExportSourceMetadata, f64_to_rational, format_exif_datetime, parse_shutter_speed_rational,
 };
-use crate::{ExportError, build_xmp_packet, write_file_atomic};
+use crate::{ExportError, build_xmp_packet};
 use half::f16;
 use rawr_color::{BRADFORD_D50_TO_D65, SRGB_TO_REC2020, XYZ_D65_TO_REC2020, srgb_to_linear};
 use rayon::prelude::*;
@@ -394,7 +394,8 @@ pub fn write_linear_dng_rgb16(
     {
         fs::create_dir_all(parent)?;
     }
-    write_file_atomic(path, &bytes)
+    rawr_platform::atomic_create_new_bytes(path, &bytes, rawr_platform::Durability::Durable)
+        .map_err(ExportError::Io)
 }
 
 /// Converts a scene-linear Rec.2020 IEEE-754 binary16 RGBA buffer (`rgba_f16`, 4 `u16` bits

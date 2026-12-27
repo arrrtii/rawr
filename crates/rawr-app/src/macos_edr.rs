@@ -376,8 +376,8 @@ mod imp {
                 if s.is_finite() && s > 0.0 { s } else { 1.0 }
             };
 
-            // SAFETY: Configures `CAMetalLayer` for 16-bit float extended linear sRGB EDR output.
             Self::assert_layer_edr_config(&layer);
+            // SAFETY: `layer` is a valid retained `CAMetalLayer` configured on the main thread.
             unsafe {
                 let _: () = msg_send![&*layer, setOpaque: Bool::YES];
                 let _: () = msg_send![&*layer, setContentsScale: backing_scale];
@@ -396,15 +396,16 @@ mod imp {
                 let _: () = msg_send![&*window, makeKeyAndOrderFront: nil_sender];
             }
 
+            let layer_ptr = Retained::as_ptr(&layer) as *mut c_void;
             // SAFETY: `layer` is a valid, retained `CAMetalLayer` pointer whose lifetime outlives
             // `surface` (enforced by `close()` and `Drop` dropping `surface` before `layer`).
-            let layer_ptr = Retained::as_ptr(&layer) as *mut c_void;
             let surface = unsafe {
                 instance
                     .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer_ptr))
             }
             .map_err(|e| {
-                // Clean up the newly opened window if wgpu surface creation fails.
+                // SAFETY: `window` is a valid retained `NSWindow` with `releasedWhenClosed = NO`
+                // being closed on the main thread after surface creation failed.
                 unsafe {
                     let nil_sender: *const AnyObject = std::ptr::null();
                     let _: () = msg_send![&*window, orderOut: nil_sender];
@@ -421,6 +422,8 @@ mod imp {
                     .any(|fc| fc.format == wgpu::TextureFormat::Rgba16Float);
             if !supports_rgba16f {
                 drop(surface);
+                // SAFETY: `surface` has been dropped and `window` is a valid retained `NSWindow`
+                // with `releasedWhenClosed = NO` closed on the main thread.
                 unsafe {
                     let nil_sender: *const AnyObject = std::ptr::null();
                     let _: () = msg_send![&*window, orderOut: nil_sender];

@@ -8,11 +8,31 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+pub mod ai_cache;
+pub mod fs;
+pub mod fs_replace;
 pub mod prefs;
+pub mod process;
 pub mod tether;
 pub mod video;
 
-pub use prefs::AppPreferences;
+pub use fs::{
+    AtomicWriteError, Durability, MoveNoClobberError, atomic_create_new_bytes,
+    atomic_create_new_with, atomic_create_new_with_status_mtime, atomic_write_bytes,
+    atomic_write_bytes_preserving_mtime, atomic_write_bytes_with_status, atomic_write_with,
+    atomic_write_with_status, backup_corrupt_file, move_file_no_clobber, replace_file_atomically,
+    replace_file_atomically_with_durability, replace_file_atomically_with_status,
+    sync_parent_dir_durable,
+};
+pub use fs_replace::{
+    PublishedFile, file_sha256, file_sha256_cancellable, replace_matching_file,
+    replace_matching_file_with,
+};
+pub use prefs::{AppPreferences, PrefsLoadError};
+pub use process::{
+    CommandRunOptions, DEFAULT_MAX_OUTPUT_BYTES, run_command_cancellable, run_command_with_timeout,
+    silent_command,
+};
 pub use tether::{
     CameraConfigChoices, CameraSettings, ConnectedCamera, capture_tether_preview_jpeg,
     detect_tethered_cameras, gphoto2_available, parse_gphoto2_auto_detect,
@@ -38,112 +58,6 @@ pub enum PlatformError {
     Video(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
-}
-
-pub(crate) fn silent_command(program: &str) -> std::process::Command {
-    let mut cmd = std::process::Command::new(program);
-    cmd.stdin(std::process::Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
-/// Runs `cmd` capturing stdout and stderr while enforcing a wall-clock `timeout`.
-///
-/// Forces `stdin` to null, drains stdout and stderr on dedicated reader threads
-/// via bounded `mpsc` channels (never blocking indefinitely if a detached
-/// grandchild inherits pipe handles), polls `try_wait()` until completion or
-/// deadline, and kills + reaps the child process if the timeout expires.
-pub(crate) fn run_command_with_timeout(
-    cmd: &mut std::process::Command,
-    timeout: std::time::Duration,
-) -> std::io::Result<std::process::Output> {
-    use std::io::Read;
-    use std::process::Stdio;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let (stdout_tx, stdout_rx) = mpsc::channel();
-    let (stderr_tx, stderr_rx) = mpsc::channel();
-
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stdout_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        let _ = stdout_tx.send(buf);
-    });
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut pipe) = stderr_pipe {
-            let _ = pipe.read_to_end(&mut buf);
-        }
-        let _ = stderr_tx.send(buf);
-    });
-
-    let deadline = Instant::now() + timeout;
-    let mut poll_sleep = Duration::from_millis(2);
-
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        format!("subprocess timed out after {:.1}s", timeout.as_secs_f64()),
-                    ));
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(poll_sleep.min(remaining));
-                poll_sleep = (poll_sleep * 2).min(Duration::from_millis(25));
-            }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(err);
-            }
-        }
-    };
-
-    // Bound pipe draining to remaining deadline + at most 200 ms grace after child exit
-    // so a detached grandchild that inherited stdout/stderr FDs can never hang the caller.
-    let now = Instant::now();
-    let grace = Duration::from_millis(200);
-    let pipe_deadline = now
-        + grace.min(
-            deadline
-                .saturating_duration_since(now)
-                .saturating_add(grace),
-        );
-
-    let stdout = stdout_rx
-        .recv_timeout(pipe_deadline.saturating_duration_since(Instant::now()))
-        .unwrap_or_default();
-    let stderr = stderr_rx
-        .recv_timeout(pipe_deadline.saturating_duration_since(Instant::now()))
-        .unwrap_or_default();
-
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
 }
 
 /// Standard OS-native storage locations for `rawr`.
@@ -713,12 +627,80 @@ pub fn find_sidecar_case_aware(media_path: &Path, extension: &str) -> Option<Pat
     None
 }
 
-/// Returns the canonical path where a new sidecar file should be written.
+/// Strictly enumerates ALL existing directory entries matching either `stem.<ext>` or
+/// `filename.<ext>` (case-insensitively) next to `media_path`, propagating any directory
+/// read errors instead of silently ignoring unreadable directories or secondary spellings
+/// (such as both `DSC0001.xmp` and `DSC0001.ARW.xmp` coexisting).
+///
+/// Returns an empty list only if the parent directory does not exist (`NotFound`).
+pub fn find_all_sidecars_case_aware_strict(
+    media_path: &Path,
+    extension: &str,
+) -> std::io::Result<Vec<PathBuf>> {
+    let parent = media_path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("media path missing parent: {}", media_path.display()),
+        )
+    })?;
+    let stem = media_path
+        .file_stem()
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("media path missing file stem: {}", media_path.display()),
+            )
+        })?
+        .to_string_lossy();
+    let full_name = media_path
+        .file_name()
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("media path missing file name: {}", media_path.display()),
+            )
+        })?
+        .to_string_lossy();
+    let ext_lower = extension.trim_start_matches('.').to_ascii_lowercase();
+    let target_stem = format!("{stem}.{ext_lower}").to_ascii_lowercase();
+    let target_full = format!("{full_name}.{ext_lower}").to_ascii_lowercase();
+
+    let entries = match std::fs::read_dir(parent) {
+        Ok(it) => it,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+
+    let mut matches = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res?;
+        let name_lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name_lower == target_stem || name_lower == target_full {
+            matches.push(entry.path());
+        }
+    }
+    matches.sort();
+    Ok(matches)
+}
+
+/// Returns the canonical path where a new stem-based sidecar file should be written.
 pub fn default_sidecar_path(media_path: &Path, extension: &str) -> PathBuf {
     let ext = extension.trim_start_matches('.');
     let mut path = media_path.to_path_buf();
     let new_name = match media_path.file_stem() {
         Some(stem) => format!("{}.{ext}", stem.to_string_lossy()),
+        None => format!("sidecar.{ext}"),
+    };
+    path.set_file_name(new_name);
+    path
+}
+
+/// Returns the disambiguated full-filename sidecar path `<file>.<ext>.<sidecar_ext>`.
+pub fn full_filename_sidecar_path(media_path: &Path, extension: &str) -> PathBuf {
+    let ext = extension.trim_start_matches('.');
+    let mut path = media_path.to_path_buf();
+    let new_name = match media_path.file_name() {
+        Some(name) => format!("{}.{ext}", name.to_string_lossy()),
         None => format!("sidecar.{ext}"),
     };
     path.set_file_name(new_name);
@@ -746,227 +728,4 @@ pub fn host_os_label() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn discovers_standard_paths() {
-        let paths = AppPaths::discover().expect("should resolve OS paths");
-        assert!(paths.cache_dir.to_string_lossy().contains("rawr"));
-        assert!(paths.config_dir.to_string_lossy().contains("rawr"));
-        assert_eq!(paths.lensfun_dir(), paths.data_dir.join("lensfun"));
-        assert_eq!(
-            paths.export_presets_dir(),
-            paths.data_dir.join("export_presets")
-        );
-        assert_eq!(
-            paths.ai_enhance_cache_dir(),
-            paths.cache_dir.join("ai_enhance")
-        );
-        assert_eq!(
-            paths.map_tiles_cache_dir(),
-            paths.cache_dir.join("map_tiles")
-        );
-    }
-
-    #[test]
-    fn ensure_exist_creates_all_standard_and_cache_dirs() {
-        let root =
-            std::env::temp_dir().join(format!("rawr_platform_paths_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-
-        let paths = AppPaths {
-            config_dir: root.join("config"),
-            cache_dir: root.join("cache"),
-            data_dir: root.join("data"),
-            presets_dir: root.join("data").join("presets"),
-            profiles_dir: root.join("data").join("profiles"),
-        };
-
-        assert_eq!(
-            paths.ai_enhance_cache_dir(),
-            root.join("cache").join("ai_enhance")
-        );
-        assert_eq!(
-            paths.map_tiles_cache_dir(),
-            root.join("cache").join("map_tiles")
-        );
-
-        paths.ensure_exist().expect("ensure_exist should succeed");
-
-        for expected in [
-            paths.config_dir.clone(),
-            paths.cache_dir.clone(),
-            paths.data_dir.clone(),
-            paths.presets_dir.clone(),
-            paths.profiles_dir.clone(),
-            paths.lensfun_dir(),
-            paths.export_presets_dir(),
-            paths.ai_enhance_cache_dir(),
-            paths.map_tiles_cache_dir(),
-        ] {
-            assert!(
-                expected.is_dir(),
-                "expected directory to exist: {}",
-                expected.display()
-            );
-        }
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn print_helpers_reject_missing_and_directory_paths() {
-        let missing = std::env::temp_dir().join(format!(
-            "rawr_platform_missing_print_{}.pdf",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&missing);
-
-        match open_in_os_print_dialog(&missing) {
-            Err(PlatformError::Io(err)) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
-            other => panic!("expected Io(NotFound) from open_in_os_print_dialog, got {other:?}"),
-        }
-
-        match send_to_system_printer(&missing) {
-            Err(PlatformError::Io(err)) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
-            other => panic!("expected Io(NotFound) from send_to_system_printer, got {other:?}"),
-        }
-
-        // Passing an existing directory (not a file) must also return NotFound without spawning OS tools.
-        let dir = std::env::temp_dir().join(format!(
-            "rawr_platform_print_dir_test_{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-
-        match open_in_os_print_dialog(&dir) {
-            Err(PlatformError::Io(err)) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
-            other => panic!(
-                "expected Io(NotFound) for directory in open_in_os_print_dialog, got {other:?}"
-            ),
-        }
-
-        match send_to_system_printer(&dir) {
-            Err(PlatformError::Io(err)) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
-            other => panic!(
-                "expected Io(NotFound) for directory in send_to_system_printer, got {other:?}"
-            ),
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn finds_sidecar_case_insensitively() {
-        let dir = std::env::temp_dir().join(format!("rawr_platform_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let raw = dir.join("DSC0042.ARW");
-        let xmp = dir.join("DSC0042.XMP");
-        std::fs::write(&raw, b"raw").unwrap();
-        std::fs::write(&xmp, b"<x:xmpmeta/>").unwrap();
-
-        let found = find_sidecar_case_aware(&raw, "xmp");
-        assert!(found.is_some());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn display_bit_depth_variants_and_labels() {
-        assert_eq!(DisplayBitDepth::default(), DisplayBitDepth::Sdr8Bit);
-        assert_eq!(DisplayBitDepth::ALL.len(), 3);
-        for mode in DisplayBitDepth::ALL {
-            assert!(!mode.label().is_empty());
-        }
-    }
-
-    #[test]
-    fn discovers_display_icc_header_and_system_profile() {
-        let mut fake_mntr = vec![0u8; 128];
-        fake_mntr[12..16].copy_from_slice(b"mntr");
-        fake_mntr[16..20].copy_from_slice(b"RGB ");
-        fake_mntr[36..40].copy_from_slice(b"acsp");
-        assert_eq!(
-            inspect_rgb_icc_header(&fake_mntr),
-            Some(IccHeaderKind::MonitorRgb)
-        );
-
-        let mut fake_cmyk = fake_mntr.clone();
-        fake_cmyk[16..20].copy_from_slice(b"CMYK");
-        assert_eq!(inspect_rgb_icc_header(&fake_cmyk), None);
-
-        // Smoke-test OS discovery (succeeds cleanly whether or not a calibrated ICC exists).
-        if let Some(profile) = discover_system_display_icc() {
-            assert!(!profile.name.is_empty());
-            assert!(!profile.icc_bytes.is_empty());
-        }
-    }
-
-    #[test]
-    fn read_icc_file_capped_enforces_16_mib_limit() {
-        let dir =
-            std::env::temp_dir().join(format!("rawr_platform_icc_cap_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let small = dir.join("small.icc");
-        std::fs::write(&small, vec![0x42u8; 256]).unwrap();
-        assert_eq!(read_icc_file_capped(&small).unwrap().len(), 256);
-
-        let oversized = dir.join("huge.icc");
-        let f = std::fs::File::create(&oversized).unwrap();
-        f.set_len(MAX_DISPLAY_ICC_BYTES + 1).unwrap();
-        drop(f);
-        assert!(read_icc_file_capped(&oversized).is_none());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn run_command_with_timeout_captures_output_and_enforces_deadline() {
-        use std::time::Duration;
-
-        #[cfg(target_os = "windows")]
-        let mut ok_cmd = {
-            let mut c = silent_command("cmd");
-            c.args(["/C", "echo hello_rawr"]);
-            c
-        };
-        #[cfg(not(target_os = "windows"))]
-        let mut ok_cmd = {
-            let mut c = silent_command("sh");
-            c.args(["-c", "echo hello_rawr"]);
-            c
-        };
-
-        let out = run_command_with_timeout(&mut ok_cmd, Duration::from_secs(5))
-            .expect("fast command should succeed");
-        assert!(out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).contains("hello_rawr"));
-
-        #[cfg(target_os = "windows")]
-        let mut slow_cmd = {
-            let mut c = silent_command("powershell");
-            c.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Sleep -Seconds 5",
-            ]);
-            c
-        };
-        #[cfg(not(target_os = "windows"))]
-        let mut slow_cmd = {
-            let mut c = silent_command("sleep");
-            c.arg("5");
-            c
-        };
-
-        let err = run_command_with_timeout(&mut slow_cmd, Duration::from_millis(120))
-            .expect_err("slow command must time out");
-        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
-    }
-}
+mod tests;

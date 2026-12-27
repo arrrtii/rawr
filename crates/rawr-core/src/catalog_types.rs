@@ -1,74 +1,17 @@
 //! Non-destructive curation metadata, snapshots, virtual copies, and sidecar documents.
 
 use crate::recipe::EditRecipe;
+use rawr_platform::{Durability, atomic_write_bytes as platform_atomic_write_bytes};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SIDECAR_SCHEMA_VERSION: u32 = 1;
 
-static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// Atomically writes `bytes` to `path` via a unique sibling temporary file,
-/// `sync_all()`, and safe rename with `.bak` fallback so an existing target is
-/// never deleted before a replacement is safely staged.
+/// Atomically writes `bytes` to `path` via the shared `rawr-platform` durable atomic writer.
 pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    let pid = std::process::id();
-    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(format!(".{pid}.{seq}.tmp"));
-    let tmp_path = PathBuf::from(tmp_os);
-
-    let write_res = (|| -> io::Result<()> {
-        let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-
-    match fs::rename(&tmp_path, path) {
-        Ok(()) => Ok(()),
-        Err(first_err) => {
-            if !path.exists() {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(first_err);
-            }
-
-            let mut bak_os = path.as_os_str().to_os_string();
-            bak_os.push(format!(".{pid}.{seq}.bak"));
-            let bak_path = PathBuf::from(bak_os);
-
-            if let Err(bak_err) = fs::rename(path, &bak_path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(bak_err);
-            }
-
-            match fs::rename(&tmp_path, path) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&bak_path);
-                    Ok(())
-                }
-                Err(retry_err) => {
-                    let _ = fs::rename(&bak_path, path);
-                    let _ = fs::remove_file(&tmp_path);
-                    Err(retry_err)
-                }
-            }
-        }
-    }
+    platform_atomic_write_bytes(path, bytes, Durability::Durable)
 }
 
 /// Culling pick/reject triage flag (industry-standard XMP / Photo Mechanic convention).
@@ -459,6 +402,10 @@ pub struct SidecarDocument {
     pub active_copy_id: Option<String>,
     #[serde(default)]
     pub ai_enhance: AiEnhanceRecord,
+    /// FNV-1a hash of the `.xmp` sidecar last written by RAWr alongside this `.rawr.json`,
+    /// used to distinguish RAWr's own synced XMP from external editor modifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced_xmp_hash: Option<u64>,
 }
 
 impl Default for SidecarDocument {
@@ -471,6 +418,7 @@ impl Default for SidecarDocument {
             virtual_copies: Vec::new(),
             active_copy_id: None,
             ai_enhance: AiEnhanceRecord::default(),
+            last_synced_xmp_hash: None,
         }
     }
 }
@@ -540,6 +488,17 @@ impl SidecarDocument {
 
     pub fn from_json(input: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(input)
+    }
+
+    /// Validates that this sidecar's `schema_version` does not exceed [`SIDECAR_SCHEMA_VERSION`].
+    /// Returns `Err(found_version)` when the document was created by a newer RAWr version so
+    /// callers refuse automatic saves that would strip unknown future fields.
+    pub fn validate_schema_version(&self) -> Result<(), u32> {
+        if self.schema_version > SIDECAR_SCHEMA_VERSION {
+            Err(self.schema_version)
+        } else {
+            Ok(())
+        }
     }
 }
 

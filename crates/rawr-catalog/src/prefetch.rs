@@ -39,6 +39,7 @@ struct PrefetchCache {
     max_entries: usize,
     max_bytes: usize,
     total_bytes: usize,
+    generation: u64,
 }
 
 impl PrefetchCache {
@@ -48,6 +49,7 @@ impl PrefetchCache {
             max_entries: max_entries.max(MIN_ENTRIES),
             max_bytes,
             total_bytes: 0,
+            generation: 0,
         }
     }
 
@@ -80,6 +82,7 @@ impl PrefetchCache {
     }
 
     fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.lru.clear();
         self.total_bytes = 0;
     }
@@ -155,14 +158,13 @@ impl NeighborPrefetcher {
         }
 
         for path in targets {
-            let already_cached = self
-                .cache
-                .lock()
-                .map(|c| c.contains(&path))
-                .unwrap_or(false);
-            if already_cached {
-                continue;
-            }
+            let generation = {
+                let Ok(c) = self.cache.lock() else { continue };
+                if c.contains(&path) {
+                    continue;
+                }
+                c.generation
+            };
             {
                 let Ok(mut flight) = self.in_flight.lock() else {
                     continue;
@@ -178,6 +180,7 @@ impl NeighborPrefetcher {
                 let chain = DecodeChain::new();
                 if let Ok(decoded) = chain.decode_path(&path)
                     && let Ok(mut c) = cache.lock()
+                    && generation == c.generation
                 {
                     c.insert(path.clone(), Arc::new(decoded));
                 }

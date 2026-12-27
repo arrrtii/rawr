@@ -1,36 +1,174 @@
 //! Unified `.rawr.json` + `.xmp` sidecar persistence with cross-platform case awareness.
+//!
+//! Persistence always commits the authoritative `.rawr.json` FIRST (recording an FNV-1a
+//! content hash of the paired `.xmp` payload) and writes `.xmp` SECOND. If `.rawr.json`
+//! fails, `.xmp` is never touched; on reload, `.xmp` is merged only when it differs from
+//! RAWr's own synced XMP hash (indicating a genuine external edit).
 
-use crate::xmp::{atomic_write, read_xmp_file, read_xmp_recipe, write_xmp_file_with_recipe};
-use rawr_core::SidecarDocument;
-use rawr_platform::{default_sidecar_path, find_sidecar_case_aware};
-use std::path::Path;
-use tracing::warn;
+use crate::sidecar_ownership::{SidecarResolution, resolve_sidecar_ownership};
+use crate::xmp::{atomic_write, format_xmp_str_with_recipe, read_xmp_file, read_xmp_recipe};
+use rawr_core::{SIDECAR_SCHEMA_VERSION, SidecarDocument};
+use rawr_platform::backup_corrupt_file;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+use thiserror::Error;
+use tracing::error;
 
-/// Loads the non-destructive sidecar document for `media_path`, merging any external
-/// `.xmp` curation & CRS `crs:*` develop changes (e.g., edits or ratings assigned
-/// in FastRawViewer or other XMP-compatible RAW workflows).
-pub fn load_sidecar(media_path: &Path) -> SidecarDocument {
-    let rawr_path = find_sidecar_case_aware(media_path, "rawr.json");
-    let xmp_path = find_sidecar_case_aware(media_path, "xmp");
+#[cfg(test)]
+#[path = "sidecar_tests.rs"]
+mod tests;
 
-    let mut doc = rawr_path
-        .as_deref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|txt| SidecarDocument::from_json(&txt).ok())
-        .unwrap_or_default();
+/// Structured error reported when an existing `.rawr.json` sidecar cannot be read, parsed,
+/// or safely represented by this version of RAWr.
+#[derive(Debug, Error)]
+pub enum SidecarLoadError {
+    #[error("failed to read sidecar {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("malformed sidecar JSON in {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error(
+        "unsupported sidecar schema version {found} in {path} (max supported: {max_supported})"
+    )]
+    UnsupportedVersion {
+        path: PathBuf,
+        found: u32,
+        max_supported: u32,
+    },
+    #[error("ambiguous sidecar ownership for {path}: {detail}")]
+    AmbiguousOwnership { path: PathBuf, detail: String },
+}
 
-    // If `.xmp` exists and either `.rawr.json` is absent or `.xmp` was modified more recently,
-    // adopt curation metadata and any CRS `crs:*` develop recipe from `.xmp`.
-    if let Some(xp) = xmp_path {
-        let xmp_is_newer = match (&rawr_path, std::fs::metadata(&xp)) {
+/// Result of loading a sidecar document while preserving full load-failure visibility.
+#[derive(Debug)]
+pub struct LoadedSidecar {
+    pub doc: SidecarDocument,
+    /// `Some(_)` when an existing `.rawr.json` could not be read, parsed, or uses an
+    /// unsupported future schema version. In this state the original file on disk has been
+    /// left untouched and automatic saves refuse to overwrite it.
+    pub rawr_json_error: Option<SidecarLoadError>,
+}
+
+fn xmp_content_hash(bytes: &[u8]) -> u64 {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+pub(crate) fn inspect_existing_rawr_json(
+    path: &Path,
+) -> Result<Option<SidecarDocument>, SidecarLoadError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(txt) => txt,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(SidecarLoadError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let parsed = SidecarDocument::from_json(&text).map_err(|source| SidecarLoadError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if let Err(found) = parsed.validate_schema_version() {
+        return Err(SidecarLoadError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            found,
+            max_supported: SIDECAR_SCHEMA_VERSION,
+        });
+    }
+    Ok(Some(parsed))
+}
+
+/// Loads the non-destructive sidecar document for `media_path`, reporting any read, parse,
+/// ownership-ambiguity, or unsupported-version failure on an existing `.rawr.json` without
+/// modifying files on disk.
+pub fn load_sidecar_checked(media_path: &Path) -> LoadedSidecar {
+    let mut rawr_json_error: Option<SidecarLoadError> = None;
+    let rawr_path = match resolve_sidecar_ownership(media_path, "rawr.json") {
+        Ok(SidecarResolution::Existing(path)) => Some(path),
+        Ok(SidecarResolution::Missing { .. }) => None,
+        Ok(SidecarResolution::Ambiguous(detail)) => {
+            let err = SidecarLoadError::AmbiguousOwnership {
+                path: media_path.to_path_buf(),
+                detail,
+            };
+            error!("{err}");
+            rawr_json_error = Some(err);
+            None
+        }
+        Err(source) => {
+            let err = SidecarLoadError::Io {
+                path: media_path.to_path_buf(),
+                source,
+            };
+            error!("{err}");
+            rawr_json_error = Some(err);
+            None
+        }
+    };
+    let xmp_path = match resolve_sidecar_ownership(media_path, "xmp") {
+        Ok(SidecarResolution::Existing(path)) => Some(path),
+        _ => None,
+    };
+
+    let mut doc = if rawr_json_error.is_none() {
+        match rawr_path.as_deref() {
+            Some(path) => match inspect_existing_rawr_json(path) {
+                Ok(Some(parsed)) => parsed,
+                Ok(None) => SidecarDocument::default(),
+                Err(err) => {
+                    error!("{err}");
+                    rawr_json_error = Some(err);
+                    SidecarDocument::default()
+                }
+            },
+            None => SidecarDocument::default(),
+        }
+    } else {
+        SidecarDocument::default()
+    };
+
+    // If `.xmp` exists and either `.rawr.json` is absent or `.xmp` was modified externally
+    // after `.rawr.json` (excluding RAWr's own synced XMP via `last_synced_xmp_hash`), adopt
+    // curation & CRS develop settings.
+    if rawr_json_error.is_none()
+        && let Some(xp) = xmp_path
+    {
+        let xmp_is_external_newer = match (&rawr_path, std::fs::metadata(&xp)) {
             (None, Ok(_)) => true,
-            (Some(rp), Ok(xm)) => std::fs::metadata(rp)
-                .ok()
-                .and_then(|rm| Some(xm.modified().ok()? > rm.modified().ok()?))
-                .unwrap_or(false),
+            (Some(rp), Ok(xm)) => {
+                let newer_mtime = std::fs::metadata(rp)
+                    .ok()
+                    .and_then(|rm| Some(xm.modified().ok()? > rm.modified().ok()?))
+                    .unwrap_or(false);
+                if !newer_mtime {
+                    false
+                } else if let Some(synced_hash) = doc.last_synced_xmp_hash {
+                    std::fs::read(&xp)
+                        .ok()
+                        .is_none_or(|bytes| xmp_content_hash(&bytes) != synced_hash)
+                } else {
+                    true
+                }
+            }
             _ => false,
         };
-        if xmp_is_newer {
+        if xmp_is_external_newer {
             if let Some(mut xmp_curation) = read_xmp_file(&xp) {
                 if xmp_curation.creator.is_none() {
                     xmp_curation.creator = doc.curation.creator;
@@ -59,226 +197,288 @@ pub fn load_sidecar(media_path: &Path) -> SidecarDocument {
         }
     }
 
-    doc
+    LoadedSidecar {
+        doc,
+        rawr_json_error,
+    }
 }
 
-/// Persists both standard `.xmp` (interoperable ratings, flags, color labels, keywords,
-/// and standard `crs:*` develop attributes) and `.rawr.json` (complete edit recipe,
-/// masks, snapshots, virtual copies).
-pub fn save_sidecar(media_path: &Path, doc: &SidecarDocument) -> std::io::Result<()> {
-    // Write `.xmp` before `.rawr.json` so `rawr`'s own save never leaves `.xmp` with a
-    // strictly newer mtime than `.rawr.json`.
-    let xmp_path = find_sidecar_case_aware(media_path, "xmp")
-        .unwrap_or_else(|| default_sidecar_path(media_path, "xmp"));
-    if let Err(err) =
-        write_xmp_file_with_recipe(&xmp_path, &doc.curation, Some(doc.active_recipe()))
-    {
-        warn!("Failed to sync XMP sidecar {:?}: {err}", xmp_path);
+/// Loads the non-destructive sidecar document for `media_path`, merging any external
+/// `.xmp` curation & CRS `crs:*` develop changes (e.g., edits or ratings assigned
+/// in FastRawViewer or other XMP-compatible RAW workflows).
+pub fn load_sidecar(media_path: &Path) -> SidecarDocument {
+    load_sidecar_checked(media_path).doc
+}
+
+/// Staged persistence error distinguishing failures BEFORE the authoritative `.rawr.json`
+/// commit (where on-disk state was untouched and rollback is safe) from secondary sync
+/// failures AFTER `.rawr.json` already committed on disk (where newly referenced immutable
+/// assets MUST be preserved).
+#[derive(Debug)]
+pub enum SidecarPersistError {
+    BeforeJsonCommit(std::io::Error),
+    AfterJsonCommit {
+        stage: &'static str,
+        source: std::io::Error,
+    },
+}
+
+impl SidecarPersistError {
+    pub fn json_committed(&self) -> bool {
+        matches!(self, Self::AfterJsonCommit { .. })
     }
 
-    let rawr_path = find_sidecar_case_aware(media_path, "rawr.json")
-        .unwrap_or_else(|| default_sidecar_path(media_path, "rawr.json"));
-    let json = doc
-        .to_json_pretty()
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    atomic_write(&rawr_path, json.as_bytes())?;
+    pub fn into_io_error(self) -> std::io::Error {
+        match self {
+            Self::BeforeJsonCommit(err) => err,
+            Self::AfterJsonCommit { stage, source } => std::io::Error::new(
+                source.kind(),
+                format!("committed .rawr.json, but {stage} sync failed: {source}"),
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for SidecarPersistError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeJsonCommit(err) => write!(f, "{err}"),
+            Self::AfterJsonCommit { stage, source } => {
+                write!(f, "committed .rawr.json, but {stage} sync failed: {source}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SidecarPersistError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::BeforeJsonCommit(err) => Some(err),
+            Self::AfterJsonCommit { source, .. } => Some(source),
+        }
+    }
+}
+
+fn save_sidecar_inner_staged(
+    media_path: &Path,
+    doc: &SidecarDocument,
+    allow_corrupt_recovery: bool,
+) -> Result<(), SidecarPersistError> {
+    // Establish BOTH `.rawr.json` and `.xmp` ownership destinations BEFORE committing JSON
+    // so ambiguous shared stem-only documents or duplicate case variants fail closed upfront.
+    let rawr_path = match resolve_sidecar_ownership(media_path, "rawr.json")
+        .map_err(SidecarPersistError::BeforeJsonCommit)?
+    {
+        SidecarResolution::Existing(path) => path,
+        SidecarResolution::Missing { preferred_write } => preferred_write,
+        SidecarResolution::Ambiguous(detail) => {
+            return Err(SidecarPersistError::BeforeJsonCommit(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                detail,
+            )));
+        }
+    };
+    let xmp_path = match resolve_sidecar_ownership(media_path, "xmp")
+        .map_err(SidecarPersistError::BeforeJsonCommit)?
+    {
+        SidecarResolution::Existing(path) => path,
+        SidecarResolution::Missing { preferred_write } => preferred_write,
+        SidecarResolution::Ambiguous(detail) => {
+            return Err(SidecarPersistError::BeforeJsonCommit(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                detail,
+            )));
+        }
+    };
+
+    if let Err(load_err) = inspect_existing_rawr_json(&rawr_path) {
+        if !allow_corrupt_recovery {
+            return Err(SidecarPersistError::BeforeJsonCommit(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Refusing to automatically overwrite unreadable/corrupt sidecar ({load_err}). Use explicit Save recovery to back up and replace it."
+                ),
+            )));
+        }
+        // Fail closed: require a durable backup before replacing damaged/unsupported bytes.
+        if let Some(bak) =
+            backup_corrupt_file(&rawr_path).map_err(SidecarPersistError::BeforeJsonCommit)?
+        {
+            error!(
+                original = %rawr_path.display(),
+                backup = %bak.display(),
+                "Backed up damaged/unsupported .rawr.json before recovery save"
+            );
+        }
+    }
+
+    // 1. Render `.xmp` in memory first so we can stamp its exact content hash into
+    //    the authoritative `.rawr.json` before touching disk.
+    let xmp_xml = format_xmp_str_with_recipe(&doc.curation, Some(doc.active_recipe()));
+    let xmp_hash = xmp_content_hash(xmp_xml.as_bytes());
+
+    let mut persisted = doc.clone();
+    persisted.schema_version = SIDECAR_SCHEMA_VERSION;
+    persisted.last_synced_xmp_hash = Some(xmp_hash);
+
+    // 2. Commit authoritative `.rawr.json` FIRST. If this fails BEFORE target replacement,
+    //    `.xmp` is never touched; if replacement already succeeded and only post-replace
+    //    parent-directory durability sync failed on Unix, classify as `AfterJsonCommit` so
+    //    callers never delete assets already referenced by the committed JSON.
+    write_json_staged(&rawr_path, &persisted)?;
+
+    // 3. Synchronize secondary `.xmp` AFTER authoritative `.rawr.json` succeeded,
+    //    propagating any write failure tagged as `AfterJsonCommit` so callers never roll back
+    //    assets already referenced by the committed `.rawr.json`.
+    let xmp_res = atomic_write(&xmp_path, xmp_xml.as_bytes());
+    xmp_res.map_err(|source| SidecarPersistError::AfterJsonCommit {
+        stage: "xmp",
+        source,
+    })?;
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rawr_core::{CameraProfileId, ColorLabel, PickFlag};
+/// Staged sidecar persistence returning [`SidecarPersistError`] so callers can distinguish
+/// pre-JSON failures from post-JSON secondary `.xmp` sync failures.
+pub fn save_sidecar_staged(
+    media_path: &Path,
+    doc: &SidecarDocument,
+) -> Result<(), SidecarPersistError> {
+    save_sidecar_inner_staged(media_path, doc, false)
+}
 
-    #[test]
-    fn two_way_xmp_develop_sidecar_roundtrip() {
-        let dir =
-            std::env::temp_dir().join(format!("rawr_xmp_develop_roundtrip_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let media_path = dir.join("DSC04200.ARW");
-        std::fs::write(&media_path, b"dummy raw").unwrap();
-
-        let mut doc = SidecarDocument::default();
-        doc.curation.rating = 5;
-        doc.curation.flag = PickFlag::Picked;
-        doc.curation.color_label = ColorLabel::Blue;
-        doc.curation.keywords = vec!["mountain".to_owned(), "film".to_owned()];
-
-        let recipe = doc.active_recipe_mut();
-        recipe.exposure = 1.25;
-        recipe.contrast = 18.0;
-        recipe.highlights = -32.0;
-        recipe.shadows = 24.0;
-        recipe.calibration.shadows_tint = -14.0;
-        recipe.camera_profile = CameraProfileId::AdobeLandscape;
-        recipe.hsl.hue[0] = 12.0;
-        recipe.hsl.saturation[3] = -25.0;
-        recipe.hsl.luminance[5] = 16.0;
-        recipe.geometry.crop_rect = [0.1, 0.15, 0.9, 0.85];
-        recipe.geometry.straighten_deg = -2.25;
-
-        save_sidecar(&media_path, &doc).unwrap();
-
-        let rawr_json_path = default_sidecar_path(&media_path, "rawr.json");
-        let xmp_path = default_sidecar_path(&media_path, "xmp");
-        assert!(rawr_json_path.exists());
-        assert!(xmp_path.exists());
-
-        let xmp_text = std::fs::read_to_string(&xmp_path).unwrap();
-        assert!(xmp_text.contains("xmlns:crs=\"http://ns.adobe.com/camera-raw-settings/1.0/\""));
-        assert!(xmp_text.contains("crs:Exposure2012=\"+1.25\""));
-        assert!(xmp_text.contains("crs:ShadowTint=\"-14\""));
-        assert!(xmp_text.contains("crs:CameraProfile=\"Adobe Landscape\""));
-
-        // Delete `.rawr.json` and verify `load_sidecar` reconstructs develop settings from `.xmp`.
-        std::fs::remove_file(&rawr_json_path).unwrap();
-        assert!(!rawr_json_path.exists());
-
-        let loaded = load_sidecar(&media_path);
-        assert_eq!(loaded.curation.rating, 5);
-        assert_eq!(loaded.curation.flag, PickFlag::Picked);
-        assert_eq!(loaded.curation.color_label, ColorLabel::Blue);
-        assert_eq!(loaded.curation.keywords, vec!["mountain", "film"]);
-
-        let loaded_recipe = loaded.active_recipe();
-        assert!((loaded_recipe.exposure - 1.25).abs() < 1e-3);
-        assert!((loaded_recipe.contrast - 18.0).abs() < 1e-3);
-        assert!((loaded_recipe.highlights - (-32.0)).abs() < 1e-3);
-        assert!((loaded_recipe.shadows - 24.0).abs() < 1e-3);
-        assert!((loaded_recipe.calibration.shadows_tint - (-14.0)).abs() < 1e-3);
-        assert_eq!(
-            loaded_recipe.camera_profile,
-            CameraProfileId::AdobeLandscape
-        );
-        assert!((loaded_recipe.hsl.hue[0] - 12.0).abs() < 1e-3);
-        assert!((loaded_recipe.hsl.saturation[3] - (-25.0)).abs() < 1e-3);
-        assert!((loaded_recipe.hsl.luminance[5] - 16.0).abs() < 1e-3);
-        assert!((loaded_recipe.geometry.crop_rect[0] - 0.1).abs() < 1e-4);
-        assert!((loaded_recipe.geometry.crop_rect[1] - 0.15).abs() < 1e-4);
-        assert!((loaded_recipe.geometry.crop_rect[2] - 0.9).abs() < 1e-4);
-        assert!((loaded_recipe.geometry.crop_rect[3] - 0.85).abs() < 1e-4);
-        assert!((loaded_recipe.geometry.straighten_deg - (-2.25)).abs() < 1e-3);
-
-        let _ = std::fs::remove_dir_all(&dir);
+/// Update only cache filenames on the exact JSON document carried by the move, preserving
+/// the original JSON modification timestamp so external XMP precedence (`xmp_mtime > json_mtime`)
+/// and `last_synced_xmp_hash` survive unchanged without touching existing XMP bytes.
+pub(crate) fn save_relocated_json_staged(
+    rawr_path: &Path,
+    original: &rawr_core::AiEnhanceRecord,
+    updated: &rawr_core::AiEnhanceRecord,
+    original_json_mtime: SystemTime,
+    sibling_xmp_check: Option<(&Path, bool)>,
+) -> Result<(), SidecarPersistError> {
+    let invalid = |msg| {
+        SidecarPersistError::BeforeJsonCommit(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            msg,
+        ))
+    };
+    let mut doc = inspect_existing_rawr_json(rawr_path)
+        .map_err(|e| invalid(e.to_string()))?
+        .ok_or_else(|| {
+            invalid(format!(
+                "Relocated sidecar missing: {}",
+                rawr_path.display()
+            ))
+        })?;
+    if &doc.ai_enhance != original {
+        return Err(invalid(format!(
+            "AI layers changed during relocation: {}",
+            rawr_path.display()
+        )));
     }
-
-    #[test]
-    fn neutral_recipe_omits_crs_namespace_from_xmp() {
-        let dir = std::env::temp_dir().join(format!("rawr_xmp_neutral_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let media_path = dir.join("NEUTRAL.RAF");
-        std::fs::write(&media_path, b"dummy").unwrap();
-
-        let mut doc = SidecarDocument::default();
-        doc.curation.rating = 3;
-        save_sidecar(&media_path, &doc).unwrap();
-
-        let xmp_path = default_sidecar_path(&media_path, "xmp");
-        let xml = std::fs::read_to_string(&xmp_path).unwrap();
-        assert!(!xml.contains("xmlns:crs="));
-        assert!(read_xmp_recipe(&xmp_path).is_none());
-
-        let _ = std::fs::remove_dir_all(&dir);
+    doc.ai_enhance = updated.clone();
+    write_json_staged_preserving_mtime(rawr_path, &doc, original_json_mtime)?;
+    if let Some((xmp_path, expected_xmp_newer)) = sibling_xmp_check {
+        let actual_xmp_newer = match (
+            std::fs::metadata(xmp_path).and_then(|m| m.modified()),
+            std::fs::metadata(rawr_path).and_then(|m| m.modified()),
+        ) {
+            (Ok(xm), Ok(rm)) => xm > rm,
+            (Err(err), _) | (_, Err(err)) => {
+                return Err(SidecarPersistError::AfterJsonCommit {
+                    stage: "xmp_precedence_verify",
+                    source: err,
+                });
+            }
+        };
+        if actual_xmp_newer != expected_xmp_newer {
+            return Err(SidecarPersistError::AfterJsonCommit {
+                stage: "xmp_precedence_verify",
+                source: std::io::Error::other(format!(
+                    "Could not preserve XMP/JSON modification-time precedence for '{}' vs '{}'",
+                    xmp_path.display(),
+                    rawr_path.display()
+                )),
+            });
+        }
     }
+    Ok(())
+}
 
-    #[test]
-    fn newer_xmp_preserves_quick_collection_and_fallback_iptc() {
-        use std::time::{Duration, SystemTime};
+fn write_json_staged(
+    rawr_path: &Path,
+    persisted: &SidecarDocument,
+) -> Result<(), SidecarPersistError> {
+    let json = persisted
+        .to_json_pretty()
+        .map_err(|e| SidecarPersistError::BeforeJsonCommit(std::io::Error::other(e.to_string())))?;
+    rawr_platform::atomic_write_bytes_with_status(
+        rawr_path,
+        json.as_bytes(),
+        rawr_platform::Durability::Durable,
+    )
+    .map_err(|err| match err {
+        rawr_platform::AtomicWriteError::BeforeReplace(source) => {
+            SidecarPersistError::BeforeJsonCommit(source)
+        }
+        rawr_platform::AtomicWriteError::AfterReplaceDurability(source) => {
+            SidecarPersistError::AfterJsonCommit {
+                stage: "json_durability",
+                source,
+            }
+        }
+    })
+}
 
-        let dir = std::env::temp_dir().join(format!("rawr_xmp_qc_preserve_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+fn write_json_staged_preserving_mtime(
+    rawr_path: &Path,
+    persisted: &SidecarDocument,
+    mtime: SystemTime,
+) -> Result<(), SidecarPersistError> {
+    let json = persisted
+        .to_json_pretty()
+        .map_err(|e| SidecarPersistError::BeforeJsonCommit(std::io::Error::other(e.to_string())))?;
+    rawr_platform::atomic_write_bytes_preserving_mtime(
+        rawr_path,
+        json.as_bytes(),
+        rawr_platform::Durability::Durable,
+        mtime,
+    )
+    .map_err(|err| match err {
+        rawr_platform::AtomicWriteError::BeforeReplace(source) => {
+            SidecarPersistError::BeforeJsonCommit(source)
+        }
+        rawr_platform::AtomicWriteError::AfterReplaceDurability(source) => {
+            SidecarPersistError::AfterJsonCommit {
+                stage: "json_durability",
+                source,
+            }
+        }
+    })
+}
 
-        let media_path = dir.join("DSC09999.ARW");
-        std::fs::write(&media_path, b"dummy raw").unwrap();
+/// Explicit recovery variant of [`save_sidecar_staged`].
+pub fn save_sidecar_with_recovery_staged(
+    media_path: &Path,
+    doc: &SidecarDocument,
+) -> Result<(), SidecarPersistError> {
+    save_sidecar_inner_staged(media_path, doc, true)
+}
 
-        let mut doc = SidecarDocument::default();
-        doc.curation.rating = 3;
-        doc.curation.creator = Some("Original Photographer".to_owned());
-        doc.curation.copyright = Some("© 2025 Original Studio".to_owned());
-        doc.curation.in_quick_collection = true;
-        save_sidecar(&media_path, &doc).unwrap();
+/// Persists authoritative `.rawr.json` (first) and interoperable `.xmp` (second).
+///
+/// Fails closed (refusing automatic overwrite) if an existing `.rawr.json` on disk is
+/// unreadable, invalid UTF-8, malformed JSON, or uses an unsupported future schema version.
+/// Use [`save_sidecar_with_recovery`] when the user explicitly confirms replacing a damaged
+/// sidecar after durable backup.
+pub fn save_sidecar(media_path: &Path, doc: &SidecarDocument) -> std::io::Result<()> {
+    save_sidecar_staged(media_path, doc).map_err(SidecarPersistError::into_io_error)
+}
 
-        let xmp_path = default_sidecar_path(&media_path, "xmp");
-        let rawr_json_path = default_sidecar_path(&media_path, "rawr.json");
-
-        // Verify initial XMP contains dc:creator and dc:rights.
-        let initial_xmp = std::fs::read_to_string(&xmp_path).unwrap();
-        assert!(initial_xmp.contains("<dc:creator>"));
-        assert!(initial_xmp.contains("<dc:rights>"));
-
-        // Case 1: External tool writes newer XMP with updated rating but NO creator/copyright.
-        let ext_xmp_no_iptc = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/">
-  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-    <rdf:Description rdf:about=""
-      xmlns:xmp="http://ns.adobe.com/xap/1.0/"
-      xmp:Rating="5" />
-  </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#;
-        std::fs::write(&xmp_path, ext_xmp_no_iptc).unwrap();
-        let rawr_mtime = std::fs::metadata(&rawr_json_path)
-            .unwrap()
-            .modified()
-            .unwrap_or_else(|_| SystemTime::now());
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&xmp_path)
-            .unwrap()
-            .set_modified(rawr_mtime + Duration::from_secs(10))
-            .unwrap();
-
-        let loaded = load_sidecar(&media_path);
-        assert_eq!(loaded.curation.rating, 5);
-        assert!(loaded.curation.in_quick_collection);
-        assert_eq!(
-            loaded.curation.creator.as_deref(),
-            Some("Original Photographer")
-        );
-        assert_eq!(
-            loaded.curation.copyright.as_deref(),
-            Some("© 2025 Original Studio")
-        );
-
-        // Case 2: External tool writes newer XMP with new dc:creator and dc:rights.
-        let ext_xmp_with_iptc = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
-<x:xmpmeta xmlns:x="adobe:ns:meta/">
-  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-    <rdf:Description rdf:about=""
-      xmlns:xmp="http://ns.adobe.com/xap/1.0/"
-      xmlns:dc="http://purl.org/dc/elements/1.1/"
-      xmp:Rating="4">
-      <dc:creator><rdf:Seq><rdf:li>Updated Photographer</rdf:li></rdf:Seq></dc:creator>
-      <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">© 2026 Updated Agency</rdf:li></rdf:Alt></dc:rights>
-    </rdf:Description>
-  </rdf:RDF>
-</x:xmpmeta>
-<?xpacket end="w"?>"#;
-        std::fs::write(&xmp_path, ext_xmp_with_iptc).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&xmp_path)
-            .unwrap()
-            .set_modified(rawr_mtime + Duration::from_secs(20))
-            .unwrap();
-
-        let loaded2 = load_sidecar(&media_path);
-        assert_eq!(loaded2.curation.rating, 4);
-        assert!(loaded2.curation.in_quick_collection);
-        assert_eq!(
-            loaded2.curation.creator.as_deref(),
-            Some("Updated Photographer")
-        );
-        assert_eq!(
-            loaded2.curation.copyright.as_deref(),
-            Some("© 2026 Updated Agency")
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+/// Explicit user-approved recovery save: durably backs up any existing damaged,
+/// invalid-UTF-8, malformed, or unsupported-version `.rawr.json` to `.corrupt.<ts>.bak`
+/// (failing closed if backup creation fails) before atomically writing `.rawr.json` and `.xmp`.
+pub fn save_sidecar_with_recovery(media_path: &Path, doc: &SidecarDocument) -> std::io::Result<()> {
+    save_sidecar_with_recovery_staged(media_path, doc).map_err(SidecarPersistError::into_io_error)
 }

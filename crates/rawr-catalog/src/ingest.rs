@@ -1,15 +1,26 @@
 //! SD card & folder import / ingest engine with date-based organization,
 //! duplicate detection, template renaming, and on-ingest preset/metadata application.
 
-use crate::sidecar::{load_sidecar, save_sidecar};
+use crate::folder_ops::{
+    DirectorySnapshot, IncomingMediaPlan, PlannedSidecarDest, cleanup_staged_ai_migrations,
+    collect_owned_source_sidecars_strict, commit_staged_ai_migrations, ensure_regular_source_media,
+    normalized_move_key, path_exists_strict, stage_ai_caches_for_relocation,
+    validate_final_directory_state,
+};
+#[cfg(test)]
+use crate::sidecar::load_sidecar;
+use crate::sidecar::{load_sidecar_checked, save_sidecar};
 use rawr_core::{PickFlag, Preset};
 use rawr_decode::{extract_quick_exif, is_supported_photo};
-use rawr_platform::{default_sidecar_path, find_sidecar_case_aware};
+use rawr_platform::AtomicWriteError;
+use rawr_platform::ai_cache::canonicalize_media_identity;
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
+
+const MAX_INGEST_COLLISION_ATTEMPTS: usize = 10_000;
 
 /// How files are transferred during ingest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,6 +91,9 @@ pub struct IngestOptions {
     pub initial_rating: u8,
     pub initial_flag: PickFlag,
     pub target_album_id: Option<i64>,
+    /// Optional AI enhancement cache directory so moving/copying photos with `.rawr.json`
+    /// AI cache references migrates path-bound `.rawrai` ownership cleanly.
+    pub ai_cache_dir: Option<PathBuf>,
 }
 
 impl Default for IngestOptions {
@@ -97,6 +111,7 @@ impl Default for IngestOptions {
             initial_rating: 0,
             initial_flag: PickFlag::Unflagged,
             target_album_id: None,
+            ai_cache_dir: None,
         }
     }
 }
@@ -107,6 +122,7 @@ pub struct IngestProgress {
     pub completed: usize,
     pub total: usize,
     pub imported_paths: Vec<PathBuf>,
+    pub moved_pairs: Vec<(PathBuf, PathBuf)>,
     pub skipped_duplicates: usize,
     pub current_file: String,
     pub errors: Vec<String>,
@@ -249,6 +265,7 @@ pub fn format_ingest_filename(
 
 /// Executes a photo ingest batch, invoking `on_progress` after each item and honoring `cancel`.
 pub fn execute_ingest(
+    service: &crate::CatalogService,
     candidates: &[IngestCandidate],
     options: &IngestOptions,
     cancel: &AtomicBool,
@@ -271,6 +288,7 @@ pub fn execute_ingest(
         completed: 0,
         total: selected_items.len(),
         imported_paths: Vec::with_capacity(selected_items.len()),
+        moved_pairs: Vec::new(),
         skipped_duplicates,
         current_file: String::new(),
         errors: Vec::new(),
@@ -282,15 +300,34 @@ pub fn execute_ingest(
         || options.initial_rating > 0
         || options.initial_flag != PickFlag::Unflagged;
 
-    for (idx, candidate) in selected_items.iter().enumerate() {
-        if cancel.load(Ordering::Acquire) {
-            break;
+    // Preplan all Copy/Move destinations across the entire batch BEFORE mutating disk or
+    // writing metadata so RAW+JPEG pairs keep paired names while cross-name aliases and
+    // existing destination neighbor sidecar conflicts get clean collision-free names.
+    let mut src_snaps = HashMap::<PathBuf, DirectorySnapshot>::new();
+    let mut dst_snaps = HashMap::<PathBuf, DirectorySnapshot>::new();
+    let mut planned_by_dst_dir = HashMap::<PathBuf, Vec<IncomingMediaPlan>>::new();
+    let mut relocating_by_src_dir = HashMap::<PathBuf, HashSet<String>>::new();
+    if options.mode != IngestMode::AddInPlace {
+        for candidate in &selected_items {
+            if let Some(p) = candidate.path.parent() {
+                relocating_by_src_dir
+                    .entry(p.to_path_buf())
+                    .or_default()
+                    .insert(normalized_move_key(&candidate.path));
+            }
         }
+    }
 
-        progress.current_file = candidate.file_name.clone();
-
-        let dest_result: Result<PathBuf, String> = match options.mode {
-            IngestMode::AddInPlace => Ok(candidate.path.clone()),
+    let mut transfer_plan: Vec<Result<(&IngestCandidate, PathBuf), String>> =
+        Vec::with_capacity(selected_items.len());
+    for (idx, candidate) in selected_items.iter().enumerate() {
+        match options.mode {
+            IngestMode::AddInPlace => {
+                let checked = ensure_regular_source_media(&candidate.path)
+                    .map(|()| (*candidate, candidate.path.clone()))
+                    .map_err(|e| e.to_string());
+                transfer_plan.push(checked);
+            }
             IngestMode::Copy | IngestMode::Move => {
                 let target_dir = compute_target_dir(
                     &options.dest_dir,
@@ -312,36 +349,109 @@ pub fn execute_ingest(
                     ),
                     None => candidate.file_name.clone(),
                 };
+                let planned = (|| -> Result<PathBuf, String> {
+                    ensure_regular_source_media(&candidate.path).map_err(|e| e.to_string())?;
+                    let src_parent = candidate
+                        .path
+                        .parent()
+                        .ok_or_else(|| {
+                            format!("Invalid source path: {}", candidate.path.display())
+                        })?
+                        .to_path_buf();
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        src_snaps.entry(src_parent.clone())
+                    {
+                        let snap = DirectorySnapshot::scan(slot.key()).map_err(|e| {
+                            format!("Failed to inspect '{}': {e}", slot.key().display())
+                        })?;
+                        slot.insert(snap);
+                    }
+                    if let std::collections::hash_map::Entry::Vacant(slot) =
+                        dst_snaps.entry(target_dir.clone())
+                    {
+                        let snap = DirectorySnapshot::scan(slot.key()).map_err(|e| {
+                            format!("Failed to inspect '{}': {e}", slot.key().display())
+                        })?;
+                        slot.insert(snap);
+                    }
+                    let src_snap = &src_snaps[&src_parent];
+                    let reloc_keys = &relocating_by_src_dir[&src_parent];
+                    let dst_snap = &dst_snaps[&target_dir];
+                    let incoming_list = planned_by_dst_dir.entry(target_dir.clone()).or_default();
+                    let (dest_path, incoming_plan) = unique_dest_path_planned(
+                        &candidate.path,
+                        src_snap,
+                        reloc_keys,
+                        &target_dir,
+                        &target_name,
+                        dst_snap,
+                        incoming_list,
+                    )?;
+                    incoming_list.push(incoming_plan);
+                    Ok(dest_path)
+                })();
+                transfer_plan.push(planned.map(|dst| (*candidate, dst)));
+            }
+        }
+    }
 
-                if let Err(err) = std::fs::create_dir_all(&target_dir) {
-                    Err(format!(
-                        "Failed to create directory '{}': {err}",
-                        target_dir.display()
-                    ))
-                } else {
-                    let dest_path = unique_dest_path(&target_dir, &target_name);
-                    match options.mode {
-                        IngestMode::Copy => {
-                            copy_media_and_sidecars(&candidate.path, &dest_path).map(|()| dest_path)
+    // Phase 1: Transfer all planned media & sidecars (publishing Move progress immediately
+    // on each committed move before metadata persistence runs).
+    let mut arrived_paths: Vec<PathBuf> = Vec::with_capacity(selected_items.len());
+    for entry in transfer_plan {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        match entry {
+            Ok((candidate, dest_path)) => {
+                progress.current_file = candidate.file_name.clone();
+                let transfer_res: Result<Vec<String>, String> = match options.mode {
+                    IngestMode::AddInPlace => Ok(Vec::new()),
+                    IngestMode::Copy | IngestMode::Move => {
+                        if let Some(parent) = dest_path.parent()
+                            && let Err(err) = std::fs::create_dir_all(parent)
+                        {
+                            Err(format!(
+                                "Failed to create directory '{}': {err}",
+                                parent.display()
+                            ))
+                        } else {
+                            match options.mode {
+                                IngestMode::Copy => copy_media_and_sidecars(
+                                    &candidate.path,
+                                    &dest_path,
+                                    options.ai_cache_dir.as_deref(),
+                                ),
+                                IngestMode::Move => {
+                                    match service.move_photo_pairs(
+                                        &[(candidate.path.clone(), dest_path.clone())],
+                                        options.ai_cache_dir.as_deref(),
+                                    ) {
+                                        Ok(outcome) => {
+                                            progress.moved_pairs.extend(outcome.moved_pairs);
+                                            // Publish committed move immediately before any
+                                            // subsequent fallible work (e.g. metadata writes).
+                                            on_progress(&progress);
+                                            Ok(outcome.warnings)
+                                        }
+                                        Err(e) => Err(e.to_string()),
+                                    }
+                                }
+                                IngestMode::AddInPlace => unreachable!(),
+                            }
                         }
-                        IngestMode::Move => {
-                            move_media_and_sidecars(&candidate.path, &dest_path).map(|()| dest_path)
-                        }
-                        IngestMode::AddInPlace => unreachable!(),
+                    }
+                };
+                match transfer_res {
+                    Ok(warnings) => {
+                        progress.errors.extend(warnings);
+                        progress.imported_paths.push(dest_path.clone());
+                        arrived_paths.push(dest_path);
+                    }
+                    Err(err) => {
+                        progress.errors.push(err);
                     }
                 }
-            }
-        };
-
-        match dest_result {
-            Ok(dest_path) => {
-                if apply_metadata && let Err(err) = apply_ingest_metadata(&dest_path, options) {
-                    progress.errors.push(format!(
-                        "Imported '{}' but failed to write sidecar metadata: {err}",
-                        dest_path.display()
-                    ));
-                }
-                progress.imported_paths.push(dest_path);
             }
             Err(err) => {
                 progress.errors.push(err);
@@ -352,13 +462,36 @@ pub fn execute_ingest(
         on_progress(&progress);
     }
 
+    // Phase 2: Apply on-ingest metadata AFTER all planned media files have arrived on disk so
+    // same-stem RAW+JPEG pairs automatically resolve disambiguated full-filename sidecars.
+    if apply_metadata {
+        for dest_path in &arrived_paths {
+            if cancel.load(Ordering::Acquire) {
+                break;
+            }
+            if let Err(err) = apply_ingest_metadata(dest_path, options) {
+                progress.errors.push(format!(
+                    "Imported '{}' but failed to write sidecar metadata: {err}",
+                    dest_path.display()
+                ));
+            }
+        }
+    }
+
     progress.finished = true;
     on_progress(&progress);
     progress
 }
 
 fn apply_ingest_metadata(dest_path: &Path, options: &IngestOptions) -> std::io::Result<()> {
-    let mut doc = load_sidecar(dest_path);
+    let loaded = load_sidecar_checked(dest_path);
+    if let Some(err) = loaded.rawr_json_error {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            err.to_string(),
+        ));
+    }
+    let mut doc = loaded.doc;
     if let Some(preset) = &options.apply_preset {
         preset.apply_to(doc.active_recipe_mut());
     }
@@ -385,63 +518,177 @@ fn apply_ingest_metadata(dest_path: &Path, options: &IngestOptions) -> std::io::
     save_sidecar(dest_path, &doc)
 }
 
-fn copy_media_and_sidecars(src: &Path, dst: &Path) -> Result<(), String> {
-    std::fs::copy(src, dst).map_err(|e| {
-        format!(
+enum CopyCreateFailure {
+    BeforeCreate(String),
+    AfterCreateDurability(String),
+}
+
+fn copy_file_no_clobber_preserving_mtime(src: &Path, dst: &Path) -> Result<(), CopyCreateFailure> {
+    let src_mtime = std::fs::metadata(src)
+        .and_then(|m| m.modified())
+        .map_err(|e| {
+            CopyCreateFailure::BeforeCreate(format!(
+                "Failed to read modification time of '{}': {e}",
+                src.display()
+            ))
+        })?;
+    rawr_platform::atomic_create_new_with_status_mtime(
+        dst,
+        rawr_platform::Durability::Durable,
+        Some(src_mtime),
+        |writer| {
+            let mut src_file = std::fs::File::open(src)?;
+            std::io::copy(&mut src_file, writer)?;
+            Ok(())
+        },
+    )
+    .map_err(|err| match err {
+        AtomicWriteError::BeforeReplace(e) => CopyCreateFailure::BeforeCreate(format!(
             "Failed to copy '{}' to '{}': {e}",
             src.display(),
             dst.display()
-        )
-    })?;
-    for ext in ["xmp", "rawr.json"] {
-        if let Some(src_sidecar) = find_sidecar_case_aware(src, ext) {
-            let dst_sidecar = default_sidecar_path(dst, ext);
-            let _ = std::fs::copy(&src_sidecar, &dst_sidecar);
+        )),
+        AtomicWriteError::AfterReplaceDurability(e) => {
+            CopyCreateFailure::AfterCreateDurability(format!(
+                "Copied '{}' to '{}', but directory sync failed: {e}",
+                src.display(),
+                dst.display()
+            ))
         }
-    }
-    let src_comp = rawr_core::ComposeDocument::sidecar_path_for(src);
-    if src_comp.is_file() {
-        let dst_comp = rawr_core::ComposeDocument::sidecar_path_for(dst);
-        let _ = std::fs::copy(&src_comp, &dst_comp);
-    }
-    Ok(())
+    })
 }
 
-fn move_media_and_sidecars(src: &Path, dst: &Path) -> Result<(), String> {
-    move_file_with_fallback(src, dst)?;
-    for ext in ["xmp", "rawr.json"] {
-        if let Some(src_sidecar) = find_sidecar_case_aware(src, ext) {
-            let dst_sidecar = default_sidecar_path(dst, ext);
-            let _ = move_file_with_fallback(&src_sidecar, &dst_sidecar);
+fn cleanup_created_copy_files(
+    created: &[PathBuf],
+    ai_cache_dir: Option<&Path>,
+    staged_ai: Option<&crate::folder_ops::StagedAiMigration>,
+    primary_err: String,
+) -> String {
+    let mut rb_errs = Vec::new();
+    for p in created.iter().rev() {
+        if let Err(rm_err) = std::fs::remove_file(p) {
+            rb_errs.push(format!("failed to remove '{}': {rm_err}", p.display()));
         }
     }
-    let src_comp = rawr_core::ComposeDocument::sidecar_path_for(src);
-    if src_comp.is_file() {
-        let dst_comp = rawr_core::ComposeDocument::sidecar_path_for(dst);
-        let _ = move_file_with_fallback(&src_comp, &dst_comp);
+    if rb_errs.is_empty() {
+        if let (Some(cache_dir), Some(item)) = (ai_cache_dir, staged_ai) {
+            cleanup_staged_ai_migrations(cache_dir, std::slice::from_ref(item));
+        }
+        primary_err
+    } else {
+        format!(
+            "{primary_err}; INCOMPLETE CLEANUP (staged AI caches preserved): {}",
+            rb_errs.join("; ")
+        )
     }
-    Ok(())
 }
 
-pub(crate) fn move_file_with_fallback(src: &Path, dst: &Path) -> Result<(), String> {
-    if std::fs::rename(src, dst).is_ok() {
-        return Ok(());
+fn copy_media_and_sidecars(
+    src: &Path,
+    dst: &Path,
+    ai_cache_dir: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    ensure_regular_source_media(src).map_err(|e| e.to_string())?;
+    let src_parent = src
+        .parent()
+        .ok_or_else(|| format!("Invalid source path: '{}'", src.display()))?;
+    let dst_parent = dst
+        .parent()
+        .ok_or_else(|| format!("Invalid destination path: '{}'", dst.display()))?;
+    let src_snap = DirectorySnapshot::scan(src_parent)
+        .map_err(|e| format!("Failed to inspect '{}': {e}", src_parent.display()))?;
+    let dst_snap = DirectorySnapshot::scan(dst_parent)
+        .map_err(|e| format!("Failed to inspect '{}': {e}", dst_parent.display()))?;
+    let mut reloc_keys = HashSet::new();
+    reloc_keys.insert(normalized_move_key(src));
+    let owned = collect_owned_source_sidecars_strict(src, dst, &src_snap, &reloc_keys, false)?;
+
+    let incoming = IncomingMediaPlan {
+        dst_media: dst.to_path_buf(),
+        sidecars: owned
+            .iter()
+            .map(|sc| PlannedSidecarDest {
+                dst_path: sc.dst_path.clone(),
+                is_stem_only: sc.is_stem_only,
+            })
+            .collect(),
+    };
+    let empty = HashSet::new();
+    validate_final_directory_state(
+        dst_parent,
+        &dst_snap,
+        &empty,
+        &empty,
+        std::slice::from_ref(&incoming),
+        false,
+    )?;
+
+    let sidecars: Vec<(PathBuf, PathBuf)> = owned
+        .into_iter()
+        .map(|sc| (sc.src_path, sc.dst_path))
+        .collect();
+    let old_canon = canonicalize_media_identity(src);
+    let staged_ai = stage_ai_caches_for_relocation(
+        ai_cache_dir,
+        src,
+        &old_canon,
+        dst,
+        sidecars.iter().map(|(s, d)| (s, d)),
+    )?;
+
+    let mut created = Vec::new();
+    match copy_file_no_clobber_preserving_mtime(src, dst) {
+        Ok(()) => created.push(dst.to_path_buf()),
+        Err(CopyCreateFailure::BeforeCreate(err)) => {
+            return Err(cleanup_created_copy_files(
+                &created,
+                ai_cache_dir,
+                staged_ai.as_ref(),
+                err,
+            ));
+        }
+        Err(CopyCreateFailure::AfterCreateDurability(err)) => {
+            created.push(dst.to_path_buf());
+            return Err(cleanup_created_copy_files(
+                &created,
+                ai_cache_dir,
+                staged_ai.as_ref(),
+                err,
+            ));
+        }
     }
-    std::fs::copy(src, dst).map_err(|e| {
-        format!(
-            "Failed to move '{}' to '{}': {e}",
-            src.display(),
-            dst.display()
-        )
-    })?;
-    std::fs::remove_file(src).map_err(|e| {
-        format!(
-            "Copied '{}' to '{}' but failed to remove source: {e}",
-            src.display(),
-            dst.display()
-        )
-    })?;
-    Ok(())
+
+    for (src_sc, dst_sc) in sidecars {
+        match copy_file_no_clobber_preserving_mtime(&src_sc, &dst_sc) {
+            Ok(()) => created.push(dst_sc),
+            Err(CopyCreateFailure::BeforeCreate(err)) => {
+                return Err(cleanup_created_copy_files(
+                    &created,
+                    ai_cache_dir,
+                    staged_ai.as_ref(),
+                    err,
+                ));
+            }
+            Err(CopyCreateFailure::AfterCreateDurability(err)) => {
+                created.push(dst_sc);
+                return Err(cleanup_created_copy_files(
+                    &created,
+                    ai_cache_dir,
+                    staged_ai.as_ref(),
+                    err,
+                ));
+            }
+        }
+    }
+
+    let warnings = match (ai_cache_dir, staged_ai) {
+        (Some(cache_dir), Some(item)) => {
+            // Ingest Copy keeps the source photo intact, so NEVER prune the source's cache!
+            commit_staged_ai_migrations(cache_dir, vec![item], false)
+        }
+        _ => Vec::new(),
+    };
+    Ok(warnings)
 }
 
 fn compute_target_dir(
@@ -486,10 +733,64 @@ fn parse_ymd_parts(date: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
+fn try_candidate_in_plan(
+    src_media: &Path,
+    src_snap: &DirectorySnapshot,
+    relocating_keys: &HashSet<String>,
+    dir: &Path,
+    candidate: &Path,
+    dst_snap: &DirectorySnapshot,
+    existing_planned: &[IncomingMediaPlan],
+) -> Result<Option<IncomingMediaPlan>, String> {
+    if path_exists_strict(candidate)? {
+        return Ok(None);
+    }
+    let owned = collect_owned_source_sidecars_strict(
+        src_media,
+        candidate,
+        src_snap,
+        relocating_keys,
+        false,
+    )?;
+    let incoming = IncomingMediaPlan {
+        dst_media: candidate.to_path_buf(),
+        sidecars: owned
+            .into_iter()
+            .map(|sc| PlannedSidecarDest {
+                dst_path: sc.dst_path,
+                is_stem_only: sc.is_stem_only,
+            })
+            .collect(),
+    };
+    let mut trial = existing_planned.to_vec();
+    trial.push(incoming.clone());
+    let empty = HashSet::new();
+    match validate_final_directory_state(dir, dst_snap, &empty, &empty, &trial, false) {
+        Ok(()) => Ok(Some(incoming)),
+        Err(_) => Ok(None),
+    }
+}
+
+fn unique_dest_path_planned(
+    src_media: &Path,
+    src_snap: &DirectorySnapshot,
+    relocating_keys: &HashSet<String>,
+    dir: &Path,
+    file_name: &str,
+    dst_snap: &DirectorySnapshot,
+    existing_planned: &[IncomingMediaPlan],
+) -> Result<(PathBuf, IncomingMediaPlan), String> {
     let candidate = dir.join(file_name);
-    if !candidate.exists() {
-        return candidate;
+    if let Some(plan) = try_candidate_in_plan(
+        src_media,
+        src_snap,
+        relocating_keys,
+        dir,
+        &candidate,
+        dst_snap,
+        existing_planned,
+    )? {
+        return Ok((candidate, plan));
     }
 
     let p = Path::new(file_name);
@@ -499,18 +800,29 @@ fn unique_dest_path(dir: &Path, file_name: &str) -> PathBuf {
         .unwrap_or_else(|| file_name.to_owned());
     let ext = p.extension().map(|e| e.to_string_lossy().into_owned());
 
-    let mut counter = 1usize;
-    loop {
+    for counter in 1..=MAX_INGEST_COLLISION_ATTEMPTS {
         let next_name = match &ext {
             Some(e) if !e.is_empty() => format!("{stem}_{counter}.{e}"),
             _ => format!("{stem}_{counter}"),
         };
         let next_path = dir.join(next_name);
-        if !next_path.exists() {
-            return next_path;
+        if let Some(plan) = try_candidate_in_plan(
+            src_media,
+            src_snap,
+            relocating_keys,
+            dir,
+            &next_path,
+            dst_snap,
+            existing_planned,
+        )? {
+            return Ok((next_path, plan));
         }
-        counter += 1;
     }
+    Err(format!(
+        "Exhausted {MAX_INGEST_COLLISION_ATTEMPTS} collision-free destination attempts for '{}' in '{}'",
+        file_name,
+        dir.display()
+    ))
 }
 
 fn collect_photo_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
@@ -519,11 +831,17 @@ fn collect_photo_files(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
     };
     for entry in rd.flatten() {
         let path = entry.path();
-        if path.is_file() {
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.file_type().is_file() {
             if is_supported_photo(&path) {
                 out.push(path);
             }
-        } else if recursive && path.is_dir() && !is_hidden_dir(&path) {
+        } else if recursive && meta.file_type().is_dir() && !is_hidden_dir(&path) {
             collect_photo_files(&path, true, out);
         }
     }
@@ -633,165 +951,5 @@ pub(crate) fn unix_secs_to_ymd(secs: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rawr_core::builtin_presets;
-
-    #[test]
-    fn unix_secs_to_ymd_handles_epoch_and_leap_days() {
-        assert_eq!(unix_secs_to_ymd(0), "1970-01-01");
-        // 2024-02-29 00:00:00 UTC
-        assert_eq!(unix_secs_to_ymd(1_709_164_800), "2024-02-29");
-        // 2025-08-14 12:00:00 UTC
-        assert_eq!(unix_secs_to_ymd(1_755_172_800), "2025-08-14");
-    }
-
-    #[test]
-    fn format_ingest_filename_replaces_all_tokens_and_preserves_ext() {
-        let name = format_ingest_filename(
-            "{date}_{camera}_{orig}_{seq:04}",
-            "DSC0042.ARW",
-            "2025-08-14",
-            Some("Sony ILCE-7RM5 / Pro"),
-            7,
-        );
-        assert_eq!(name, "2025-08-14_Sony_ILCE-7RM5_Pro_DSC0042_0007.ARW");
-
-        let unpadded = format_ingest_filename("shoot_{seq}", "IMG_1.jpg", "2025-08-14", None, 12);
-        assert_eq!(unpadded, "shoot_12.jpg");
-    }
-
-    #[test]
-    fn scan_and_execute_ingest_copy_by_date_skip_duplicates_and_apply_preset() {
-        let root = std::env::temp_dir().join(format!("rawr_ingest_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let src = root.join("sd_card");
-        let sub = src.join("DCIM");
-        let dst = root.join("library");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::create_dir_all(&dst).unwrap();
-
-        let p1 = sub.join("IMG_001.jpg");
-        let p2 = sub.join("IMG_002.jpg");
-        image::RgbImage::from_pixel(32, 32, image::Rgb([100, 120, 140]))
-            .save(&p1)
-            .unwrap();
-        image::RgbImage::from_pixel(40, 30, image::Rgb([200, 180, 160]))
-            .save(&p2)
-            .unwrap();
-
-        // Pre-populate destination with a duplicate of IMG_002.jpg (same filename + size).
-        let existing_dup_dir = dst.join("existing");
-        std::fs::create_dir_all(&existing_dup_dir).unwrap();
-        std::fs::copy(&p2, existing_dup_dir.join("IMG_002.jpg")).unwrap();
-
-        let candidates = scan_ingest_candidates(&src, true, Some(&dst));
-        assert_eq!(candidates.len(), 2);
-        let c1 = candidates
-            .iter()
-            .find(|c| c.file_name == "IMG_001.jpg")
-            .unwrap();
-        let c2 = candidates
-            .iter()
-            .find(|c| c.file_name == "IMG_002.jpg")
-            .unwrap();
-        assert!(!c1.is_duplicate && c1.selected);
-        assert!(c2.is_duplicate && !c2.selected);
-
-        let preset = builtin_presets().into_iter().next().unwrap();
-        let options = IngestOptions {
-            source_dir: src.clone(),
-            dest_dir: dst.clone(),
-            mode: IngestMode::Copy,
-            organization: FolderOrganization::ByDateYmd,
-            include_subfolders: true,
-            skip_duplicates: true,
-            rename_template: Some("{date}_{orig}_{seq:03}".to_owned()),
-            apply_preset: Some(preset.clone()),
-            add_keywords: vec!["travel".to_owned(), "Travel".to_owned(), "japan".to_owned()],
-            initial_rating: 4,
-            initial_flag: PickFlag::Picked,
-            target_album_id: None,
-        };
-
-        let cancel = AtomicBool::new(false);
-        let mut callback_calls = 0usize;
-        let report = execute_ingest(&candidates, &options, &cancel, |_| {
-            callback_calls += 1;
-        });
-
-        assert!(report.finished);
-        assert_eq!(report.total, 1);
-        assert_eq!(report.completed, 1);
-        assert_eq!(report.skipped_duplicates, 1);
-        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
-        assert_eq!(report.imported_paths.len(), 1);
-        assert!((report.fraction() - 1.0).abs() < 1e-5);
-        assert!(callback_calls >= 2);
-
-        let imported = &report.imported_paths[0];
-        assert!(imported.is_file());
-        // Verify YYYY/YYYY-MM-DD nesting.
-        let date_dir = imported.parent().unwrap();
-        let year_dir = date_dir.parent().unwrap();
-        assert_eq!(
-            date_dir.file_name().unwrap().to_string_lossy(),
-            c1.capture_date
-        );
-        assert_eq!(
-            year_dir.file_name().unwrap().to_string_lossy(),
-            &c1.capture_date[..4]
-        );
-
-        // Verify preset, deduplicated keywords, rating, and flag were persisted to sidecar.
-        let sidecar = load_sidecar(imported);
-        assert_eq!(sidecar.curation.rating, 4);
-        assert_eq!(sidecar.curation.flag, PickFlag::Picked);
-        assert_eq!(sidecar.curation.keywords, vec!["travel", "japan"]);
-        assert_eq!(sidecar.master.contrast, preset.recipe.contrast);
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn ingest_copy_and_move_migrate_rawrcomp_sidecar() {
-        let root =
-            std::env::temp_dir().join(format!("rawr_ingest_comp_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let src = root.join("src");
-        let dst_copy = root.join("dst_copy");
-        let dst_move = root.join("dst_move");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::create_dir_all(&dst_copy).unwrap();
-        std::fs::create_dir_all(&dst_move).unwrap();
-
-        let p = src.join("COMP.jpg");
-        image::RgbImage::from_pixel(16, 16, image::Rgb([10, 20, 30]))
-            .save(&p)
-            .unwrap();
-        let src_comp = rawr_core::ComposeDocument::sidecar_path_for(&p);
-        std::fs::write(&src_comp, r#"{"compose":true}"#).unwrap();
-
-        let dst1 = dst_copy.join("COMP_COPIED.jpg");
-        copy_media_and_sidecars(&p, &dst1).unwrap();
-        let copied_comp = rawr_core::ComposeDocument::sidecar_path_for(&dst1);
-        assert!(src_comp.is_file());
-        assert!(copied_comp.is_file());
-        assert_eq!(
-            std::fs::read_to_string(&copied_comp).unwrap(),
-            r#"{"compose":true}"#
-        );
-
-        let dst2 = dst_move.join("COMP_MOVED.jpg");
-        move_media_and_sidecars(&p, &dst2).unwrap();
-        let moved_comp = rawr_core::ComposeDocument::sidecar_path_for(&dst2);
-        assert!(!src_comp.exists());
-        assert!(moved_comp.is_file());
-        assert_eq!(
-            std::fs::read_to_string(&moved_comp).unwrap(),
-            r#"{"compose":true}"#
-        );
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-}
+#[path = "ingest_tests.rs"]
+mod tests;

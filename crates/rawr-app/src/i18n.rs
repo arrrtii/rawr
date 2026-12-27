@@ -248,7 +248,7 @@ pub fn interpolate(mut template: &str, args: &[&dyn Display]) -> String {
             && let Ok(i) = index.parse::<usize>()
             && let Some(value) = args.get(i)
         {
-            write!(result, "{value}").unwrap();
+            let _ = write!(result, "{value}");
             template = after;
         } else {
             result.push('{');

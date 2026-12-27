@@ -3789,6 +3789,7 @@ dependencies = [
  "rawr-color",
  "rawr-core",
  "rawr-decode",
+ "rawr-platform",
  "rayon",
  "serde",
  "serde_json",
@@ -3804,6 +3805,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-wgpu",
+ "half",
  "image",
  "notify",
  "objc2 0.6.5",
@@ -3864,6 +3866,7 @@ name = "rawr-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "rawr-platform",
  "serde",
  "serde_json",
 ]
@@ -3892,6 +3895,7 @@ dependencies = [
  "img-parts",
  "ravif",
  "rawr-color",
+ "rawr-platform",
  "rayon",
  "rgb",
  "serde",
@@ -3953,9 +3957,11 @@ name = "rawr-platform"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "hmac-sha256",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "tracing",
  "trash",
 ]
 

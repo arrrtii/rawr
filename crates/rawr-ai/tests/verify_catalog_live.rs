@@ -91,7 +91,7 @@ fn check_sr(tier: ModelTier) {
             ..Default::default()
         },
     };
-    let (out, label) = super_resolution_2x(&img, &mgr).unwrap();
+    let (out, label) = super_resolution_2x(&img, &mgr).expect("super_resolution_2x should succeed");
     println!("{tier:?}: {label} {}x{}", out.width, out.height);
     assert!(label.starts_with(&format!("ONNX {} • ", spec.name)));
     assert_eq!((out.width, out.height), (w * 2, h * 2));

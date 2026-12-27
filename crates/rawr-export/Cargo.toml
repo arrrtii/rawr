@@ -13,6 +13,7 @@ image.workspace = true
 img-parts.workspace = true
 ravif = { version = "0.13", default-features = false, features = ["threading"] }
 rawr-color.workspace = true
+rawr-platform.workspace = true
 rayon.workspace = true
 rgb = "0.8"
 serde.workspace = true

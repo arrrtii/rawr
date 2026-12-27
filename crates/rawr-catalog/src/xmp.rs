@@ -15,11 +15,7 @@
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use rawr_core::{ColorLabel, EditRecipe, PhotoCuration, PickFlag};
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+use std::path::Path;
 
 /// Parses curation metadata from an XMP XML string.
 pub fn parse_xmp_str(xml: &str) -> PhotoCuration {
@@ -416,55 +412,7 @@ pub fn write_xmp_file_with_recipe(
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let pid = std::process::id();
-    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(format!(".{pid}.{seq}.rawr_tmp"));
-    let tmp = PathBuf::from(tmp_os);
-
-    if let Err(err) = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(rename_err) => {
-            // Safe backup-rename fallback (e.g., on filesystems where rename over an
-            // existing target fails): move target aside to a unique `.bak`, move `tmp`
-            // into place, and restore `.bak` if replacement still fails.
-            if path.exists() {
-                let mut bak_os = path.as_os_str().to_os_string();
-                bak_os.push(format!(".{pid}.{seq}.bak"));
-                let bak = PathBuf::from(bak_os);
-
-                if let Err(bak_err) = std::fs::rename(path, &bak) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(bak_err);
-                }
-                match std::fs::rename(&tmp, path) {
-                    Ok(()) => {
-                        let _ = std::fs::remove_file(&bak);
-                        Ok(())
-                    }
-                    Err(replace_err) => {
-                        let _ = std::fs::rename(&bak, path);
-                        let _ = std::fs::remove_file(&tmp);
-                        Err(replace_err)
-                    }
-                }
-            } else {
-                let _ = std::fs::remove_file(&tmp);
-                Err(rename_err)
-            }
-        }
-    }
+    rawr_platform::atomic_write_bytes(path, bytes, rawr_platform::Durability::Durable)
 }
 
 fn escape_xml(s: &str) -> String {

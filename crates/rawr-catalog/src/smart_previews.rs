@@ -124,7 +124,9 @@ pub(crate) fn relocate_smart_preview(cache_root: &Path, old_original: &Path, new
     if let Some(parent) = new_proxy.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = crate::ingest::move_file_with_fallback(&old_proxy, &new_proxy);
+    if let Err(error) = rawr_platform::move_file_no_clobber(&old_proxy, &new_proxy) {
+        tracing::warn!(%error,source=%old_proxy.display(),destination=%new_proxy.display(),"Smart Preview relocation failed");
+    }
 }
 
 fn load_source_image(original_path: &Path) -> Result<DynamicImage, String> {

@@ -1,12 +1,32 @@
 //! Persistent cross-platform user preferences stored as JSON in the OS config directory.
 
+use crate::fs::{Durability, atomic_write_bytes, backup_corrupt_file};
 use crate::{DisplayBitDepth, GpuBackendPreference, PlatformError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use thiserror::Error;
+use tracing::error;
 
 const PREFERENCES_FILENAME: &str = "preferences.json";
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Structured error returned by [`AppPreferences::load_checked`].
+#[derive(Debug, Error)]
+pub enum PrefsLoadError {
+    #[error("preferences file does not exist")]
+    Missing,
+    #[error("failed to read preferences file {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("malformed preferences JSON in {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+}
 
 /// User-configurable application state and settings persisted across sessions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,63 +86,81 @@ impl AppPreferences {
         )
     }
 
+    /// Loads preferences from `config_dir/preferences.json`, distinguishing a missing file
+    /// from an unreadable or malformed preferences document.
+    pub fn load_checked(config_dir: &Path) -> Result<Self, PrefsLoadError> {
+        let path = config_dir.join(PREFERENCES_FILENAME);
+        let contents = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(PrefsLoadError::Missing);
+            }
+            Err(source) => return Err(PrefsLoadError::Io { path, source }),
+        };
+        serde_json::from_str(&contents).map_err(|source| PrefsLoadError::Parse { path, source })
+    }
+
     /// Loads preferences from `config_dir/preferences.json`.
     ///
-    /// Gracefully returns [`Self::default`] when the file is missing, unreadable,
-    /// or contains malformed JSON.
+    /// Returns [`Self::default`] when the file is missing, unreadable, or malformed,
+    /// logging an error on corrupt/unreadable files while leaving the file on disk untouched.
     pub fn load(config_dir: &Path) -> Self {
-        let path = config_dir.join(PREFERENCES_FILENAME);
-        let Ok(contents) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        serde_json::from_str(&contents).unwrap_or_default()
+        match Self::load_checked(config_dir) {
+            Ok(prefs) => prefs,
+            Err(PrefsLoadError::Missing) => Self::default(),
+            Err(err) => {
+                error!("{err}");
+                Self::default()
+            }
+        }
     }
 
     /// Saves preferences as pretty-printed JSON to `config_dir/preferences.json`.
     ///
-    /// Creates `config_dir` if it does not exist and writes atomically via a
-    /// temporary file + rename (with a Windows-safe replace fallback).
+    /// Fails closed (refusing automatic overwrite) if an existing `preferences.json` is
+    /// unreadable or malformed. Call [`Self::save_with_corrupt_backup`] when performing an
+    /// explicit user-approved recovery overwrite.
     pub fn save(&self, config_dir: &Path) -> Result<PathBuf, PlatformError> {
-        std::fs::create_dir_all(config_dir)?;
+        let target_path = config_dir.join(PREFERENCES_FILENAME);
+        match Self::load_checked(config_dir) {
+            Ok(_) | Err(PrefsLoadError::Missing) => {}
+            Err(err) => {
+                return Err(PlatformError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "refusing to overwrite damaged preferences {} automatically ({err})",
+                        target_path.display()
+                    ),
+                )));
+            }
+        }
 
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        atomic_write_bytes(&target_path, json.as_bytes(), Durability::Durable)?;
+        Ok(target_path)
+    }
+
+    /// Saves preferences after durably backing up any existing unreadable/malformed
+    /// `preferences.json` to a timestamped `.corrupt.<ts>.bak` sibling.
+    ///
+    /// Fails closed if creating the backup fails — never overwrites damaged user bytes
+    /// without a verified backup.
+    pub fn save_with_corrupt_backup(&self, config_dir: &Path) -> Result<PathBuf, PlatformError> {
         let target_path = config_dir.join(PREFERENCES_FILENAME);
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp_path = config_dir.join(format!(
-            "{PREFERENCES_FILENAME}.tmp.{}.{seq}",
-            std::process::id()
-        ));
-
-        std::fs::write(&tmp_path, json.as_bytes())?;
-
-        if std::fs::rename(&tmp_path, &target_path).is_ok() {
-            return Ok(target_path);
+        if matches!(
+            Self::load_checked(config_dir),
+            Err(PrefsLoadError::Parse { .. } | PrefsLoadError::Io { .. })
+        ) && let Some(bak) = backup_corrupt_file(&target_path)?
+        {
+            error!(
+                original = %target_path.display(),
+                backup = %bak.display(),
+                "Backed up damaged preferences.json before saving updated preferences"
+            );
         }
 
-        // Windows does not allow std::fs::rename to overwrite an existing destination file.
-        // Swap safely via a temporary backup, falling back to direct overwrite if locked.
-        let bak_path = config_dir.join(format!(
-            "{PREFERENCES_FILENAME}.bak.{}.{seq}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&bak_path);
-
-        let moved_existing =
-            target_path.exists() && std::fs::rename(&target_path, &bak_path).is_ok();
-        if std::fs::rename(&tmp_path, &target_path).is_ok() {
-            if moved_existing {
-                let _ = std::fs::remove_file(&bak_path);
-            }
-            return Ok(target_path);
-        }
-
-        // Restore backup if we moved the original out of the way, then fall back to direct write.
-        if moved_existing {
-            let _ = std::fs::rename(&bak_path, &target_path);
-        }
-        let write_result = std::fs::write(&target_path, json.as_bytes());
-        let _ = std::fs::remove_file(&tmp_path);
-        write_result?;
+        let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
+        atomic_write_bytes(&target_path, json.as_bytes(), Durability::Durable)?;
         Ok(target_path)
     }
 }
@@ -130,7 +168,7 @@ impl AppPreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -186,18 +224,89 @@ mod tests {
     }
 
     #[test]
-    fn load_returns_default_when_missing_or_corrupt() {
+    fn load_returns_default_when_missing_or_corrupt_and_preserves_corrupt_bytes_on_save() {
         let dir = temp_test_dir("fallback");
 
         // Missing directory & file.
         assert!(AppPreferences::is_first_launch(&dir));
+        assert!(matches!(
+            AppPreferences::load_checked(&dir),
+            Err(PrefsLoadError::Missing)
+        ));
         assert_eq!(AppPreferences::load(&dir), AppPreferences::default());
 
-        // Malformed JSON.
+        // Malformed JSON: load_checked returns Parse, original bytes stay untouched,
+        // and subsequent save preserves exact corrupt bytes in a `.corrupt.*.bak` sibling.
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("preferences.json"), b"{ not valid json !!!").unwrap();
+        let corrupt_bytes = b"{ not valid json !!!";
+        std::fs::write(dir.join("preferences.json"), corrupt_bytes).unwrap();
         assert!(!AppPreferences::is_first_launch(&dir));
+        assert!(matches!(
+            AppPreferences::load_checked(&dir),
+            Err(PrefsLoadError::Parse { .. })
+        ));
         assert_eq!(AppPreferences::load(&dir), AppPreferences::default());
+        assert_eq!(
+            std::fs::read(dir.join("preferences.json")).unwrap(),
+            corrupt_bytes
+        );
+
+        let updated = AppPreferences {
+            solo_mode: true,
+            ..Default::default()
+        };
+        assert!(
+            updated.save(&dir).is_err(),
+            "automatic save must refuse to overwrite corrupt preferences"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("preferences.json")).unwrap(),
+            corrupt_bytes
+        );
+
+        updated
+            .save_with_corrupt_backup(&dir)
+            .expect("explicit recovery save over corrupt should succeed");
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".corrupt.") && n.ends_with(".bak"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "expected one corrupt backup file");
+        assert_eq!(std::fs::read(&backups[0]).unwrap(), corrupt_bytes);
+
+        // Invalid UTF-8 bytes are also preserved by save_with_corrupt_backup (not silently clobbered).
+        let bad_utf8 = b"\xFF\xFE\x00not-utf8";
+        std::fs::write(dir.join("preferences.json"), bad_utf8).unwrap();
+        assert!(matches!(
+            AppPreferences::load_checked(&dir),
+            Err(PrefsLoadError::Io { .. })
+        ));
+        assert!(updated.save(&dir).is_err());
+        updated
+            .save_with_corrupt_backup(&dir)
+            .expect("recovery save over invalid UTF-8 should back up raw bytes");
+        let backups_after: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".corrupt.") && n.ends_with(".bak"))
+            })
+            .collect();
+        assert_eq!(backups_after.len(), 2);
+        assert!(
+            backups_after
+                .iter()
+                .any(|p| std::fs::read(p).ok().as_deref() == Some(bad_utf8.as_slice()))
+        );
 
         // Partial JSON fills remaining fields from Default via #[serde(default)].
         std::fs::write(

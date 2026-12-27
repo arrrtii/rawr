@@ -3,10 +3,20 @@
 
 use crate::CatalogService;
 use crate::db::CatalogEntry;
-use crate::ingest::{format_ingest_filename, move_file_with_fallback, unix_secs_to_ymd};
-use rawr_platform::{default_sidecar_path, find_sidecar_case_aware};
+use crate::folder_ops::{
+    DirectorySnapshot, IncomingMediaPlan, PlannedSidecarDest, RelocationError, RelocationOutcome,
+    StagedAiMigration, cleanup_staged_ai_migrations, collect_owned_source_sidecars_strict,
+    commit_staged_ai_migrations, ensure_regular_source_media, move_recorded, normalized_move_key,
+    path_exists_strict, plan_smart_preview_moves, rollback_moves_checked,
+    stage_ai_caches_for_relocation, validate_final_directory_state,
+};
+use crate::ingest::{format_ingest_filename, unix_secs_to_ymd};
+use rawr_platform::ai_cache::canonicalize_media_identity;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_RENAME_TEMP_ATTEMPTS: usize = 10_000;
 
 /// Preview row for a single file in a batch rename operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +35,17 @@ pub fn preview_batch_rename(
     template: &str,
     start_seq: usize,
 ) -> Vec<BatchRenamePreview> {
+    preview_batch_rename_checked(entries, template, start_seq, None).unwrap_or_default()
+}
+
+/// Fallible, cancellable variant of [`preview_batch_rename`] for background UI threads that
+/// propagates filesystem inspection errors instead of hiding unreadable directories.
+pub fn preview_batch_rename_checked(
+    entries: &[CatalogEntry],
+    template: &str,
+    start_seq: usize,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<BatchRenamePreview>, String> {
     let source_set: HashSet<String> = entries
         .iter()
         .map(|e| normalize_path_key(&e.path))
@@ -34,6 +55,9 @@ pub fn preview_batch_rename(
     let mut target_counts: HashMap<String, usize> = HashMap::new();
 
     for (idx, entry) in entries.iter().enumerate() {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Ok(Vec::new());
+        }
         let capture_date = entry
             .capture_date
             .clone()
@@ -61,185 +85,479 @@ pub fn preview_batch_rename(
     }
 
     for preview in &mut previews {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Ok(Vec::new());
+        }
         let old_key = normalize_path_key(&preview.old_path);
         let new_key = normalize_path_key(&preview.new_path);
         let duplicate_in_batch = target_counts.get(&new_key).copied().unwrap_or(0) > 1;
-        let collides_external =
-            new_key != old_key && preview.new_path.exists() && !source_set.contains(&new_key);
+        let collides_external = if new_key != old_key && !source_set.contains(&new_key) {
+            path_exists_strict(&preview.new_path)?
+        } else {
+            false
+        };
         let invalid_name = preview.new_name.trim().is_empty();
 
         preview.conflict = duplicate_in_batch || collides_external || invalid_name;
     }
 
-    previews
+    Ok(previews)
 }
 
 struct PlannedRename {
     old_path: PathBuf,
+    old_canon: PathBuf,
     tmp_path: PathBuf,
     new_path: PathBuf,
+    stored_db_key: Option<String>,
     sidecars: Vec<(PathBuf, PathBuf, PathBuf)>,
 }
 
 /// Executes a conflict-free batch rename using a safe 2-phase temp rename so cyclic
 /// swaps (`A <-> B`), sequential shifts (`1 -> 2, 2 -> 3`), and case-only renames succeed
-/// without overwriting files. Accompanying `.xmp`, `.rawr.json`, and `.rawrcomp` sidecars
-/// are moved in lockstep, and the SQLite catalog (including albums and stacks) is updated atomically.
+/// without overwriting files. Accompanying `.xmp`, `.rawr.json`, `.rawrcomp` sidecars,
+/// AI caches, and Smart Previews are moved in lockstep, and the SQLite catalog is updated
+/// atomically.
 pub fn execute_batch_rename(
     service: &CatalogService,
     previews: &[BatchRenamePreview],
-) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+) -> Result<RelocationOutcome, RelocationError> {
     if let Some(bad) = previews.iter().find(|p| p.conflict) {
-        return Err(format!(
+        return Err(RelocationError::Preflight(format!(
             "Cannot execute batch rename due to filename conflict on '{}'",
             bad.new_name
-        ));
+        )));
     }
 
+    let _reloc_lock = service.lock_relocation_exclusive()?;
     let pid = std::process::id();
-    let mut plans: Vec<PlannedRename> = Vec::new();
-    let mut results: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(previews.len());
 
-    for (idx, preview) in previews.iter().enumerate() {
+    let mut changing_previews = Vec::new();
+    let mut results: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(previews.len());
+    for preview in previews {
         if preview.old_path == preview.new_path {
             results.push((preview.old_path.clone(), preview.new_path.clone()));
             continue;
         }
-        if !preview.old_path.exists() {
-            return Err(format!(
-                "Source file does not exist: '{}'",
-                preview.old_path.display()
-            ));
-        }
+        ensure_regular_source_media(&preview.old_path)?;
+        changing_previews.push(preview);
+    }
 
-        let parent = preview
-            .old_path
-            .parent()
-            .ok_or_else(|| format!("Invalid source path: '{}'", preview.old_path.display()))?;
-        let tmp_path = unique_temp_path(parent, pid, idx, &preview.old_name);
-
-        let mut sidecars = Vec::new();
-        for ext in ["xmp", "rawr.json"] {
-            if let Some(old_sc) = find_sidecar_case_aware(&preview.old_path, ext) {
-                let new_sc = default_sidecar_path(&preview.new_path, ext);
-                let tmp_sc = unique_temp_path(
-                    old_sc.parent().unwrap_or(parent),
-                    pid,
-                    idx,
-                    &format!("sc_{ext}_{}", preview.old_name),
-                );
-                sidecars.push((old_sc, tmp_sc, new_sc));
+    // Even when all entries are unchanged, check directory snapshots for cross-name/case
+    // collisions among included entries so preflight invariants remain consistent.
+    if changing_previews.is_empty() {
+        let mut by_dir = HashMap::<PathBuf, Vec<PathBuf>>::new();
+        for (_, p) in &results {
+            if let Some(dir) = p.parent() {
+                by_dir.entry(dir.to_path_buf()).or_default().push(p.clone());
             }
         }
-        let old_comp = rawr_core::ComposeDocument::sidecar_path_for(&preview.old_path);
-        if old_comp.is_file() {
-            let new_comp = rawr_core::ComposeDocument::sidecar_path_for(&preview.new_path);
-            let tmp_comp = unique_temp_path(
-                old_comp.parent().unwrap_or(parent),
+        for (dir, files) in by_dir {
+            let snap = DirectorySnapshot::scan(&dir).map_err(|e| {
+                RelocationError::Preflight(format!(
+                    "Failed to inspect folder '{}': {e}",
+                    dir.display()
+                ))
+            })?;
+            let empty = HashSet::new();
+            let mut full_seen = HashSet::<String>::new();
+            let mut stems = HashSet::<String>::new();
+            for p in &files {
+                let full_l = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                let stem_l = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !full_seen.insert(full_l.clone()) {
+                    return Err(RelocationError::Preflight(format!(
+                        "Duplicate unchanged media entry '{}'",
+                        p.display()
+                    )));
+                }
+                stems.insert(stem_l);
+            }
+            for s in &stems {
+                if full_seen.contains(s) {
+                    return Err(RelocationError::Preflight(format!(
+                        "Cross-filename sidecar alias conflict in '{}'",
+                        dir.display()
+                    )));
+                }
+            }
+            validate_final_directory_state(&dir, &snap, &empty, &empty, &[], false)?;
+        }
+        return Ok(RelocationOutcome {
+            moved_pairs: results,
+            warnings: Vec::new(),
+        });
+    }
+
+    // 1. Resolve exact stored SQLite keys BEFORE touching disk (alias-safe!).
+    let old_paths: Vec<PathBuf> = changing_previews
+        .iter()
+        .map(|p| p.old_path.clone())
+        .collect();
+    let resolved_db_keys = service.db().resolve_indexed_paths(&old_paths)?;
+    let expected_indexed: HashSet<String> = resolved_db_keys.values().flatten().cloned().collect();
+
+    // 2. Scan every touched source and destination directory once.
+    let mut dir_snaps = HashMap::<PathBuf, DirectorySnapshot>::new();
+    let mut relocating_by_src_dir = HashMap::<PathBuf, HashSet<String>>::new();
+    for preview in &changing_previews {
+        let src_parent = preview
+            .old_path
+            .parent()
+            .ok_or_else(|| format!("Invalid source path: '{}'", preview.old_path.display()))?
+            .to_path_buf();
+        let dst_parent = preview
+            .new_path
+            .parent()
+            .ok_or_else(|| format!("Invalid destination path: '{}'", preview.new_path.display()))?
+            .to_path_buf();
+        relocating_by_src_dir
+            .entry(src_parent.clone())
+            .or_default()
+            .insert(normalized_move_key(&preview.old_path));
+        for d in [src_parent, dst_parent] {
+            if let std::collections::hash_map::Entry::Vacant(slot) = dir_snaps.entry(d) {
+                let snap = DirectorySnapshot::scan(slot.key()).map_err(|e| {
+                    RelocationError::Preflight(format!(
+                        "Failed to inspect folder '{}': {e}",
+                        slot.key().display()
+                    ))
+                })?;
+                slot.insert(snap);
+            }
+        }
+    }
+
+    let mut plans: Vec<PlannedRename> = Vec::with_capacity(changing_previews.len());
+    let mut incoming_by_dst_dir = HashMap::<PathBuf, Vec<IncomingMediaPlan>>::new();
+    let mut vacated_media_by_dir = HashMap::<PathBuf, HashSet<String>>::new();
+    let mut vacated_sc_by_dir = HashMap::<PathBuf, HashSet<String>>::new();
+
+    for (idx, preview) in changing_previews.iter().enumerate() {
+        let src_parent = preview
+            .old_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let dst_parent = preview
+            .new_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let tmp_path = unique_temp_path(&src_parent, pid, idx, &preview.old_name)?;
+
+        let src_snap = &dir_snaps[&src_parent];
+        let relocating_keys = &relocating_by_src_dir[&src_parent];
+        let owned = collect_owned_source_sidecars_strict(
+            &preview.old_path,
+            &preview.new_path,
+            src_snap,
+            relocating_keys,
+            false,
+        )?;
+        vacated_media_by_dir
+            .entry(src_parent.clone())
+            .or_default()
+            .insert(normalized_move_key(&preview.old_path));
+
+        let mut sidecars = Vec::with_capacity(owned.len());
+        let mut planned_scs = Vec::with_capacity(owned.len());
+        for (sc_idx, sc) in owned.into_iter().enumerate() {
+            let tmp_sc = unique_temp_path(
+                sc.src_path.parent().unwrap_or(&src_parent),
                 pid,
                 idx,
-                &format!("sc_rawrcomp_{}", preview.old_name),
-            );
-            sidecars.push((old_comp, tmp_comp, new_comp));
+                &format!("sc{sc_idx}_{}", preview.old_name),
+            )?;
+            vacated_sc_by_dir
+                .entry(src_parent.clone())
+                .or_default()
+                .insert(normalized_move_key(&sc.src_path));
+            planned_scs.push(PlannedSidecarDest {
+                dst_path: sc.dst_path.clone(),
+                is_stem_only: sc.is_stem_only,
+            });
+            sidecars.push((sc.src_path, tmp_sc, sc.dst_path));
         }
 
+        incoming_by_dst_dir
+            .entry(dst_parent)
+            .or_default()
+            .push(IncomingMediaPlan {
+                dst_media: preview.new_path.clone(),
+                sidecars: planned_scs,
+            });
+
+        let stored_db_key = resolved_db_keys.get(&preview.old_path).cloned().flatten();
         plans.push(PlannedRename {
             old_path: preview.old_path.clone(),
+            old_canon: canonicalize_media_identity(&preview.old_path),
             tmp_path,
             new_path: preview.new_path.clone(),
+            stored_db_key,
             sidecars,
         });
     }
 
-    if plans.is_empty() {
-        return Ok(results);
+    // 3. Validate complete final directory membership for every touched directory.
+    let empty_set = HashSet::new();
+    for (dst_dir, incoming) in &incoming_by_dst_dir {
+        let snap = &dir_snaps[dst_dir];
+        let vac_media = vacated_media_by_dir.get(dst_dir).unwrap_or(&empty_set);
+        let vac_sc = vacated_sc_by_dir.get(dst_dir).unwrap_or(&empty_set);
+        validate_final_directory_state(dst_dir, snap, vac_media, vac_sc, incoming, false)?;
     }
 
-    // Phase 1: Move all changing media files & sidecars to temporary names.
+    // Revalidate ALL media destinations live against disk (defense in depth against non-media
+    // files/directories at `new_path` that `DirectorySnapshot.media_files` wouldn't list).
+    let old_media_keys: HashSet<String> = plans
+        .iter()
+        .map(|p| normalized_move_key(&p.old_path))
+        .collect();
+    let mut new_media_keys = HashSet::<String>::new();
+    for plan in &plans {
+        let key = normalized_move_key(&plan.new_path);
+        if !new_media_keys.insert(key.clone())
+            || (path_exists_strict(&plan.new_path)? && !old_media_keys.contains(&key))
+        {
+            return Err(RelocationError::Preflight(format!(
+                "Cannot execute batch rename: destination '{}' already exists or collides in batch",
+                plan.new_path.display()
+            )));
+        }
+    }
+
+    // 4. Plan transactional 2-phase Smart Preview moves (also guarding unowned dest previews
+    //    and honoring previews keyed under the stored SQLite path alias).
+    let photo_pairs: Vec<(PathBuf, PathBuf)> = plans
+        .iter()
+        .map(|p| {
+            let effective_src = p
+                .stored_db_key
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|stored| {
+                    crate::smart_previews::smart_preview_path(service.cache_root(), stored)
+                        .is_file()
+                })
+                .unwrap_or_else(|| p.old_path.clone());
+            (effective_src, p.new_path.clone())
+        })
+        .collect();
+    let proxy_pairs = plan_smart_preview_moves(service.cache_root(), &photo_pairs)?;
+    let mut planned_proxies: Vec<(PathBuf, PathBuf, PathBuf)> =
+        Vec::with_capacity(proxy_pairs.len());
+    for (idx, (old_proxy, new_proxy)) in proxy_pairs.into_iter().enumerate() {
+        let sp_dir = old_proxy
+            .parent()
+            .ok_or_else(|| format!("Invalid Smart Preview path: '{}'", old_proxy.display()))?;
+        let tmp_proxy = unique_temp_path(sp_dir, pid, idx, "sp")?;
+        planned_proxies.push((old_proxy, tmp_proxy, new_proxy));
+    }
+
+    // 5. Stage all migrated AI caches BEFORE moving any media file.
+    let mut staged_ai = Vec::new();
+    for plan in &plans {
+        match stage_ai_caches_for_relocation(
+            Some(service.ai_cache_dir()),
+            &plan.old_path,
+            &plan.old_canon,
+            &plan.new_path,
+            plan.sidecars.iter().map(|(s, _, d)| (s, d)),
+        ) {
+            Ok(Some(m)) => staged_ai.push(m),
+            Ok(None) => {}
+            Err(err) => {
+                cleanup_staged_ai_migrations(service.ai_cache_dir(), &staged_ai);
+                return Err(err.into());
+            }
+        }
+    }
+
+    if let Err(e) = service.db().bump_photos_write_generation() {
+        cleanup_staged_ai_migrations(service.ai_cache_dir(), &staged_ai);
+        return Err(e.into());
+    }
+    service
+        .check_relocation_cancel()
+        .inspect_err(|_| cleanup_staged_ai_migrations(service.ai_cache_dir(), &staged_ai))?;
+
+    // Phase 1: Move all changing media files, sidecars, and Smart Previews to temp names.
     let mut moved_phase1: Vec<(PathBuf, PathBuf)> = Vec::new();
     for plan in &plans {
-        if let Err(err) = move_file_with_fallback(&plan.old_path, &plan.tmp_path) {
-            rollback_moves(&moved_phase1);
-            return Err(err);
+        if let Err(fail) = move_recorded(&plan.old_path, &plan.tmp_path, &mut moved_phase1) {
+            return Err(finish_failed_rename(
+                service.ai_cache_dir(),
+                &[],
+                &moved_phase1,
+                &staged_ai,
+                fail.message,
+                fail.orphaned_dest.is_some(),
+            ));
         }
-        moved_phase1.push((plan.old_path.clone(), plan.tmp_path.clone()));
 
         for (old_sc, tmp_sc, _) in &plan.sidecars {
-            if let Err(err) = move_file_with_fallback(old_sc, tmp_sc) {
-                rollback_moves(&moved_phase1);
-                return Err(err);
+            if let Err(fail) = move_recorded(old_sc, tmp_sc, &mut moved_phase1) {
+                return Err(finish_failed_rename(
+                    service.ai_cache_dir(),
+                    &[],
+                    &moved_phase1,
+                    &staged_ai,
+                    fail.message,
+                    fail.orphaned_dest.is_some(),
+                ));
             }
-            moved_phase1.push((old_sc.clone(), tmp_sc.clone()));
+        }
+    }
+    for (old_proxy, tmp_proxy, _) in &planned_proxies {
+        if let Err(fail) = move_recorded(old_proxy, tmp_proxy, &mut moved_phase1) {
+            return Err(finish_failed_rename(
+                service.ai_cache_dir(),
+                &[],
+                &moved_phase1,
+                &staged_ai,
+                fail.message,
+                fail.orphaned_dest.is_some(),
+            ));
         }
     }
 
-    // Phase 2: Move all temporary files & sidecars into their final target paths.
-    // Track every completed `(tmp -> new)` move so any failure cleanly rolls back
-    // all Phase 2 moves (`new -> tmp`) and all Phase 1 moves (`tmp -> old`).
+    // Phase 2: Move all temporary media, sidecars, and Smart Previews into final paths.
     let mut moved_phase2: Vec<(PathBuf, PathBuf)> = Vec::new();
     for plan in &plans {
-        if let Err(err) = move_file_with_fallback(&plan.tmp_path, &plan.new_path) {
-            rollback_moves(&moved_phase2);
-            rollback_moves(&moved_phase1);
-            return Err(err);
+        if let Err(fail) = move_recorded(&plan.tmp_path, &plan.new_path, &mut moved_phase2) {
+            return Err(finish_failed_rename(
+                service.ai_cache_dir(),
+                &moved_phase2,
+                &moved_phase1,
+                &staged_ai,
+                fail.message,
+                fail.orphaned_dest.is_some(),
+            ));
         }
-        moved_phase2.push((plan.tmp_path.clone(), plan.new_path.clone()));
 
         for (_, tmp_sc, new_sc) in &plan.sidecars {
-            if let Err(err) = move_file_with_fallback(tmp_sc, new_sc) {
-                rollback_moves(&moved_phase2);
-                rollback_moves(&moved_phase1);
-                return Err(err);
+            if let Err(fail) = move_recorded(tmp_sc, new_sc, &mut moved_phase2) {
+                return Err(finish_failed_rename(
+                    service.ai_cache_dir(),
+                    &moved_phase2,
+                    &moved_phase1,
+                    &staged_ai,
+                    fail.message,
+                    fail.orphaned_dest.is_some(),
+                ));
             }
-            moved_phase2.push((tmp_sc.clone(), new_sc.clone()));
+        }
+    }
+    for (_, tmp_proxy, new_proxy) in &planned_proxies {
+        if let Err(fail) = move_recorded(tmp_proxy, new_proxy, &mut moved_phase2) {
+            return Err(finish_failed_rename(
+                service.ai_cache_dir(),
+                &moved_phase2,
+                &moved_phase1,
+                &staged_ai,
+                fail.message,
+                fail.orphaned_dest.is_some(),
+            ));
         }
     }
 
-    // Phase 3: Update SQLite index (albums & stacks preserved) inside ONE transaction,
-    // using 2-phase DB paths when any destination overlaps another item's original path.
-    let old_keys: HashSet<String> = plans
-        .iter()
-        .map(|p| normalize_path_key(&p.old_path))
-        .collect();
+    // Phase 3: Update SQLite index inside ONE transaction using exact resolved stored keys,
+    // rolling back BOTH filesystem phases (media, sidecars, AND Smart Previews) on failure.
     let needs_db_two_phase = plans
         .iter()
-        .any(|p| old_keys.contains(&normalize_path_key(&p.new_path)));
+        .any(|p| old_media_keys.contains(&normalized_move_key(&p.new_path)));
 
-    let rename_pairs: Vec<(PathBuf, PathBuf)> = plans
+    let db_pairs: Vec<(String, PathBuf)> = plans
         .iter()
-        .map(|p| (p.old_path.clone(), p.new_path.clone()))
+        .filter_map(|p| {
+            p.stored_db_key
+                .as_ref()
+                .map(|stored| (stored.clone(), p.new_path.clone()))
+        })
         .collect();
-    service
-        .rename_indexed_photos_batch(&rename_pairs, needs_db_two_phase)
-        .map_err(|e| format!("Failed to update catalog after rename: {e}"))?;
+    if !db_pairs.is_empty()
+        && let Err(e) = service.db().rename_paths_batch_keyed_verified(
+            &db_pairs,
+            needs_db_two_phase,
+            Some(&expected_indexed),
+        )
+    {
+        return Err(finish_failed_rename(
+            service.ai_cache_dir(),
+            &moved_phase2,
+            &moved_phase1,
+            &staged_ai,
+            format!("Failed to update catalog after rename: {e}"),
+            false,
+        ));
+    }
+
+    // Phase 4: Commit pre-staged AI cache migrations & prune superseded generations cleanly.
+    let warnings = commit_staged_ai_migrations(service.ai_cache_dir(), staged_ai, true);
 
     for plan in plans {
-        results.push((plan.old_path, plan.new_path));
+        let key_path = plan
+            .stored_db_key
+            .map(PathBuf::from)
+            .unwrap_or(plan.old_path);
+        results.push((key_path, plan.new_path));
     }
 
-    Ok(results)
+    Ok(RelocationOutcome {
+        moved_pairs: results,
+        warnings,
+    })
 }
 
-fn rollback_moves(moved: &[(PathBuf, PathBuf)]) {
-    for (orig, tmp) in moved.iter().rev() {
-        let _ = move_file_with_fallback(tmp, orig);
+fn finish_failed_rename(
+    ai_cache_dir: &Path,
+    moved_phase2: &[(PathBuf, PathBuf)],
+    moved_phase1: &[(PathBuf, PathBuf)],
+    staged_ai: &[StagedAiMigration],
+    primary_err: String,
+    has_orphaned_dest: bool,
+) -> RelocationError {
+    let mut rb_errs = Vec::new();
+    if let Err(errs) = rollback_moves_checked(moved_phase2) {
+        rb_errs.extend(errs);
+    }
+    if let Err(errs) = rollback_moves_checked(moved_phase1) {
+        rb_errs.extend(errs);
+    }
+    if has_orphaned_dest {
+        rb_errs.push("destination copy could not be removed cleanly".to_owned());
+    }
+    if rb_errs.is_empty() {
+        cleanup_staged_ai_migrations(ai_cache_dir, staged_ai);
+        RelocationError::RolledBack(primary_err)
+    } else {
+        RelocationError::IncompleteRollback(primary_err, rb_errs.join("; "))
     }
 }
 
-fn unique_temp_path(dir: &Path, pid: u32, idx: usize, hint: &str) -> PathBuf {
+fn unique_temp_path(dir: &Path, pid: u32, idx: usize, hint: &str) -> Result<PathBuf, String> {
     let safe_hint: String = hint
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .take(32)
         .collect();
-    let mut attempt = 0usize;
-    loop {
+    for attempt in 0..MAX_RENAME_TEMP_ATTEMPTS {
         let candidate = dir.join(format!(".rawr_ren_{pid}_{idx}_{attempt}_{safe_hint}.tmp"));
-        if !candidate.exists() {
-            return candidate;
+        if !path_exists_strict(&candidate)? {
+            return Ok(candidate);
         }
-        attempt += 1;
     }
+    Err(format!(
+        "Exhausted {MAX_RENAME_TEMP_ATTEMPTS} temporary rename path attempts in '{}'",
+        dir.display()
+    ))
 }
 
 fn normalize_path_key(path: &Path) -> String {
@@ -256,6 +574,7 @@ mod tests {
     use super::*;
     use crate::{CatalogFilter, CatalogScope, load_sidecar};
     use rawr_core::{ColorLabel, PickFlag};
+    use rawr_platform::find_sidecar_case_aware;
 
     #[test]
     fn preview_and_execute_batch_rename_preserves_sidecars_albums_and_stacks() {
@@ -317,7 +636,8 @@ mod tests {
         assert_eq!(previews[1].new_name, "Tokyo_002.jpg");
 
         let renamed = execute_batch_rename(&svc, &previews).unwrap();
-        assert_eq!(renamed.len(), 2);
+        assert_eq!(renamed.moved_pairs.len(), 2);
+        assert!(renamed.warnings.is_empty());
 
         let new_p1 = photos.join("Tokyo_001.jpg");
         let new_p2 = photos.join("Tokyo_002.jpg");
