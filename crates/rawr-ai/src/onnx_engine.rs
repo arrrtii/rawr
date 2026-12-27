@@ -347,9 +347,10 @@ pub fn evict_idle_sessions(max_idle: Duration) -> usize {
         cache_now_empty = map.is_empty();
     }
 
+    let gen_fill_evicted = crate::gen_fill::evict_idle_gen_fill_sessions(max_idle);
     let evicted_count = evicted.len();
     if evicted_count == 0 {
-        return 0;
+        return gen_fill_evicted;
     }
 
     let freed_bytes = evicted
@@ -367,7 +368,7 @@ pub fn evict_idle_sessions(max_idle: Duration) -> usize {
         freed_bytes as f64 / (1024.0 * 1024.0)
     );
 
-    evicted_count
+    evicted_count + gen_fill_evicted
 }
 
 /// Drops all idle cached ONNX sessions and clears `SAM_EMBEDDING_CACHE`.
@@ -395,6 +396,7 @@ pub fn clear_all_cached_sessions() -> usize {
         }
     }
 
+    let gen_fill_evicted = crate::gen_fill::clear_gen_fill_sessions();
     let evicted_count = evicted.len();
     let freed_bytes = evicted
         .iter()
@@ -412,7 +414,7 @@ pub fn clear_all_cached_sessions() -> usize {
         );
     }
 
-    evicted_count
+    evicted_count + gen_fill_evicted
 }
 
 /// Returns `(cached_session_count, total_weight_bytes)` for all currently cached ONNX sessions.
@@ -586,7 +588,7 @@ impl ModelSource<'_> {
 /// Builds a [`Session`] from an on-disk `.onnx` file, preferring GPU execution providers
 /// (`CUDA` when enabled -> `DirectML` on Windows / `WebGPU` (Metal) on macOS arm64 / `CoreML`
 /// on Intel macOS / `WebGPU` on Linux x86_64) with automatic graceful multi-threaded CPU fallback.
-fn build_session_from_file(path: &Path) -> Result<(Session, AiExecutionProvider), AiError> {
+pub(crate) fn build_session_from_file(path: &Path) -> Result<(Session, AiExecutionProvider), AiError> {
     let label = path.display().to_string();
     build_session_with_gpu_fallback(&label, ModelSource::File(path))
 }
@@ -3484,7 +3486,7 @@ pub(crate) fn infer_inpaint_roi(
 
 /// Constructs an arbitrary-rank ONNX Runtime [`DynValue`] matching an input outlet's dtype
 /// (`Float16`, `Float32`, `Int64`, or `Int32`).
-fn create_typed_tensor(
+pub(crate) fn create_typed_tensor(
     dtype: &ValueType,
     shape: Vec<usize>,
     data_f32: Vec<f32>,

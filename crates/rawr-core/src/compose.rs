@@ -1849,6 +1849,28 @@ impl ComposeLayerKind {
     }
 }
 
+/// Single non-destructive Generative Fill candidate stored inside a [`ComposeLayer`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerativeFillVariant {
+    pub seed: u64,
+    #[serde(with = "compressed_bytes")]
+    pub rgba8: Arc<Vec<u8>>,
+}
+
+/// Non-destructive AI Generative Fill metadata and switchable candidate variations
+/// attached to a Compose [`ComposeLayerKind::PixelLayer`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerativeFillLayerData {
+    pub prompt: String,
+    #[serde(default)]
+    pub negative_prompt: String,
+    pub engine_label: String,
+    pub steps: u32,
+    pub guidance_scale: f32,
+    pub active_variant: usize,
+    pub variants: Vec<GenerativeFillVariant>,
+}
+
 /// Single layer entry inside a [`ComposeDocument`] layer stack (bottom-to-top order).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1874,6 +1896,8 @@ pub struct ComposeLayer {
     pub parent_group_id: Option<String>,
     #[serde(default)]
     pub liquify: Option<LiquifyMesh>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generative_fill: Option<GenerativeFillLayerData>,
     pub kind: ComposeLayerKind,
 }
 
@@ -1903,8 +1927,26 @@ impl ComposeLayer {
             blend_if: BlendIfSettings::default(),
             parent_group_id: None,
             liquify: None,
+            generative_fill: None,
             kind: ComposeLayerKind::SmartRawBase,
         }
+    }
+
+    /// Switches the active Generative Fill variation in O(1) via shared `Arc` swap.
+    /// Returns `true` if the active variant changed.
+    pub fn select_generative_fill_variant(&mut self, variant_idx: usize) -> bool {
+        let Some(gen_fill) = self.generative_fill.as_mut() else {
+            return false;
+        };
+        if variant_idx >= gen_fill.variants.len() || gen_fill.active_variant == variant_idx {
+            return false;
+        }
+        gen_fill.active_variant = variant_idx;
+        let next_pixels = Arc::clone(&gen_fill.variants[variant_idx].rgba8);
+        if let ComposeLayerKind::PixelLayer { rgba8, .. } = &mut self.kind {
+            *rgba8 = next_pixels;
+        }
+        true
     }
 }
 
@@ -2337,6 +2379,7 @@ mod tests {
             blend_if: BlendIfSettings::default(),
             parent_group_id: None,
             liquify: None,
+            generative_fill: None,
             kind: ComposeLayerKind::PixelLayer {
                 width: pix_w,
                 height: pix_h,
@@ -3079,5 +3122,58 @@ mod tests {
             err.to_string().contains("exceeds limit"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn generative_fill_layer_variants_switch_and_roundtrip_rawrcomp() {
+        let v0 = Arc::new(vec![10u8; 4 * 4 * 4]);
+        let v1 = Arc::new(vec![200u8; 4 * 4 * 4]);
+        let mut layer = ComposeLayer {
+            id: "gen_fill_1".to_owned(),
+            name: "Gen Fill: red cabin".to_owned(),
+            generative_fill: Some(GenerativeFillLayerData {
+                prompt: "red cabin in snow".to_owned(),
+                negative_prompt: "blurry".to_owned(),
+                engine_label: "ONNX Realistic Vision V5.1".to_owned(),
+                steps: 20,
+                guidance_scale: 7.5,
+                active_variant: 0,
+                variants: vec![
+                    GenerativeFillVariant {
+                        seed: 42,
+                        rgba8: Arc::clone(&v0),
+                    },
+                    GenerativeFillVariant {
+                        seed: 43,
+                        rgba8: Arc::clone(&v1),
+                    },
+                ],
+            }),
+            kind: ComposeLayerKind::PixelLayer {
+                width: 4,
+                height: 4,
+                rgba8: Arc::clone(&v0),
+            },
+            ..Default::default()
+        };
+
+        assert!(layer.select_generative_fill_variant(1));
+        assert!(!layer.select_generative_fill_variant(1));
+        assert!(!layer.select_generative_fill_variant(99));
+        if let ComposeLayerKind::PixelLayer { rgba8, .. } = &layer.kind {
+            assert!(Arc::ptr_eq(rgba8, &v1));
+        } else {
+            panic!("expected PixelLayer");
+        }
+
+        let mut doc = ComposeDocument::default();
+        doc.layers.push(layer);
+        let json = serde_json::to_string(&doc).unwrap();
+        let parsed: ComposeDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc, parsed);
+        let gf = parsed.layers[1].generative_fill.as_ref().unwrap();
+        assert_eq!(gf.prompt, "red cabin in snow");
+        assert_eq!(gf.active_variant, 1);
+        assert_eq!(gf.variants.len(), 2);
     }
 }

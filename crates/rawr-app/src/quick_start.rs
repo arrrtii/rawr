@@ -7,7 +7,10 @@ use crate::library_view::WorkspaceMode;
 use crate::modules_view::PeopleViewState;
 use crate::theme;
 use egui::{Align, Button, Color32, Context, Frame, Layout, RichText, Stroke, Ui, vec2};
-use rawr_ai::{AiModelKind as Kind, DenoiseModelId, FaceModelId, ModelManager, ModelTier};
+use rawr_ai::{
+    AiModelKind as Kind, DenoiseModelId, FaceModelId, GenerativeFillModelId, ModelManager,
+    ModelTier,
+};
 
 #[derive(Default)]
 pub(crate) struct QuickStartState {
@@ -71,11 +74,16 @@ impl ModelChoice {
             Target::Denoise(id) => setup.develop.cached_is_denoise_installed(id),
             Target::Face(FaceModelId::YuNetDetector) => setup.people.yunet_installed,
             Target::Face(FaceModelId::SFaceRecognizer) => setup.people.sface_installed,
+            Target::GenerativeFill(id) => setup.develop.cached_is_gen_fill_installed(id),
         }
     }
 
     fn is_alternative(&self) -> bool {
         matches!(self.target, Target::Denoise(id) if id != DenoiseModelId::RawForgeTreeNet)
+            || matches!(
+                self.target,
+                Target::GenerativeFill(GenerativeFillModelId::SdCppFlux1FillQ4)
+            )
     }
 
     fn set_tier(&mut self, tier: ModelTier) {
@@ -123,6 +131,14 @@ fn model_choices(tier: ModelTier) -> Vec<ModelChoice> {
     ] {
         choices.push(ModelChoice::new(Target::Face(id), feature));
     }
+    choices.push(ModelChoice::new(
+        Target::GenerativeFill(GenerativeFillModelId::OnnxRealisticVisionV51),
+        "Compose - Generative Fill (ONNX default)",
+    ));
+    choices.push(ModelChoice::new(
+        Target::GenerativeFill(GenerativeFillModelId::SdCppFlux1FillQ4),
+        "Compose - Generative Fill HQ (FLUX.1 GGUF)",
+    ));
     for id in DenoiseModelId::DOWNLOADABLE {
         if id != DenoiseModelId::RawForgeTreeNet {
             choices.push(ModelChoice::new(Target::Denoise(id), "Denoise"));
@@ -549,6 +565,7 @@ mod tests {
                 .map(|spec| Target::Catalog(spec.kind, tier))
                 .chain(DenoiseModelId::DOWNLOADABLE.map(Target::Denoise))
                 .chain(FaceModelId::ALL.map(Target::Face))
+                .chain(GenerativeFillModelId::ALL.map(Target::GenerativeFill))
                 .collect::<std::collections::HashSet<_>>();
             for row in &rows {
                 assert!(expected.remove(&row.target));

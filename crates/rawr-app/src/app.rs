@@ -6,7 +6,9 @@ use crate::batch_dialogs::{
     SmartCollectionDialogState, TetherSetupDialogState,
 };
 use crate::canvas::{self, Canvas, CanvasAction};
-use crate::compose_view::{ComposeAiMaskKind, ComposeViewOutput, ComposeWorkspaceState};
+use crate::compose_view::{
+    ComposeAiMaskKind, ComposeGenerativeFillRequest, ComposeViewOutput, ComposeWorkspaceState,
+};
 use crate::develop_left_panel::{self, DevelopLeftOutput};
 use crate::develop_panel::{
     self, ActiveCanvasTool, DevelopPanelOutput, DevelopPanelState, DevelopTab, TatTarget,
@@ -36,7 +38,8 @@ use egui::{
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use rawr_ai::{
     AiError, AiMaskTarget, AiModelKind, DenoiseModelId, DownloadProgress, FaceModelId,
-    GeneratedMask, ModelManager, ModelTier, PeopleMaskPart,
+    GeneratedMask, GenerativeFillDownloadProgress, GenerativeFillModelId, GenerativeFillRequest,
+    HostHardwareSpec, ModelManager, ModelTier, PeopleMaskPart,
 };
 use rawr_catalog::{
     Album, BatchRenamePreview, CatalogEntry, CatalogFilter, CatalogScope, CatalogService,
@@ -124,6 +127,31 @@ enum ComposeAiTaskResult {
         engine_label: String,
         elapsed_ms: f32,
     },
+}
+
+struct ComposeGenFillOutcome {
+    prompt: String,
+    negative_prompt: String,
+    steps: u32,
+    guidance_scale: f32,
+    width: u32,
+    height: u32,
+    variants: Vec<(u64, Vec<u8>)>,
+    engine_label: String,
+    elapsed_ms: f32,
+}
+
+enum ComposeGenFillMsg {
+    Progress(String),
+    Done(Result<ComposeGenFillOutcome, String>),
+    Cancelled,
+}
+
+struct PendingComposeGenFill {
+    session_id: u64,
+    target_path: Option<PathBuf>,
+    cancel_flag: Arc<AtomicBool>,
+    rx: mpsc::Receiver<ComposeGenFillMsg>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +353,7 @@ struct OsmTileRequest {
 
 enum ModelDownloadMsg {
     Progress(DownloadProgress),
+    GenFillProgress(GenerativeFillDownloadProgress),
     Done(Result<PathBuf, AiError>),
 }
 
@@ -333,6 +362,7 @@ pub(crate) enum ModelDownloadTarget {
     Catalog(AiModelKind, ModelTier),
     Denoise(DenoiseModelId),
     Face(FaceModelId),
+    GenerativeFill(GenerativeFillModelId),
 }
 
 impl ModelDownloadTarget {
@@ -343,6 +373,7 @@ impl ModelDownloadTarget {
                 .map(|s| s.name)
                 .unwrap_or_else(|| tr(id.label()).to_owned()),
             Self::Face(id) => ModelManager::face_spec(id).name,
+            Self::GenerativeFill(id) => ModelManager::generative_fill_spec(id).name,
         }
     }
 
@@ -353,6 +384,7 @@ impl ModelDownloadTarget {
                 .map(|s| s.approx_size_mb)
                 .unwrap_or(20),
             Self::Face(id) => ModelManager::face_spec(id).approx_size_mb,
+            Self::GenerativeFill(id) => ModelManager::generative_fill_spec(id).approx_size_mb,
         }
     }
 
@@ -363,6 +395,7 @@ impl ModelDownloadTarget {
                 .map(|s| s.filename)
                 .unwrap_or_default(),
             Self::Face(id) => ModelManager::face_spec(id).filename,
+            Self::GenerativeFill(id) => ModelManager::generative_fill_spec(id).subdir,
         }
     }
 
@@ -371,6 +404,7 @@ impl ModelDownloadTarget {
             Self::Catalog(kind, tier) => mgr.installed_size_bytes_for_tier(kind, tier),
             Self::Denoise(id) => mgr.installed_denoise_size_bytes(id),
             Self::Face(id) => mgr.installed_face_size_bytes(id),
+            Self::GenerativeFill(id) => mgr.installed_generative_fill_size_bytes(id),
         }
     }
 }
@@ -648,6 +682,7 @@ pub struct RawrApp {
     compose: ComposeWorkspaceState,
     compose_base_revision: u64,
     compose_ai_rx: Option<(u64, Option<PathBuf>, mpsc::Receiver<ComposeAiTaskResult>)>,
+    pending_gen_fill: Option<PendingComposeGenFill>,
     compose_export_rx: Option<mpsc::Receiver<Result<String, String>>>,
     pending_compose_psd_import: Option<(u64, mpsc::Receiver<Result<DecodedPsdDocument, String>>)>,
     pending_fs_rescan: Option<(u64, mpsc::Receiver<FsRescanResult>)>,
@@ -664,6 +699,7 @@ pub struct RawrApp {
     pending_download: Option<PendingModelDownload>,
     pending_download_queue: VecDeque<ModelDownloadTarget>,
     pending_face_download: Option<PendingFaceDownload>,
+    gen_fill_download_progress: Option<GenerativeFillDownloadProgress>,
     model_download_error: Option<String>,
     sidecar: SidecarDocument,
     recipe: EditRecipe,
@@ -811,6 +847,8 @@ impl RawrApp {
         if is_nvidia_gpu {
             app.develop_state.model_manager.preferred_tier = ModelTier::NvidiaCuda;
         }
+        app.compose
+            .apply_host_hardware_profile(HostHardwareSpec::detect());
         crate::macos_open::register_egui_ctx(cc.egui_ctx.clone());
         crate::macos_menu::install_menu_bar(cc.egui_ctx.clone());
         let initial =
@@ -906,6 +944,7 @@ impl RawrApp {
             compose: ComposeWorkspaceState::new(),
             compose_base_revision: 1,
             compose_ai_rx: None,
+            pending_gen_fill: None,
             compose_export_rx: None,
             pending_compose_psd_import: None,
             pending_fs_rescan: None,
@@ -922,6 +961,7 @@ impl RawrApp {
             pending_download: None,
             pending_download_queue: VecDeque::new(),
             pending_face_download: None,
+            gen_fill_download_progress: None,
             model_download_error: None,
             sidecar: SidecarDocument::default(),
             recipe: EditRecipe::default(),
@@ -1866,6 +1906,11 @@ impl RawrApp {
         self.pending_people_scan = None;
         self.pending_merge = None;
         self.compose_ai_rx = None;
+        if let Some(job) = self.pending_gen_fill.take() {
+            job.cancel_flag.store(true, Ordering::Release);
+        }
+        self.compose.gen_fill_running = false;
+        self.compose.gen_fill_progress = None;
         self.pending_compose_psd_import = None;
         if let Some(job) = self.pending_ai.take()
             && let Some(flag) = &job.cancel_flag
@@ -1983,6 +2028,11 @@ impl RawrApp {
         self.pending_people_scan = None;
         self.pending_merge = None;
         self.compose_ai_rx = None;
+        if let Some(job) = self.pending_gen_fill.take() {
+            job.cancel_flag.store(true, Ordering::Release);
+        }
+        self.compose.gen_fill_running = false;
+        self.compose.gen_fill_progress = None;
         self.pending_compose_psd_import = None;
         if let Some(job) = self.pending_ai.take()
             && let Some(flag) = &job.cancel_flag
@@ -2641,6 +2691,16 @@ impl RawrApp {
                     Ok(ModelDownloadMsg::Progress(progress)) => {
                         self.develop_state.active_download = Some(progress);
                     }
+                    Ok(ModelDownloadMsg::GenFillProgress(progress)) => {
+                        self.develop_state.active_download = Some(DownloadProgress {
+                            kind: AiModelKind::ObjectRemove,
+                            tier: ModelTier::Standard,
+                            denoise_model: None,
+                            bytes_downloaded: progress.bytes_downloaded,
+                            total_bytes: progress.total_bytes,
+                        });
+                        self.gen_fill_download_progress = Some(progress);
+                    }
                     Ok(ModelDownloadMsg::Done(result)) => {
                         finished_download = Some((dl.target, result));
                         break;
@@ -2661,6 +2721,7 @@ impl RawrApp {
         if let Some((target, result)) = finished_download {
             self.pending_download = None;
             self.develop_state.active_download = None;
+            self.gen_fill_download_progress = None;
             self.finish_model_download(target, result, ctx);
         }
         let mut merge_done: Option<(u64, DecodeResult)> = None;
@@ -2814,6 +2875,80 @@ impl RawrApp {
                         self.status_banner = Some(msg);
                     }
                     Err(e) => {
+                        self.error = Some(e);
+                    }
+                }
+            }
+        }
+        type GenFillDone = (u64, Option<PathBuf>, Result<Option<ComposeGenFillOutcome>, String>);
+        let mut gen_fill_done: Option<GenFillDone> = None;
+        if let Some(job) = &self.pending_gen_fill {
+            loop {
+                match job.rx.try_recv() {
+                    Ok(ComposeGenFillMsg::Progress(stage)) => {
+                        self.compose.gen_fill_progress = Some(stage.clone());
+                        self.compose.status_note = Some(stage);
+                    }
+                    Ok(ComposeGenFillMsg::Done(res)) => {
+                        gen_fill_done = Some((
+                            job.session_id,
+                            job.target_path.clone(),
+                            res.map(Some),
+                        ));
+                        break;
+                    }
+                    Ok(ComposeGenFillMsg::Cancelled) => {
+                        gen_fill_done = Some((job.session_id, job.target_path.clone(), Ok(None)));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        gen_fill_done = Some((
+                            job.session_id,
+                            job.target_path.clone(),
+                            Err(tr("Generative Fill worker stopped unexpectedly").into()),
+                        ));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        if let Some((sid, target_path, outcome)) = gen_fill_done {
+            self.pending_gen_fill = None;
+            self.compose.gen_fill_running = false;
+            self.compose.gen_fill_progress = None;
+            if sid == self.photo_session_id && target_path == self.selected {
+                match outcome {
+                    Ok(Some(res)) => {
+                        let count = res.variants.len();
+                        let engine_label = res.engine_label.clone();
+                        self.compose.apply_generative_fill_result(
+                            res.prompt,
+                            res.negative_prompt,
+                            res.engine_label,
+                            res.steps,
+                            res.guidance_scale,
+                            res.width,
+                            res.height,
+                            res.variants,
+                        );
+                        let msg = tr_format!(
+                            "Generative Fill ({0} var) ready in {1} s ({2})",
+                            count,
+                            format_args!("{:.1}", res.elapsed_ms / 1000.0),
+                            display_engine(&engine_label)
+                        );
+                        self.compose.status_note = Some(msg.clone());
+                        self.error = None;
+                        self.status_banner = Some(msg);
+                    }
+                    Ok(None) => {
+                        let msg = tr("Cancelled Generative Fill.").to_owned();
+                        self.compose.status_note = Some(msg.clone());
+                        self.status_banner = Some(msg);
+                    }
+                    Err(e) => {
+                        self.compose.status_note = Some(e.clone());
                         self.error = Some(e);
                     }
                 }
@@ -3974,6 +4109,7 @@ impl RawrApp {
     fn any_ai_task_running(&mut self) -> bool {
         self.pending_ai.is_some()
             || self.compose_ai_rx.is_some()
+            || self.pending_gen_fill.is_some()
             || self.compose_export_rx.is_some()
             || self.pending_people_scan.is_some()
             || self.pending_face_scan.is_some()
@@ -5729,6 +5865,9 @@ impl RawrApp {
                 }
                 ModelDownloadTarget::Denoise(id) => self.start_denoise_model_download(id, ctx),
                 ModelDownloadTarget::Face(id) => self.start_face_model_download(id, ctx),
+                ModelDownloadTarget::GenerativeFill(id) => {
+                    self.start_generative_fill_model_download(id, ctx)
+                }
             }
             break;
         }
@@ -5867,6 +6006,65 @@ impl RawrApp {
             let _ = tx.send(FaceDownloadMsg::Done(res));
             ctx.request_repaint();
         });
+    }
+
+    fn start_generative_fill_model_download(&mut self, id: GenerativeFillModelId, ctx: &Context) {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.pending_download = Some(PendingModelDownload {
+            target: ModelDownloadTarget::GenerativeFill(id),
+            cancel_flag: Arc::clone(&cancel_flag),
+            rx,
+        });
+        self.develop_state.active_download = Some(DownloadProgress {
+            kind: AiModelKind::ObjectRemove,
+            tier: ModelTier::Standard,
+            denoise_model: None,
+            bytes_downloaded: 0,
+            total_bytes: None,
+        });
+        self.gen_fill_download_progress = Some(GenerativeFillDownloadProgress {
+            model_id: id,
+            file_index: 1,
+            file_count: ModelManager::generative_fill_spec(id).files.len(),
+            file_label: "Preparing...".to_owned(),
+            bytes_downloaded: 0,
+            total_bytes: None,
+        });
+        let model_manager = self.develop_state.model_manager.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let result =
+                model_manager.download_generative_fill_model(id, &cancel_flag, |progress| {
+                    let _ = progress_tx.send(ModelDownloadMsg::GenFillProgress(progress));
+                    progress_ctx.request_repaint();
+                });
+            let _ = tx.send(ModelDownloadMsg::Done(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn delete_generative_fill_model(&mut self, id: GenerativeFillModelId) {
+        if self.pending_download.is_some() {
+            return;
+        }
+        let spec = ModelManager::generative_fill_spec(id);
+        match self
+            .develop_state
+            .model_manager
+            .delete_generative_fill_model(id)
+        {
+            Ok(()) => {
+                self.develop_state.invalidate_model_status_cache();
+                self.error = None;
+                self.status_banner = Some(tr_format!("Removed {0}.", spec.name));
+            }
+            Err(e) => {
+                self.error = Some(tr_format!("Failed to delete {0}: {1}", spec.name, e));
+            }
+        }
     }
 
     fn start_download_all_mask_models(&mut self, tier: ModelTier, ctx: &Context) {
@@ -6616,6 +6814,124 @@ impl RawrApp {
         });
     }
 
+    fn start_compose_generative_fill(
+        &mut self,
+        req: ComposeGenerativeFillRequest,
+        ctx: &Context,
+    ) {
+        if self.compose_ai_rx.is_some() || self.pending_gen_fill.is_some() {
+            self.compose.status_note = Some(tr("AI task already running...").to_owned());
+            return;
+        }
+        let Some(sel) = self.compose.selection.clone() else {
+            self.compose.status_note =
+                Some(tr("Create a selection first to run Generative Fill.").to_owned());
+            return;
+        };
+        if sel.width == 0 || sel.height == 0 || sel.alpha_r8.is_empty() {
+            self.compose.status_note =
+                Some(tr("Create a selection first to run Generative Fill.").to_owned());
+            return;
+        }
+        let gpu_pair = self.render_state.as_ref().map(|rs| (&rs.device, &rs.queue));
+        let Some((w, h, comp_rgba8)) = self.compose.current_uncropped_composite_rgba8(gpu_pair)
+        else {
+            self.error = Some(tr("No composite available for Generative Fill.").into());
+            return;
+        };
+        let rgba16_srgb: Vec<u16> = comp_rgba8.par_iter().map(|&b| u16::from(b) * 257).collect();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        self.pending_gen_fill = Some(PendingComposeGenFill {
+            session_id: self.photo_session_id,
+            target_path: self.selected.clone(),
+            cancel_flag: Arc::clone(&cancel_flag),
+            rx,
+        });
+        self.compose.gen_fill_running = true;
+        self.compose.gen_fill_progress = Some(tr("Starting Generative Fill...").to_owned());
+        self.compose.status_note = Some(tr("Running Generative Fill...").to_owned());
+
+        let model_manager = self.develop_state.model_manager.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let ai_req = GenerativeFillRequest {
+                prompt: req.prompt.clone(),
+                negative_prompt: req.negative_prompt.clone(),
+                model_id: req.model_id,
+                auto_select_model: req.auto_select_model,
+                num_variations: req.num_variations,
+                seed: req.seed,
+                steps: req.steps,
+                guidance_scale: req.guidance_scale,
+            };
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let res = rawr_ai::generative_fill(
+                &rgba16_srgb,
+                w,
+                h,
+                &sel.alpha_r8,
+                sel.width,
+                sel.height,
+                &ai_req,
+                &model_manager,
+                &cancel_flag,
+                |p| {
+                    let _ = progress_tx.send(ComposeGenFillMsg::Progress(p.stage));
+                    progress_ctx.request_repaint();
+                },
+            );
+            match res {
+                Ok(gf) => {
+                    let variants: Vec<(u64, Vec<u8>)> = gf
+                        .variants
+                        .into_iter()
+                        .map(|v| {
+                            let rgba8: Vec<u8> = v
+                                .rgba16_srgb
+                                .par_iter()
+                                .map(|&px| ((u32::from(px) * 255 + 32768) / 65535) as u8)
+                                .collect();
+                            (v.seed, rgba8)
+                        })
+                        .collect();
+                    let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+                    let _ = tx.send(ComposeGenFillMsg::Done(Ok(ComposeGenFillOutcome {
+                        prompt: req.prompt,
+                        negative_prompt: req.negative_prompt,
+                        steps: req.steps,
+                        guidance_scale: req.guidance_scale,
+                        width: gf.width,
+                        height: gf.height,
+                        variants,
+                        engine_label: gf.engine_label,
+                        elapsed_ms,
+                    })));
+                }
+                Err(AiError::Cancelled) => {
+                    let _ = tx.send(ComposeGenFillMsg::Cancelled);
+                }
+                Err(err) => {
+                    let _ = tx.send(ComposeGenFillMsg::Done(Err(tr_format!(
+                        "Generative Fill failed: {0}",
+                        err
+                    ))));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn cancel_compose_generative_fill(&mut self) {
+        if let Some(job) = &self.pending_gen_fill {
+            job.cancel_flag.store(true, Ordering::Release);
+            self.compose.gen_fill_progress = Some(tr("Cancelling...").to_owned());
+            self.compose.status_note = Some(tr("Cancelling Generative Fill...").to_owned());
+        }
+    }
+
     fn save_compose_rawrcomp(&mut self) {
         let target = self
             .selected
@@ -6968,6 +7284,15 @@ impl RawrApp {
         if out.request_content_aware_fill {
             self.start_compose_content_aware_fill(ctx);
         }
+        if let Some(req) = out.request_generative_fill {
+            self.start_compose_generative_fill(req, ctx);
+        }
+        if out.cancel_generative_fill {
+            self.cancel_compose_generative_fill();
+        }
+        if let Some(model_id) = out.download_generative_fill_model {
+            self.start_model_downloads(vec![ModelDownloadTarget::GenerativeFill(model_id)], ctx);
+        }
         if let Some(layer_id) = out.pick_custom_sky_for_layer
             && let Some(path) = rfd::FileDialog::new()
                 .set_title(tr("Choose Custom Sky Image"))
@@ -7015,6 +7340,27 @@ impl RawrApp {
             self.render_image(false);
         }
         self.sync_compose_base();
+        self.develop_state.ensure_model_status_cache();
+        self.compose.gen_fill_installed = [
+            self.develop_state
+                .cached_is_gen_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51),
+            self.develop_state
+                .cached_is_gen_fill_installed(GenerativeFillModelId::SdCppFlux1FillQ4),
+        ];
+        self.compose.gen_fill_downloading =
+            self.gen_fill_download_progress.as_ref().map(|p| {
+                let mb = p.bytes_downloaded as f64 / 1_048_576.0;
+                if let Some(tot) = p.total_bytes.filter(|&t| t > 0) {
+                    format!(
+                        "Downloading ({}/{}) {mb:.0}/{:.0} MB",
+                        p.file_index,
+                        p.file_count,
+                        tot as f64 / 1_048_576.0
+                    )
+                } else {
+                    format!("Downloading ({}/{}) {mb:.0} MB", p.file_index, p.file_count)
+                }
+            });
         let gpu_pair = self.render_state.as_ref().map(|rs| (&rs.device, &rs.queue));
         self.compose.modal_open = self.any_modal_open();
         let compose_out = self.compose.show(&ctx, ui, gpu_pair);
@@ -7261,7 +7607,7 @@ impl RawrApp {
             .short_label()
             .map(|label| tr_format!("SOFT PROOF: {0}{1}", label, paper_suffix));
         match (proof, self.gamut_warning) {
-            (Some(proof), true) => Some(format!("{proof}  ·  {}", tr("GAMUT WARNING"))),
+            (Some(proof), true) => Some(format!("{proof}  Â·  {}", tr("GAMUT WARNING"))),
             (None, true) => Some(tr("GAMUT WARNING").to_owned()),
             (proof, false) => proof,
         }
@@ -12496,6 +12842,9 @@ impl RawrApp {
         if let Some(id) = a.download_denoise_model {
             self.start_model_downloads(vec![ModelDownloadTarget::Denoise(id)], ctx);
         }
+        if let Some(id) = a.download_gen_fill_model {
+            self.start_model_downloads(vec![ModelDownloadTarget::GenerativeFill(id)], ctx);
+        }
         if a.cancel_ai_download {
             self.cancel_model_downloads();
         }
@@ -12510,6 +12859,9 @@ impl RawrApp {
         }
         if let Some(id) = a.delete_denoise_model {
             self.delete_denoise_model(id);
+        }
+        if let Some(id) = a.delete_gen_fill_model {
+            self.delete_generative_fill_model(id);
         }
         if a.load_lensfun_dir_requested {
             self.import_lens_profile_file();
@@ -14714,7 +15066,18 @@ impl RawrApp {
             let mb = progress.bytes_downloaded as f64 / 1_048_576.0;
             let name = download.target.display_name();
             let total = progress.total_bytes.filter(|&n| n > 0);
-            let label = if let Some(bytes) = total {
+            let label = if let Some(gf) = &self.gen_fill_download_progress {
+                if let Some(bytes) = total {
+                    format!(
+                        "{name} ({}/{})  {mb:.1} / {:.1} MB",
+                        gf.file_index,
+                        gf.file_count,
+                        bytes as f64 / 1_048_576.0
+                    )
+                } else {
+                    format!("{name} ({}/{})  {mb:.1} MB", gf.file_index, gf.file_count)
+                }
+            } else if let Some(bytes) = total {
                 format!("{name}  {mb:.1} / {:.1} MB", bytes as f64 / 1_048_576.0)
             } else {
                 format!("{name}  {mb:.1} MB")
@@ -16348,7 +16711,7 @@ mod tests {
             app.compose.doc.layers[index].name = "Summer {1}".to_owned();
             app.compose.duplicate_selected_layer();
             assert_eq!(app.compose.doc.layers[index + 1].name, "Summer {1} Kopie");
-            for (code, expected) in [("ja", "日本語"), ("uk", "Українська"), ("en", "English")]
+            for (code, expected) in [("ja", "æ—¥æœ¬èªž"), ("uk", "Ð£ÐºÑ€Ð°Ñ—Ð½ÑÑŒÐºÐ°"), ("en", "English")]
             {
                 app.prefs.language = Some(code.to_owned());
                 app.apply_language(&ctx);
@@ -17015,11 +17378,11 @@ mod tests {
     fn people_mask_status_localizes_the_part_and_person_number() {
         crate::i18n::select(Some("ja"));
         let label = RawrApp::people_mask_label(PeopleMaskPart::FaceSkin, Some(1));
-        assert!(label.contains("顔の肌"));
+        assert!(label.contains("é¡”ã®è‚Œ"));
         assert!(label.contains(&tr_format!("Person {0}", 2)));
         assert_eq!(
             RawrApp::people_mask_label(PeopleMaskPart::FaceSkin, None),
-            "顔の肌"
+            "é¡”ã®è‚Œ"
         );
         crate::i18n::select(Some("en"));
     }

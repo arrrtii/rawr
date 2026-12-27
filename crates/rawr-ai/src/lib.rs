@@ -3,9 +3,12 @@
 //! denoising, hardware-accelerated ONNX Runtime inference, and opt-in ONNX model management for `rawr`.
 
 pub mod cache;
+pub mod clip_bpe;
 pub mod culling;
 pub mod denoise;
 pub mod distractions;
+pub mod gen_fill;
+pub mod host_spec;
 pub mod inpaint;
 pub mod masks;
 pub mod models;
@@ -28,14 +31,20 @@ pub use distractions::{
     BackgroundPeopleMask, detect_background_people_mask, remove_background_people,
     remove_window_reflections,
 };
+pub use gen_fill::{
+    GenerativeFillCandidate, GenerativeFillProgress, GenerativeFillRequest, GenerativeFillResult,
+    generative_fill,
+};
+pub use host_spec::{GenerativeFillAutoProfile, HostHardwareSpec};
 pub use inpaint::{InpaintResult, inpaint_object_removal};
 pub use masks::{
     AiMaskTarget, GeneratedMask, generate_semantic_mask, generate_semantic_mask_with_models,
 };
 pub use models::{
     AiError, AiExecutionProvider, AiModelKind, DenoiseModelId, DenoiseModelSpec,
-    DenoisePipelineKind, DownloadProgress, FaceModelId, FaceModelSpec, InputNormalization,
-    ModelManager, ModelSpec, ModelTier,
+    DenoisePipelineKind, DownloadProgress, FaceModelId, FaceModelSpec, GenerativeFillBackend,
+    GenerativeFillDownloadProgress, GenerativeFillModelId, GenerativeFillModelSpec,
+    GenerativeFillPackFile, InputNormalization, ModelManager, ModelSpec, ModelTier,
 };
 pub use object_people::{
     DetectedPerson, ObjectPromptInput, PeopleMaskPart, detect_face_blemish_spots,

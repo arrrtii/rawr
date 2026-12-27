@@ -13,8 +13,8 @@ use crate::theme;
 use crate::widgets::{self, SliderResult, TrackStyle};
 use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rawr_ai::{
-    AiExecutionProvider, AiMaskTarget, AiModelKind, DenoiseModelId, DownloadProgress, ModelManager,
-    ModelTier, PeopleMaskPart,
+    AiExecutionProvider, AiMaskTarget, AiModelKind, DenoiseModelId, DownloadProgress,
+    GenerativeFillModelId, HostHardwareSpec, ModelManager, ModelTier, PeopleMaskPart,
 };
 use rawr_core::{
     CameraProfileId, EditRecipe, GeometrySettings, HslSettings, LensProfileSource,
@@ -132,6 +132,7 @@ struct ModelStatusSnapshot {
     tier_models: HashMap<(AiModelKind, ModelTier), (bool, Option<u64>)>,
     denoise_models: HashMap<DenoiseModelId, (bool, Option<u64>)>,
     resolved_denoise: HashMap<(DenoiseModelId, bool), Option<DenoiseModelId>>,
+    gen_fill_models: HashMap<GenerativeFillModelId, (bool, Option<u64>)>,
 }
 
 /// UI-only transient state for the Develop inspector.
@@ -347,6 +348,7 @@ impl DevelopPanelState {
             tier_models: HashMap::with_capacity(AiModelKind::ALL.len() * 2),
             denoise_models: HashMap::with_capacity(DenoiseModelId::ALL_OPTIONS.len()),
             resolved_denoise: HashMap::with_capacity(DenoiseModelId::ALL_OPTIONS.len() * 2),
+            gen_fill_models: HashMap::with_capacity(GenerativeFillModelId::ALL.len()),
         };
 
         for tier in [ModelTier::Standard, ModelTier::NvidiaCuda] {
@@ -379,6 +381,16 @@ impl DevelopPanelState {
             }
         }
 
+        for id in GenerativeFillModelId::ALL {
+            let installed = self.model_manager.is_generative_fill_installed(id);
+            let size_bytes = if installed {
+                self.model_manager.installed_generative_fill_size_bytes(id)
+            } else {
+                None
+            };
+            snap.gen_fill_models.insert(id, (installed, size_bytes));
+        }
+
         self.model_status_cache = snap;
         self.model_status_dirty = false;
     }
@@ -407,6 +419,20 @@ impl DevelopPanelState {
     fn cached_denoise_size_bytes(&self, id: DenoiseModelId) -> Option<u64> {
         self.model_status_cache
             .denoise_models
+            .get(&id)
+            .and_then(|&(_, size)| size)
+    }
+
+    pub(crate) fn cached_is_gen_fill_installed(&self, id: GenerativeFillModelId) -> bool {
+        self.model_status_cache
+            .gen_fill_models
+            .get(&id)
+            .is_some_and(|&(installed, _)| installed)
+    }
+
+    fn cached_gen_fill_size_bytes(&self, id: GenerativeFillModelId) -> Option<u64> {
+        self.model_status_cache
+            .gen_fill_models
             .get(&id)
             .and_then(|&(_, size)| size)
     }
@@ -460,11 +486,13 @@ pub struct DevelopPanelOutput {
     pub download_ai_model: Option<(AiModelKind, ModelTier)>,
     pub download_all_mask_models: Option<ModelTier>,
     pub download_denoise_model: Option<DenoiseModelId>,
+    pub download_gen_fill_model: Option<GenerativeFillModelId>,
     pub cancel_ai_download: bool,
     pub import_ai_model: Option<(AiModelKind, ModelTier)>,
     pub import_denoise_model: Option<DenoiseModelId>,
     pub delete_ai_model: Option<(AiModelKind, ModelTier)>,
     pub delete_denoise_model: Option<DenoiseModelId>,
+    pub delete_gen_fill_model: Option<GenerativeFillModelId>,
     pub auto_tone_requested: bool,
     pub reset_all_requested: bool,
     pub load_lensfun_dir_requested: bool,
@@ -5858,6 +5886,155 @@ fn render_masks_tab(
                                         );
                                     });
                                 }
+                            });
+                    });
+                }
+
+                // Optional Generative Fill packs (Default ONNX + Optional HQ FLUX.1 Fill GGUF)
+                ui.add_space(4.0);
+                let host_profile = HostHardwareSpec::detect().generative_fill_profile();
+                ui.label(
+                    egui::RichText::new(tr("Generative Fill (Compose · Optional Downloads)"))
+                        .strong()
+                        .size(10.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(&host_profile.summary)
+                        .size(9.5)
+                        .color(Color32::from_rgb(199, 210, 254)),
+                );
+                for gf_spec in ModelManager::generative_fill_catalog() {
+                    let installed = state.cached_is_gen_fill_installed(gf_spec.id);
+                    let size_label = state
+                        .cached_gen_fill_size_bytes(gf_spec.id)
+                        .map(|b| format!("{:.2} GB", b as f64 / (1024.0 * 1024.0 * 1024.0)))
+                        .unwrap_or_else(|| {
+                            format!("~{:.1} GB", gf_spec.approx_size_mb as f64 / 1024.0)
+                        });
+                    ui.push_id(("gen_fill_model", gf_spec.id), |ui| {
+                        egui::Frame::new()
+                            .fill(theme::BG_CANVAS)
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(6, 5))
+                            .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [(ui.available_width() - 96.0).max(64.0), 14.0],
+                                        egui::Label::new(
+                                            egui::RichText::new(&gf_spec.name).strong().size(10.0),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(tr(&gf_spec.description));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let (lbl, bg, fg) = if installed {
+                                                (
+                                                    tr("Installed"),
+                                                    Color32::from_rgb(24, 96, 52),
+                                                    Color32::from_rgb(134, 239, 172),
+                                                )
+                                            } else if gf_spec.id == host_profile.recommended_model {
+                                                (
+                                                    tr("Recommended"),
+                                                    theme::ACCENT_INDIGO.gamma_multiply(0.32),
+                                                    Color32::from_rgb(199, 210, 254),
+                                                )
+                                            } else if gf_spec.id
+                                                == GenerativeFillModelId::OnnxRealisticVisionV51
+                                            {
+                                                (
+                                                    tr("Default Opt-in"),
+                                                    theme::ACCENT_INDIGO.gamma_multiply(0.24),
+                                                    Color32::from_rgb(199, 210, 254),
+                                                )
+                                            } else if !host_profile.hq_supported {
+                                                (
+                                                    tr("Needs 8+ GB VRAM"),
+                                                    theme::BG_CONTROL,
+                                                    theme::TEXT_MUTED,
+                                                )
+                                            } else if host_profile.hq_offload_to_cpu {
+                                                (
+                                                    tr("Optional · Low-VRAM"),
+                                                    theme::BG_CONTROL,
+                                                    theme::TEXT_MUTED,
+                                                )
+                                            } else {
+                                                (
+                                                    tr("Optional HQ"),
+                                                    theme::BG_CONTROL,
+                                                    theme::TEXT_MUTED,
+                                                )
+                                            };
+                                            draw_inline_pill(ui, lbl, bg, fg);
+                                        },
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    let meta_w = (ui.available_width() - 88.0).max(52.0);
+                                    ui.add_sized(
+                                        [meta_w, 16.0],
+                                        egui::Label::new(
+                                            egui::RichText::new(format!(
+                                                "{} | {}",
+                                                gf_spec.license, size_label
+                                            ))
+                                            .size(9.5)
+                                            .color(theme::TEXT_MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let can_act = active_dl.is_none();
+                                            if installed {
+                                                if ui
+                                                    .add_enabled(
+                                                        can_act,
+                                                        egui::Button::new(
+                                                            egui::RichText::new(tr("Delete"))
+                                                                .size(9.5),
+                                                        )
+                                                        .small(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    out.delete_gen_fill_model = Some(gf_spec.id);
+                                                    invalidate_after_list = true;
+                                                }
+                                            } else {
+                                                let dl_btn = egui::Button::new(
+                                                    egui::RichText::new(tr("Download"))
+                                                        .size(9.5)
+                                                        .color(if can_act {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            theme::TEXT_MUTED
+                                                        }),
+                                                )
+                                                .small()
+                                                .fill(if can_act {
+                                                    theme::ACCENT_INDIGO
+                                                } else {
+                                                    theme::BG_CONTROL
+                                                });
+                                                if ui
+                                                    .add_enabled(can_act, dl_btn)
+                                                    .on_hover_text(tr(&gf_spec.description))
+                                                    .clicked()
+                                                {
+                                                    out.download_gen_fill_model = Some(gf_spec.id);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
                             });
                     });
                 }

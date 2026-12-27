@@ -236,7 +236,7 @@ pub enum DenoisePipelineKind {
     /// True pre-demosaic 4-channel packed Bayer RGGB `[1, 4, 512, 512] -> [1, 3, 1024, 1024]`
     /// joint demosaic + denoise with per-tile least-squares gain recovery (RawNIND / Okeinla Bayer).
     PackedBayerJointDemosaic,
-    /// Scene-linear Rec.2020 RGB `[1, 3, 512, 512]` with per-tile gain matching (Okeinla Linear —
+    /// Scene-linear Rec.2020 RGB `[1, 3, 512, 512]` with per-tile gain matching (Okeinla Linear â€”
     /// supports Bayer, Fuji X-Trans, and linear DNGs).
     LinearRec2020GainMatched,
     /// Post-demosaic sRGB `[0, 1]` tiled restoration (SCUNet-GAN / NAFNet-SIDD / SCUNet-PSNR).
@@ -250,23 +250,23 @@ pub enum DenoiseModelId {
     /// Automatic: picks the best installed RAW-native / ONNX model for the active photo, else Built-in NLM.
     #[default]
     Auto,
-    /// RawForge TreeNet Heavy (~21 MB FP16, MIT) — Linear Rec.2020 + ISO-conditioned (Recommended).
+    /// RawForge TreeNet Heavy (~21 MB FP16, MIT) â€” Linear Rec.2020 + ISO-conditioned (Recommended).
     RawForgeTreeNetHeavy,
-    /// RawForge TreeNet Standard (~10 MB FP16, MIT) — Fast Linear Rec.2020 + ISO-conditioned.
+    /// RawForge TreeNet Standard (~10 MB FP16, MIT) â€” Fast Linear Rec.2020 + ISO-conditioned.
     RawForgeTreeNet,
-    /// RawForge TreeNet Light (~1.5 MB FP16, MIT) — Instant Linear Rec.2020 + ISO-conditioned.
+    /// RawForge TreeNet Light (~1.5 MB FP16, MIT) â€” Instant Linear Rec.2020 + ISO-conditioned.
     RawForgeTreeNetLight,
-    /// RawNIND Bayer UtNet2 (~31 MB FP32, GPL-3.0) — True pre-demosaic Bayer joint demosaic+denoise.
+    /// RawNIND Bayer UtNet2 (~31 MB FP32, GPL-3.0) â€” True pre-demosaic Bayer joint demosaic+denoise.
     RawNindBayer,
-    /// Okeinla 1.2 Bayer (~112 MB FP32, GPL-3.0) — NAFNet pre-demosaic Bayer joint demosaic+denoise.
+    /// Okeinla 1.2 Bayer (~112 MB FP32, GPL-3.0) â€” NAFNet pre-demosaic Bayer joint demosaic+denoise.
     OkeinlaBayerV12,
-    /// Okeinla 1.2 Linear (~112 MB FP32, GPL-3.0) — NAFNet Linear Rec.2020 (X-Trans + Bayer).
+    /// Okeinla 1.2 Linear (~112 MB FP32, GPL-3.0) â€” NAFNet Linear Rec.2020 (X-Trans + Bayer).
     OkeinlaLinearV12,
-    /// SCUNet-GAN (~87 MB FP32, Apache-2.0) — Perceptual GAN sRGB denoiser with crisp texture.
+    /// SCUNet-GAN (~87 MB FP32, Apache-2.0) â€” Perceptual GAN sRGB denoiser with crisp texture.
     ScunetGan,
-    /// NAFNet-SIDD-width64 (~446 MB FP32, MIT) — Heavy sRGB denoiser.
+    /// NAFNet-SIDD-width64 (~446 MB FP32, MIT) â€” Heavy sRGB denoiser.
     NafnetSiddW64,
-    /// SCUNet-PSNR (~87 MB FP32, Apache-2.0) — Smooth sRGB PSNR denoiser.
+    /// SCUNet-PSNR (~87 MB FP32, Apache-2.0) â€” Smooth sRGB PSNR denoiser.
     ScunetPsnr,
     /// Built-in pure-Rust offline Non-Local Means denoiser (always available, zero download).
     BuiltinNlm,
@@ -344,15 +344,15 @@ impl DenoiseModelId {
     pub fn badge(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
-            Self::RawForgeTreeNetHeavy => "RAW FP16 · Best",
-            Self::RawForgeTreeNet => "RAW FP16 · Fast",
-            Self::RawForgeTreeNetLight => "RAW FP16 · Instant",
-            Self::RawNindBayer => "Bayer Joint · Fast",
-            Self::OkeinlaBayerV12 => "Bayer Joint · HQ",
-            Self::OkeinlaLinearV12 => "Linear RAW · X-Trans",
-            Self::ScunetGan => "sRGB · Crisp",
-            Self::NafnetSiddW64 => "sRGB · Heavy",
-            Self::ScunetPsnr => "sRGB · Smooth",
+            Self::RawForgeTreeNetHeavy => "RAW FP16 Â· Best",
+            Self::RawForgeTreeNet => "RAW FP16 Â· Fast",
+            Self::RawForgeTreeNetLight => "RAW FP16 Â· Instant",
+            Self::RawNindBayer => "Bayer Joint Â· Fast",
+            Self::OkeinlaBayerV12 => "Bayer Joint Â· HQ",
+            Self::OkeinlaLinearV12 => "Linear RAW Â· X-Trans",
+            Self::ScunetGan => "sRGB Â· Crisp",
+            Self::NafnetSiddW64 => "sRGB Â· Heavy",
+            Self::ScunetPsnr => "sRGB Â· Smooth",
             Self::BuiltinNlm => "Offline",
         }
     }
@@ -416,6 +416,115 @@ pub struct FaceModelSpec {
     pub description: String,
     pub download_url: String,
     pub license: String,
+}
+
+/// Optional local AI Generative Fill backend engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerativeFillBackend {
+    /// Default: in-process ONNX Runtime (`ort`) diffusion inpainting (~2.0 GB).
+    #[default]
+    Onnx,
+    /// Optional HQ: `stable-diffusion.cpp` (`sd-cli`) + quantized GGUF weights (~9.8 GB).
+    SdCppGguf,
+}
+
+impl GenerativeFillBackend {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Onnx => "ONNX Runtime (Default)",
+            Self::SdCppGguf => "stable-diffusion.cpp GGUF (Optional HQ)",
+        }
+    }
+}
+
+/// Optional downloadable AI Generative Fill model pack identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerativeFillModelId {
+    /// Default: Realistic Vision V5.1 Inpainting FP16 ONNX (~2.0 GB, runs in-process via `ort`).
+    #[default]
+    OnnxRealisticVisionV51,
+    /// Optional HQ: FLUX.1 Fill [dev] Q4_K_S GGUF + optional `stable-diffusion.cpp` runtime (~9.8 GB).
+    SdCppFlux1FillQ4,
+}
+
+impl GenerativeFillModelId {
+    /// All downloadable generative fill model packs in canonical UI order.
+    pub const ALL: [Self; 2] = [Self::OnnxRealisticVisionV51, Self::SdCppFlux1FillQ4];
+
+    /// Stable string ID for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OnnxRealisticVisionV51 => "onnx_realistic_vision_v51",
+            Self::SdCppFlux1FillQ4 => "sdcpp_flux1_fill_q4",
+        }
+    }
+
+    /// Parses a persisted preference string back into a [`GenerativeFillModelId`].
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|id| id.as_str() == s)
+    }
+
+    /// Execution backend for this model pack.
+    pub fn backend(self) -> GenerativeFillBackend {
+        match self {
+            Self::OnnxRealisticVisionV51 => GenerativeFillBackend::Onnx,
+            Self::SdCppFlux1FillQ4 => GenerativeFillBackend::SdCppGguf,
+        }
+    }
+
+    /// Short human-readable label for UI display.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OnnxRealisticVisionV51 => "Realistic Vision V5.1 Inpaint (ONNX Â· Default)",
+            Self::SdCppFlux1FillQ4 => "FLUX.1 Fill Q4 GGUF (Optional HQ)",
+        }
+    }
+
+    /// Short capability badge for menus and status readouts.
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::OnnxRealisticVisionV51 => "ONNX Â· ~2.0 GB",
+            Self::SdCppFlux1FillQ4 => "GGUF HQ Â· ~9.8 GB",
+        }
+    }
+}
+
+/// Single downloadable file inside a multi-file generative fill pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerativeFillPackFile {
+    /// Relative path inside the model pack directory (forward slashes).
+    pub relative_path: String,
+    pub download_url: String,
+    pub approx_size_mb: u32,
+    /// `true` for plain text / JSON tokenizer assets served with `text/plain` or `application/json`.
+    pub allow_text_content_type: bool,
+}
+
+/// Catalog descriptor for an opt-in multi-file local AI Generative Fill pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerativeFillModelSpec {
+    pub id: GenerativeFillModelId,
+    pub backend: GenerativeFillBackend,
+    pub name: String,
+    /// Relative subdirectory inside `ModelManager::models_dir`.
+    pub subdir: String,
+    pub approx_size_mb: u32,
+    pub description: String,
+    pub license: String,
+    pub files: Vec<GenerativeFillPackFile>,
+}
+
+/// Progress snapshot emitted while streaming a multi-file generative fill download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerativeFillDownloadProgress {
+    pub model_id: GenerativeFillModelId,
+    pub file_index: usize,
+    pub file_count: usize,
+    pub file_label: String,
+    pub bytes_downloaded: u64,
+    pub total_bytes: Option<u64>,
 }
 
 /// Descriptor for an opt-in downloadable local ONNX model.
@@ -1134,7 +1243,7 @@ impl ModelManager {
                 name: "Okeinla 1.2 Linear (Rec.2020)".to_owned(),
                 filename: "okeinla_linear_v1_2.onnx".to_owned(),
                 approx_size_mb: 112,
-                description: "NAFNet denoiser operating in demosaiced Linear Rec.2020 — ideal for Fuji X-Trans, Linear DNGs, and Bayer RAWs.".to_owned(),
+                description: "NAFNet denoiser operating in demosaiced Linear Rec.2020 â€” ideal for Fuji X-Trans, Linear DNGs, and Bayer RAWs.".to_owned(),
                 download_url: "https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-okeinla-linear-v1.2/1.2/model_linear.onnx".to_owned(),
                 pipeline: DenoisePipelineKind::LinearRec2020GainMatched,
                 tile_size: 512,
@@ -1435,6 +1544,362 @@ impl ModelManager {
         Ok(())
     }
 
+    /// Returns the catalog of optional downloadable local AI Generative Fill packs.
+    ///
+    /// - [`GenerativeFillModelId::OnnxRealisticVisionV51`] (Default): Pure ONNX Runtime FP16
+    ///   photorealistic 9-channel inpainting pack (~2.0 GB), zero external runtime required.
+    /// - [`GenerativeFillModelId::SdCppFlux1FillQ4`] (Optional HQ): Quantized FLUX.1 Fill [dev]
+    ///   Q4_K_S GGUF + CLIP-L + T5-XXL Q4 + VAE (~9.8 GB) powered by an optional on-demand
+    ///   `stable-diffusion.cpp` (`sd-cli`) runtime binary downloaded into `models_dir`.
+    pub fn generative_fill_catalog() -> Vec<GenerativeFillModelSpec> {
+        const RV_BASE: &str =
+            "https://huggingface.co/RanaLLC/Realistic_Vision_V5.1-inpainting-onnx-fp16/resolve/main";
+        vec![
+            GenerativeFillModelSpec {
+                id: GenerativeFillModelId::OnnxRealisticVisionV51,
+                backend: GenerativeFillBackend::Onnx,
+                name: "Realistic Vision V5.1 Inpaint (ONNX FP16)".to_owned(),
+                subdir: "gen_fill/realistic_vision_v51_inpaint".to_owned(),
+                approx_size_mb: 2036,
+                description: "Default local Generative Fill pack running directly inside RAWr's ONNX Runtime GPU engine (no external runtime required).".to_owned(),
+                license: "CreativeML OpenRAIL-M".to_owned(),
+                files: vec![
+                    GenerativeFillPackFile {
+                        relative_path: "tokenizer/vocab.json".to_owned(),
+                        download_url: format!("{RV_BASE}/tokenizer/vocab.json"),
+                        approx_size_mb: 1,
+                        allow_text_content_type: true,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "tokenizer/merges.txt".to_owned(),
+                        download_url: format!("{RV_BASE}/tokenizer/merges.txt"),
+                        approx_size_mb: 1,
+                        allow_text_content_type: true,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "text_encoder/model.onnx".to_owned(),
+                        download_url: format!("{RV_BASE}/text_encoder/model.onnx"),
+                        approx_size_mb: 235,
+                        allow_text_content_type: false,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "vae_encoder/model.onnx".to_owned(),
+                        download_url: format!("{RV_BASE}/vae_encoder/model.onnx"),
+                        approx_size_mb: 65,
+                        allow_text_content_type: false,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "vae_decoder/model.onnx".to_owned(),
+                        download_url: format!("{RV_BASE}/vae_decoder/model.onnx"),
+                        approx_size_mb: 95,
+                        allow_text_content_type: false,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "unet/model.onnx".to_owned(),
+                        download_url: format!("{RV_BASE}/unet/model.onnx"),
+                        approx_size_mb: 1640,
+                        allow_text_content_type: false,
+                    },
+                ],
+            },
+            GenerativeFillModelSpec {
+                id: GenerativeFillModelId::SdCppFlux1FillQ4,
+                backend: GenerativeFillBackend::SdCppGguf,
+                name: "FLUX.1 Fill [dev] Q4 GGUF (Optional HQ)".to_owned(),
+                subdir: "gen_fill/flux1_fill_q4".to_owned(),
+                approx_size_mb: 9840,
+                description: "Optional studio-grade FLUX.1 Fill GGUF pack + on-demand stable-diffusion.cpp GPU engine (Vulkan/Metal) stored inside RAWr's models folder.".to_owned(),
+                license: "FLUX.1 [dev] Non-Commercial".to_owned(),
+                files: vec![
+                    GenerativeFillPackFile {
+                        relative_path: "clip_l.safetensors".to_owned(),
+                        download_url: "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors".to_owned(),
+                        approx_size_mb: 235,
+                        allow_text_content_type: false,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "ae.safetensors".to_owned(),
+                        download_url: "https://huggingface.co/Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors".to_owned(),
+                        approx_size_mb: 320,
+                        allow_text_content_type: false,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "t5-v1_1-xxl-encoder-Q4_K_M.gguf".to_owned(),
+                        download_url: "https://huggingface.co/city96/t5-v1_1-xxl-encoder-gguf/resolve/main/t5-v1_1-xxl-encoder-Q4_K_M.gguf".to_owned(),
+                        approx_size_mb: 2762,
+                        allow_text_content_type: false,
+                    },
+                    GenerativeFillPackFile {
+                        relative_path: "flux1-fill-dev-Q4_K_S.gguf".to_owned(),
+                        download_url: "https://huggingface.co/YarvixPA/FLUX.1-Fill-dev-gguf/resolve/main/flux1-fill-dev-Q4_K_S.gguf".to_owned(),
+                        approx_size_mb: 6495,
+                        allow_text_content_type: false,
+                    },
+                ],
+            },
+        ]
+    }
+
+    /// Returns the catalog descriptor for a [`GenerativeFillModelId`].
+    pub fn generative_fill_spec(id: GenerativeFillModelId) -> GenerativeFillModelSpec {
+        Self::generative_fill_catalog()
+            .into_iter()
+            .find(|spec| spec.id == id)
+            .expect("all GenerativeFillModelId variants are registered in generative_fill_catalog")
+    }
+
+    /// Returns the root directory for a generative fill pack inside `models_dir`.
+    pub fn generative_fill_dir(&self, id: GenerativeFillModelId) -> PathBuf {
+        self.models_dir.join(Self::generative_fill_spec(id).subdir)
+    }
+
+    /// Returns the directory where RAWr stores the optional `stable-diffusion.cpp` runtime binary.
+    pub fn sdcpp_runtime_dir(&self) -> PathBuf {
+        self.models_dir.join("gen_fill").join("sdcpp_bin")
+    }
+
+    /// Searches RAWr's managed `sdcpp_bin` directory (and then `PATH`) for `sd-cli` / `sd`.
+    pub fn find_sdcpp_executable(&self) -> Option<PathBuf> {
+        let exe_names: &[&str] = if cfg!(target_os = "windows") {
+            &["sd-cli.exe", "sd.exe"]
+        } else {
+            &["sd-cli", "sd"]
+        };
+
+        let managed = self.sdcpp_runtime_dir();
+        if let Some(found) = find_executable_in_dir(&managed, exe_names, 3) {
+            return Some(found);
+        }
+
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for name in exe_names {
+                    let cand = dir.join(name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns the pinned official `stable-diffusion.cpp` release archive `(filename, url, approx_mb)`
+    /// for the current host OS and architecture (Vulkan on Windows/Linux for universal NVIDIA/AMD/Intel
+    /// GPU support; Metal on Apple Silicon macOS).
+    pub fn sdcpp_runtime_download_for_host() -> Option<(&'static str, &'static str, u32)> {
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            Some((
+                "sd-master-a70c685-bin-win-vulkan-x64.zip",
+                concat!(
+                    "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1346-a70c685/",
+                    "sd-master-a70c685-bin-win-vulkan-x64.zip"
+                ),
+                23,
+            ))
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            Some((
+                "sd-master-a70c685-bin-Darwin-macOS-26.7.3-arm64.zip",
+                concat!(
+                    "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1346-a70c685/",
+                    "sd-master-a70c685-bin-Darwin-macOS-26.7.3-arm64.zip"
+                ),
+                48,
+            ))
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            Some((
+                "sd-master-a70c685-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
+                concat!(
+                    "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1346-a70c685/",
+                    "sd-master-a70c685-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"
+                ),
+                39,
+            ))
+        }
+        #[cfg(not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        )))]
+        {
+            None
+        }
+    }
+
+    /// Returns `true` when every required weight file (and runtime binary for `SdCppGguf`)
+    /// for `id` is installed on disk.
+    pub fn is_generative_fill_installed(&self, id: GenerativeFillModelId) -> bool {
+        let spec = Self::generative_fill_spec(id);
+        let root = self.models_dir.join(&spec.subdir);
+        let weights_ok = spec
+            .files
+            .iter()
+            .all(|f| root.join(&f.relative_path).is_file());
+        if !weights_ok {
+            return false;
+        }
+        match spec.backend {
+            GenerativeFillBackend::Onnx => true,
+            GenerativeFillBackend::SdCppGguf => self.find_sdcpp_executable().is_some(),
+        }
+    }
+
+    /// Returns the total on-disk size in bytes of an installed generative fill pack, if complete.
+    pub fn installed_generative_fill_size_bytes(&self, id: GenerativeFillModelId) -> Option<u64> {
+        if !self.is_generative_fill_installed(id) {
+            return None;
+        }
+        let spec = Self::generative_fill_spec(id);
+        let root = self.models_dir.join(&spec.subdir);
+        let mut total = 0u64;
+        for f in &spec.files {
+            if let Ok(meta) = fs::metadata(root.join(&f.relative_path))
+                && meta.is_file()
+            {
+                total = total.saturating_add(meta.len());
+            }
+        }
+        if spec.backend == GenerativeFillBackend::SdCppGguf {
+            total = total.saturating_add(dir_size_bytes(&self.sdcpp_runtime_dir()));
+        }
+        Some(total)
+    }
+
+    /// Resolves the best installed generative fill pack, preferring `preferred`, or falling back
+    /// to any other installed pack.
+    pub fn resolve_generative_fill(
+        &self,
+        preferred: GenerativeFillModelId,
+    ) -> Option<GenerativeFillModelSpec> {
+        if self.is_generative_fill_installed(preferred) {
+            return Some(Self::generative_fill_spec(preferred));
+        }
+        for id in GenerativeFillModelId::ALL {
+            if id != preferred && self.is_generative_fill_installed(id) {
+                return Some(Self::generative_fill_spec(id));
+            }
+        }
+        None
+    }
+
+    /// Streams and downloads all missing files for a generative fill pack (skipping files
+    /// already present on disk so interrupted multi-GB downloads resume cleanly).
+    pub fn download_generative_fill_model(
+        &self,
+        id: GenerativeFillModelId,
+        cancel: &AtomicBool,
+        mut on_progress: impl FnMut(GenerativeFillDownloadProgress),
+    ) -> Result<PathBuf, AiError> {
+        let spec = Self::generative_fill_spec(id);
+        let root = self.models_dir.join(&spec.subdir);
+        fs::create_dir_all(&root)?;
+
+        let need_sdcpp_bin = spec.backend == GenerativeFillBackend::SdCppGguf
+            && self.find_sdcpp_executable().is_none();
+        let file_count = spec.files.len() + usize::from(need_sdcpp_bin);
+        let mut step_idx = 0usize;
+
+        if need_sdcpp_bin {
+            step_idx += 1;
+            let (archive_name, archive_url, _) = Self::sdcpp_runtime_download_for_host()
+                .ok_or_else(|| {
+                    AiError::InvalidModel(
+                        "No prebuilt stable-diffusion.cpp binary is available for this platform; install sd-cli on PATH.".to_owned(),
+                    )
+                })?;
+            let runtime_dir = self.sdcpp_runtime_dir();
+            fs::create_dir_all(&runtime_dir)?;
+            let archive_path = runtime_dir.join(archive_name);
+            let label = format!("stable-diffusion.cpp ({archive_name})");
+            self.download_raw_url_to_path(
+                &label,
+                archive_url,
+                &archive_path,
+                false,
+                cancel,
+                |bytes_downloaded, total_bytes| {
+                    on_progress(GenerativeFillDownloadProgress {
+                        model_id: id,
+                        file_index: step_idx,
+                        file_count,
+                        file_label: label.clone(),
+                        bytes_downloaded,
+                        total_bytes,
+                    });
+                },
+            )?;
+            extract_zip_to_dir(&archive_path, &runtime_dir)?;
+            let _ = fs::remove_file(&archive_path);
+            if self.find_sdcpp_executable().is_none() {
+                return Err(AiError::InvalidModel(
+                    "Extracted stable-diffusion.cpp archive did not contain sd-cli/sd executable"
+                        .to_owned(),
+                ));
+            }
+        }
+
+        for pack_file in &spec.files {
+            step_idx += 1;
+            if cancel.load(Ordering::Acquire) {
+                return Err(AiError::Cancelled);
+            }
+            let dest = root.join(&pack_file.relative_path);
+            if dest.is_file() && fs::metadata(&dest).is_ok_and(|m| m.len() > 1024) {
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let label = pack_file.relative_path.clone();
+            self.download_raw_url_to_path(
+                &format!("{} ({})", spec.name, label),
+                &pack_file.download_url,
+                &dest,
+                pack_file.allow_text_content_type,
+                cancel,
+                |bytes_downloaded, total_bytes| {
+                    on_progress(GenerativeFillDownloadProgress {
+                        model_id: id,
+                        file_index: step_idx,
+                        file_count,
+                        file_label: label.clone(),
+                        bytes_downloaded,
+                        total_bytes,
+                    });
+                },
+            )?;
+        }
+
+        Ok(root)
+    }
+
+    /// Deletes a generative fill pack (and its managed `sdcpp_bin` runtime when deleting the
+    /// `SdCppGguf` pack) and evicts any cached ONNX sessions inside it.
+    pub fn delete_generative_fill_model(&self, id: GenerativeFillModelId) -> Result<(), AiError> {
+        let spec = Self::generative_fill_spec(id);
+        let root = self.models_dir.join(&spec.subdir);
+        for f in &spec.files {
+            let p = root.join(&f.relative_path);
+            evict_session_if_enabled(&p);
+        }
+        if root.exists() {
+            fs::remove_dir_all(&root)?;
+            info!("Deleted {} pack at {}", spec.name, root.display());
+        }
+        if spec.backend == GenerativeFillBackend::SdCppGguf {
+            let bin_dir = self.sdcpp_runtime_dir();
+            if bin_dir.exists() {
+                let _ = fs::remove_dir_all(&bin_dir);
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the number of distinct [`AiModelKind`] capabilities ready across any tier.
     pub fn ready_capability_count(&self) -> usize {
         AiModelKind::ALL
@@ -1661,6 +2126,144 @@ impl ModelManager {
             final_path.display()
         );
 
+        Ok(final_path.to_path_buf())
+    }
+
+    /// Streams a single URL to `final_path` with optional text content-type allowance (for
+    /// tokenizer `.json`/`.txt` assets) and ONNX header validation on `.onnx` files.
+    #[allow(clippy::too_many_arguments)]
+    fn download_raw_url_to_path(
+        &self,
+        display_name: &str,
+        download_url: &str,
+        final_path: &Path,
+        allow_text_content_type: bool,
+        cancel: &AtomicBool,
+        mut on_progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<PathBuf, AiError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        if let Some(parent) = final_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let part_path = unique_part_path_for(final_path);
+        info!("Downloading {} from {}", display_name, download_url);
+
+        let agent = ureq::Agent::new_with_config(
+            ureq::config::Config::builder()
+                .timeout_connect(Some(Duration::from_secs(30)))
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_per_read(Some(Duration::from_secs(60)))
+                .user_agent("rawr-ai/0.1")
+                .build(),
+        );
+
+        let response = agent
+            .get(download_url)
+            .call()
+            .map_err(|e| AiError::Http(e.to_string()))?;
+
+        if let Some(content_type) = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+        {
+            if allow_text_content_type {
+                let media_type = content_type
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if media_type.starts_with("text/html") {
+                    return Err(AiError::InvalidModel(format!(
+                        "Rejected HTML HTTP Content-Type '{content_type}' while downloading {display_name}"
+                    )));
+                }
+            } else {
+                validate_download_content_type(content_type, display_name)?;
+            }
+        }
+
+        let total_bytes = response.body().content_length();
+        on_progress(0, total_bytes);
+
+        let mut reader = response.into_body().into_reader();
+        let file = File::create(&part_path)?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut header_bytes = Vec::with_capacity(64);
+        let mut bytes_downloaded: u64 = 0;
+        let mut last_reported: u64 = 0;
+        const PROGRESS_STEP_BYTES: u64 = 256 * 1024;
+
+        let stream_result: Result<(), AiError> = (|| {
+            loop {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(AiError::Cancelled);
+                }
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                if header_bytes.len() < 64 {
+                    let take = (64 - header_bytes.len()).min(n);
+                    header_bytes.extend_from_slice(&buf[..take]);
+                }
+                writer.write_all(&buf[..n])?;
+                bytes_downloaded += n as u64;
+                if bytes_downloaded.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES {
+                    last_reported = bytes_downloaded;
+                    on_progress(bytes_downloaded, total_bytes);
+                }
+            }
+            if cancel.load(Ordering::Acquire) {
+                return Err(AiError::Cancelled);
+            }
+            writer.flush()?;
+            Ok(())
+        })();
+
+        drop(writer);
+        if let Err(err) = stream_result {
+            let _ = fs::remove_file(&part_path);
+            return Err(err);
+        }
+
+        if let Some(expected) = total_bytes
+            && bytes_downloaded != expected
+        {
+            let _ = fs::remove_file(&part_path);
+            return Err(AiError::InvalidModel(format!(
+                "Incomplete download for {display_name}: received {bytes_downloaded} of {expected} bytes"
+            )));
+        }
+        if bytes_downloaded <= 1024 {
+            let _ = fs::remove_file(&part_path);
+            return Err(AiError::InvalidModel(format!(
+                "Downloaded file for {display_name} is unexpectedly small ({bytes_downloaded} bytes)"
+            )));
+        }
+        if is_onnx_file_path(final_path)
+            && let Err(err) = validate_onnx_protobuf_header(&header_bytes, display_name)
+        {
+            let _ = fs::remove_file(&part_path);
+            return Err(err);
+        }
+        if bytes_downloaded != last_reported {
+            on_progress(bytes_downloaded, total_bytes);
+        }
+
+        evict_session_if_enabled(final_path);
+        replace_file_atomically(&part_path, final_path)?;
+        info!(
+            "Installed {} ({} bytes) at {}",
+            display_name,
+            bytes_downloaded,
+            final_path.display()
+        );
         Ok(final_path.to_path_buf())
     }
 
@@ -1969,6 +2572,169 @@ fn evict_session_if_enabled(path: &Path) {
     }
 }
 
+fn find_executable_in_dir(dir: &Path, names: &[&str], max_depth: usize) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    for name in names {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if max_depth == 0 {
+        return None;
+    }
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && let Some(found) = find_executable_in_dir(&p, names, max_depth - 1)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn dir_size_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        } else if let Ok(meta) = entry.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+/// Minimal pure-Rust ZIP archive extractor (supports Stored method 0 and Deflate method 8 via
+/// `flate2`) with path-traversal protection for unpacking `stable-diffusion.cpp` release archives.
+fn extract_zip_to_dir(archive_path: &Path, dest_dir: &Path) -> Result<(), AiError> {
+    let data = fs::read(archive_path)?;
+    if data.len() < 22 {
+        return Err(AiError::InvalidModel("ZIP archive is truncated".to_owned()));
+    }
+
+    // Locate End of Central Directory (EOCD) record signature 0x06054b50 from the tail.
+    let search_start = data.len().saturating_sub(65_557);
+    let mut eocd_pos = None;
+    for i in (search_start..=data.len() - 22).rev() {
+        if &data[i..i + 4] == b"PK\x05\x06" {
+            eocd_pos = Some(i);
+            break;
+        }
+    }
+    let eocd = eocd_pos.ok_or_else(|| {
+        AiError::InvalidModel("Missing ZIP End-of-Central-Directory record".to_owned())
+    })?;
+
+    let cd_entries = u16::from_le_bytes([data[eocd + 10], data[eocd + 11]]) as usize;
+    let cd_offset =
+        u32::from_le_bytes([data[eocd + 16], data[eocd + 17], data[eocd + 18], data[eocd + 19]])
+            as usize;
+
+    let mut cursor = cd_offset;
+    for _ in 0..cd_entries {
+        if cursor + 46 > data.len() || &data[cursor..cursor + 4] != b"PK\x01\x02" {
+            return Err(AiError::InvalidModel(
+                "Malformed ZIP central directory entry".to_owned(),
+            ));
+        }
+        let method = u16::from_le_bytes([data[cursor + 10], data[cursor + 11]]);
+        let comp_size = u32::from_le_bytes([
+            data[cursor + 20],
+            data[cursor + 21],
+            data[cursor + 22],
+            data[cursor + 23],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([data[cursor + 28], data[cursor + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([data[cursor + 30], data[cursor + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([data[cursor + 32], data[cursor + 33]]) as usize;
+        let local_header_off = u32::from_le_bytes([
+            data[cursor + 42],
+            data[cursor + 43],
+            data[cursor + 44],
+            data[cursor + 45],
+        ]) as usize;
+
+        if cursor + 46 + name_len > data.len() {
+            return Err(AiError::InvalidModel("Truncated ZIP entry name".to_owned()));
+        }
+        let entry_name = String::from_utf8_lossy(&data[cursor + 46..cursor + 46 + name_len])
+            .replace('\\', "/");
+        cursor += 46 + name_len + extra_len + comment_len;
+
+        // Sanitize path against Zip Slip traversal.
+        let mut rel = PathBuf::new();
+        for comp in Path::new(&entry_name).components() {
+            if let std::path::Component::Normal(part) = comp {
+                rel.push(part);
+            }
+        }
+        if rel.as_os_str().is_empty() || entry_name.ends_with('/') {
+            continue;
+        }
+
+        if local_header_off + 30 > data.len()
+            || &data[local_header_off..local_header_off + 4] != b"PK\x03\x04"
+        {
+            return Err(AiError::InvalidModel(
+                "Malformed ZIP local file header".to_owned(),
+            ));
+        }
+        let l_name_len =
+            u16::from_le_bytes([data[local_header_off + 26], data[local_header_off + 27]]) as usize;
+        let l_extra_len =
+            u16::from_le_bytes([data[local_header_off + 28], data[local_header_off + 29]]) as usize;
+        let data_start = local_header_off + 30 + l_name_len + l_extra_len;
+        let data_end = data_start.saturating_add(comp_size);
+        if data_end > data.len() {
+            return Err(AiError::InvalidModel(
+                "Truncated ZIP entry payload".to_owned(),
+            ));
+        }
+
+        let out_path = dest_dir.join(&rel);
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        match method {
+            0 => {
+                fs::write(&out_path, &data[data_start..data_end])?;
+            }
+            8 => {
+                let mut decoder = flate2::read::DeflateDecoder::new(&data[data_start..data_end]);
+                let mut out_file = BufWriter::new(File::create(&out_path)?);
+                std::io::copy(&mut decoder, &mut out_file)?;
+                out_file.flush()?;
+            }
+            other => {
+                return Err(AiError::InvalidModel(format!(
+                    "Unsupported ZIP compression method {other} for {entry_name}"
+                )));
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let fname = out_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(fname, "sd-cli" | "sd") {
+                let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1990,5 +2756,81 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn generative_fill_catalog_install_resolve_and_delete() {
+        let catalog = ModelManager::generative_fill_catalog();
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[0].id, GenerativeFillModelId::OnnxRealisticVisionV51);
+        assert_eq!(catalog[0].backend, GenerativeFillBackend::Onnx);
+        assert_eq!(catalog[1].id, GenerativeFillModelId::SdCppFlux1FillQ4);
+        assert_eq!(catalog[1].backend, GenerativeFillBackend::SdCppGguf);
+        assert_eq!(
+            GenerativeFillModelId::default(),
+            GenerativeFillModelId::OnnxRealisticVisionV51
+        );
+
+        for spec in &catalog {
+            assert!(!spec.license.is_empty());
+            assert!(spec.approx_size_mb >= 1000);
+            assert!(!spec.files.is_empty());
+            for f in &spec.files {
+                assert!(f.download_url.starts_with("https://huggingface.co/"));
+            }
+        }
+
+        let unique = format!(
+            "rawr_genfill_models_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let root = std::env::temp_dir().join(unique);
+        let mgr = ModelManager::new(root.clone());
+
+        assert!(!mgr.is_generative_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51));
+        assert!(!mgr.is_generative_fill_installed(GenerativeFillModelId::SdCppFlux1FillQ4));
+        assert_eq!(
+            mgr.resolve_generative_fill(GenerativeFillModelId::OnnxRealisticVisionV51),
+            None
+        );
+
+        // Populate all ONNX pack files and verify installation + resolution + deletion.
+        let onnx_spec = ModelManager::generative_fill_spec(GenerativeFillModelId::OnnxRealisticVisionV51);
+        let onnx_dir = mgr.generative_fill_dir(GenerativeFillModelId::OnnxRealisticVisionV51);
+        for f in &onnx_spec.files {
+            let p = onnx_dir.join(&f.relative_path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, b"synthetic-onnx-pack-file").unwrap();
+        }
+        assert!(mgr.is_generative_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51));
+        assert!(
+            mgr.installed_generative_fill_size_bytes(GenerativeFillModelId::OnnxRealisticVisionV51)
+                .is_some_and(|b| b > 0)
+        );
+        // Requesting optional HQ falls back to installed ONNX default if HQ is not installed.
+        let resolved = mgr
+            .resolve_generative_fill(GenerativeFillModelId::SdCppFlux1FillQ4)
+            .expect("should fall back to installed ONNX pack");
+        assert_eq!(resolved.id, GenerativeFillModelId::OnnxRealisticVisionV51);
+
+        // Pre-cancelled download returns Cancelled cleanly without hitting network.
+        let cancel = AtomicBool::new(true);
+        assert!(matches!(
+            mgr.download_generative_fill_model(
+                GenerativeFillModelId::SdCppFlux1FillQ4,
+                &cancel,
+                |_| {}
+            ),
+            Err(AiError::Cancelled)
+        ));
+
+        mgr.delete_generative_fill_model(GenerativeFillModelId::OnnxRealisticVisionV51)
+            .unwrap();
+        assert!(!mgr.is_generative_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51));
+        let _ = fs::remove_dir_all(&root);
     }
 }

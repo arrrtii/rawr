@@ -25,12 +25,13 @@ use egui::{
     RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
     Vec2, pos2, vec2,
 };
+use rawr_ai::{GenerativeFillModelId, HostHardwareSpec};
 use rawr_core::{
     BezierAnchor, BlendIfChannel, BlendIfSettings, BlendMode, BuiltinSkyPreset, ComposeAdjustment,
-    ComposeDocument, ComposeLayer, ComposeLayerKind, ComposeLayerMask, GradientStop, LayerEffects,
-    LayerTransform, LiquifyMesh, LiquifyTool, RetouchStroke, RetouchStrokeKind, SkyReplacementSpec,
-    SmartFilter, TextAlign, TextLayerSpec, ToneRange, VectorPath, VectorShapeKind,
-    evaluate_curve_points,
+    ComposeDocument, ComposeLayer, ComposeLayerKind, ComposeLayerMask, GenerativeFillLayerData,
+    GenerativeFillVariant, GradientStop, LayerEffects, LayerTransform, LiquifyMesh, LiquifyTool,
+    RetouchStroke, RetouchStrokeKind, SkyReplacementSpec, SmartFilter, TextAlign, TextLayerSpec,
+    ToneRange, VectorPath, VectorShapeKind, evaluate_curve_points,
 };
 use rawr_export::PsdLayerInput;
 use rawr_gpu::{
@@ -290,8 +291,21 @@ enum CropDragHandle {
     Left,
 }
 
+/// Parameters emitted when the user triggers Generative Fill from Compose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComposeGenerativeFillRequest {
+    pub prompt: String,
+    pub negative_prompt: String,
+    pub model_id: GenerativeFillModelId,
+    pub auto_select_model: bool,
+    pub num_variations: usize,
+    pub steps: u32,
+    pub guidance_scale: f32,
+    pub seed: u64,
+}
+
 /// Cross-module actions emitted by [`ComposeWorkspaceState::show`] for `app.rs`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct ComposeViewOutput {
     pub request_ai_mask_for_layer: Option<(String, ComposeAiMaskKind)>,
     pub request_ai_sky_replacement: Option<BuiltinSkyPreset>,
@@ -306,6 +320,9 @@ pub struct ComposeViewOutput {
     pub pick_lut_for_layer: Option<String>,
     pub request_ai_selection: Option<ComposeAiMaskKind>,
     pub request_content_aware_fill: bool,
+    pub request_generative_fill: Option<ComposeGenerativeFillRequest>,
+    pub cancel_generative_fill: bool,
+    pub download_generative_fill_model: Option<GenerativeFillModelId>,
 }
 
 impl ComposeViewOutput {
@@ -324,6 +341,9 @@ impl ComposeViewOutput {
             && self.pick_lut_for_layer.is_none()
             && self.request_ai_selection.is_none()
             && !self.request_content_aware_fill
+            && self.request_generative_fill.is_none()
+            && !self.cancel_generative_fill
+            && self.download_generative_fill_model.is_none()
     }
 }
 
@@ -465,6 +485,26 @@ pub struct ComposeWorkspaceState {
     sec_selection_open: bool,
     sec_history_open: bool,
     selection_boundary_uv: Vec<[f32; 2]>,
+
+    // Generative Fill contextual bar & async status
+    pub gen_fill_bar_open: bool,
+    pub gen_fill_prompt: String,
+    pub gen_fill_negative_prompt: String,
+    /// `None` = Auto (matches host GPU/VRAM & installed pack); `Some(id)` = explicit override.
+    pub gen_fill_model: Option<GenerativeFillModelId>,
+    pub gen_fill_variations: usize,
+    pub gen_fill_steps: u32,
+    pub gen_fill_guidance: f32,
+    pub gen_fill_seed: u64,
+    pub gen_fill_running: bool,
+    pub gen_fill_progress: Option<String>,
+    /// Cached install state synced from `ModelManager`: `[OnnxRealisticVisionV51, SdCppFlux1FillQ4]`.
+    pub gen_fill_installed: [bool; 2],
+    /// Live download status text when a generative fill pack is downloading.
+    pub gen_fill_downloading: Option<String>,
+    /// Cached host hardware recommendation summary for tooltip/auto-tuning.
+    pub gen_fill_host_summary: String,
+    pub gen_fill_host_recommended: GenerativeFillModelId,
 }
 
 impl Default for ComposeWorkspaceState {
@@ -604,6 +644,22 @@ impl ComposeWorkspaceState {
             sec_selection_open: false,
             sec_history_open: false,
             selection_boundary_uv: Vec::new(),
+
+            gen_fill_bar_open: false,
+            gen_fill_prompt: String::new(),
+            gen_fill_negative_prompt: "blurry, out of focus, soft focus, smooth, painterly, cgi, 3d render, lowres, artifacts, smudge, haze, watermark"
+                .to_owned(),
+            gen_fill_model: None,
+            gen_fill_variations: 3,
+            gen_fill_steps: 20,
+            gen_fill_guidance: 7.5,
+            gen_fill_seed: 42,
+            gen_fill_running: false,
+            gen_fill_progress: None,
+            gen_fill_installed: [false, false],
+            gen_fill_downloading: None,
+            gen_fill_host_summary: String::new(),
+            gen_fill_host_recommended: GenerativeFillModelId::OnnxRealisticVisionV51,
         }
     }
 
@@ -825,6 +881,89 @@ impl ComposeWorkspaceState {
         self.selected_layer_id = Some(id);
         self.push_history_entry(tr("Content-Aware Fill"));
         self.status_note = Some(tr("Applied Content-Aware Fill").to_owned());
+    }
+
+    /// Applies an AI Generative Fill result (1..=4 switchable variations) as a new non-destructive
+    /// top `PixelLayer` clipped to the active selection and stored in `.rawrcomp`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_generative_fill_result(
+        &mut self,
+        prompt: String,
+        negative_prompt: String,
+        engine_label: String,
+        steps: u32,
+        guidance_scale: f32,
+        width: u32,
+        height: u32,
+        raw_variants: Vec<(u64, Vec<u8>)>,
+    ) {
+        let expected = (width as usize).saturating_mul(height as usize) * 4;
+        if width == 0 || height == 0 || raw_variants.is_empty() {
+            return;
+        }
+        self.commit_pending_undo();
+
+        let mut variants = Vec::with_capacity(raw_variants.len());
+        for (seed, mut rgba8) in raw_variants {
+            if rgba8.len() != expected {
+                continue;
+            }
+            if let Some(sel) = &self.selection {
+                for y in 0..height as usize {
+                    let v = (y as f32 + 0.5) / height as f32;
+                    for x in 0..width as usize {
+                        let u = (x as f32 + 0.5) / width as f32;
+                        let w_sel = sample_selection_factor(Some(sel), u, v);
+                        let idx = (y * width as usize + x) * 4;
+                        rgba8[idx + 3] = f32_to_u8((f32::from(rgba8[idx + 3]) / 255.0) * w_sel);
+                    }
+                }
+            }
+            variants.push(GenerativeFillVariant {
+                seed,
+                rgba8: Arc::new(rgba8),
+            });
+        }
+        if variants.is_empty() {
+            return;
+        }
+
+        let active_rgba8 = Arc::clone(&variants[0].rgba8);
+        let trimmed = prompt.trim();
+        let layer_name = if trimmed.is_empty() {
+            tr("Generative Remove").to_owned()
+        } else {
+            let short: String = trimmed.chars().take(28).collect();
+            if trimmed.chars().count() > 28 {
+                format!("Gen Fill: {short}...")
+            } else {
+                format!("Gen Fill: {short}")
+            }
+        };
+        let id = self.alloc_layer_id("genfill");
+        let mut layer = make_layer(
+            id.clone(),
+            layer_name,
+            ComposeLayerKind::PixelLayer {
+                width,
+                height,
+                rgba8: active_rgba8,
+            },
+        );
+        layer.generative_fill = Some(GenerativeFillLayerData {
+            prompt,
+            negative_prompt,
+            engine_label,
+            steps,
+            guidance_scale,
+            active_variant: 0,
+            variants,
+        });
+        self.insert_layer_above_selected(layer);
+        self.selected_layer_id = Some(id);
+        self.gen_fill_seed = self.gen_fill_seed.wrapping_add(17);
+        self.push_history_entry(tr("Generative Fill"));
+        self.status_note = Some(tr("Applied Generative Fill").to_owned());
     }
 
     /// Adds a non-destructive Sky Replacement layer with an attached AI sky mask in one step.
@@ -1160,6 +1299,22 @@ impl ComposeWorkspaceState {
             .show(ui, |ui| {
                 self.render_top_options_bar(ui, &mut out);
             });
+
+        // 1b. Optional Contextual Generative Fill Bar when open with a selection or running
+        if self.gen_fill_bar_open && (self.selection.is_some() || self.gen_fill_running) {
+            egui::Panel::top("rawr_compose_genfill_bar")
+                .exact_size(34.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
+                )
+                .show(ui, |ui| {
+                    self.render_generative_fill_bar(ui, &mut out);
+                });
+        }
 
         // 2. Left Compact Vertical Tool Rail (46px)
         egui::Panel::left("rawr_compose_tool_rail")
@@ -2289,6 +2444,28 @@ impl ComposeWorkspaceState {
                 {
                     out.request_content_aware_fill = true;
                 }
+                let gf_btn = egui::Button::new(
+                    RichText::new(tr("Gen Fill"))
+                        .size(10.0)
+                        .color(if self.gen_fill_bar_open {
+                            Color32::WHITE
+                        } else {
+                            theme::TEXT_PRIMARY
+                        }),
+                )
+                .fill(if self.gen_fill_bar_open {
+                    theme::ACCENT_INDIGO
+                } else {
+                    theme::BG_CONTROL
+                })
+                .small();
+                if ui
+                    .add(gf_btn)
+                    .on_hover_text(tr("AI Generative Fill (prompted fill inside active selection)"))
+                    .clicked()
+                {
+                    self.gen_fill_bar_open = !self.gen_fill_bar_open;
+                }
                 if ui
                     .small_button(tr("Desel"))
                     .on_hover_text(tr("Deselect (Ctrl+D)"))
@@ -3298,8 +3475,13 @@ impl ComposeWorkspaceState {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
+                                                let tag = if layer.generative_fill.is_some() {
+                                                    "GEN"
+                                                } else {
+                                                    layer_kind_tag(&layer.kind)
+                                                };
                                                 ui.label(
-                                                    RichText::new(layer_kind_tag(&layer.kind))
+                                                    RichText::new(tag)
                                                         .monospace()
                                                         .size(9.0)
                                                         .color(if selected {
@@ -3559,6 +3741,7 @@ impl ComposeWorkspaceState {
         let mut reset_liquify = false;
         let mut do_fill_rgba: Option<(&'static str, [f32; 4])> = None;
         let mut do_clear_pixels = false;
+        let mut select_gen_fill_variant: Option<usize> = None;
 
         // Read-only / button-only kinds need zero cloning during layout.
         let mut edited_kind: Option<ComposeLayerKind> = match &self.doc.layers[sel_idx].kind {
@@ -3608,6 +3791,90 @@ impl ComposeWorkspaceState {
                 None
             }
             ComposeLayerKind::PixelLayer { width, height, .. } => {
+                if let Some(gf) = &self.doc.layers[sel_idx].generative_fill {
+                    let count = gf.variants.len();
+                    let active = gf.active_variant.min(count.saturating_sub(1));
+                    let seed = gf.variants.get(active).map(|v| v.seed).unwrap_or(0);
+                    egui::Frame::new()
+                        .fill(theme::BG_CANVAS)
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::same(6))
+                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            ui.label(
+                                RichText::new(tr("Generative Fill"))
+                                    .strong()
+                                    .size(10.5)
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            let prompt_display = if gf.prompt.trim().is_empty() {
+                                tr("(Object Removal)").to_owned()
+                            } else {
+                                format!("\"{}\"", gf.prompt.trim())
+                            };
+                            ui.label(
+                                RichText::new(prompt_display)
+                                    .size(10.0)
+                                    .color(theme::TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new(format!("{} · Seed {seed}", gf.engine_label))
+                                    .size(9.0)
+                                    .color(theme::TEXT_MUTED),
+                            );
+                            if count > 1 {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    if ui
+                                        .add_enabled(active > 0, egui::Button::new("<").small())
+                                        .on_hover_text(tr("Previous variation"))
+                                        .clicked()
+                                    {
+                                        select_gen_fill_variant = Some(active - 1);
+                                    }
+                                    for v_idx in 0..count {
+                                        let is_cur = v_idx == active;
+                                        let btn = egui::Button::new(
+                                            RichText::new(format!("{}", v_idx + 1))
+                                                .size(10.0)
+                                                .color(if is_cur {
+                                                    Color32::WHITE
+                                                } else {
+                                                    theme::TEXT_PRIMARY
+                                                }),
+                                        )
+                                        .fill(if is_cur {
+                                            theme::ACCENT_INDIGO
+                                        } else {
+                                            theme::BG_CONTROL
+                                        })
+                                        .small();
+                                        if ui.add(btn).clicked() {
+                                            select_gen_fill_variant = Some(v_idx);
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            active + 1 < count,
+                                            egui::Button::new(">").small(),
+                                        )
+                                        .on_hover_text(tr("Next variation"))
+                                        .clicked()
+                                    {
+                                        select_gen_fill_variant = Some(active + 1);
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("{}/{}", active + 1, count))
+                                            .monospace()
+                                            .size(9.5)
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                });
+                            }
+                        });
+                    ui.add_space(3.0);
+                }
                 ui.label(
                     RichText::new(tr_format!("Pixel Layer {0}x{1}", width, height))
                         .size(10.5)
@@ -3774,6 +4041,17 @@ impl ComposeWorkspaceState {
             }
         }
 
+        if let Some(v_idx) = select_gen_fill_variant {
+            self.commit_pending_undo();
+            if self.doc.layers[sel_idx].select_generative_fill_variant(v_idx) {
+                self.push_history_entry(tr("Switch Generative Fill Variant"));
+                self.status_note = Some(tr_format!(
+                    "Switched to Generative Fill variation {0}",
+                    v_idx + 1
+                ));
+            }
+            return;
+        }
         if let Some((label, rgba)) = do_fill_rgba {
             self.fill_selected_pixel_layer(rgba, label);
             return;
@@ -4782,6 +5060,13 @@ impl ComposeWorkspaceState {
                 .clicked()
             {
                 out.request_content_aware_fill = true;
+            }
+            if ui
+                .add_enabled(has_sel, egui::Button::new(tr("Gen Fill")).small())
+                .on_hover_text(tr("Open AI Generative Fill prompt bar for active selection"))
+                .clicked()
+            {
+                self.gen_fill_bar_open = true;
             }
         });
         ui.horizontal(|ui| {
@@ -7975,7 +8260,211 @@ fn make_layer(id: String, name: String, kind: ComposeLayerKind) -> ComposeLayer 
         blend_if: BlendIfSettings::default(),
         parent_group_id: None,
         liquify: None,
+        generative_fill: None,
         kind,
+    }
+}
+
+impl ComposeWorkspaceState {
+    /// Applies detected host hardware specs to tune default Generative Fill variations/steps
+    /// and populate the auto-selection tooltip.
+    pub fn apply_host_hardware_profile(&mut self, spec: &HostHardwareSpec) {
+        let profile = spec.generative_fill_profile();
+        self.gen_fill_variations = profile.default_variations;
+        self.gen_fill_steps = profile.default_steps;
+        self.gen_fill_host_recommended = profile.recommended_model;
+        self.gen_fill_host_summary = profile.summary;
+    }
+
+    fn is_gen_fill_model_installed(&self, id: GenerativeFillModelId) -> bool {
+        match id {
+            GenerativeFillModelId::OnnxRealisticVisionV51 => self.gen_fill_installed[0],
+            GenerativeFillModelId::SdCppFlux1FillQ4 => self.gen_fill_installed[1],
+        }
+    }
+
+    /// Resolves the effective model for `self.gen_fill_model`:
+    /// - Explicit selection returns that model directly.
+    /// - `Auto` (`None`) picks the host-recommended model if installed, else whichever pack is
+    ///   installed, else defaults to ONNX (Option A) for initial opt-in download.
+    fn effective_gen_fill_model(&self) -> GenerativeFillModelId {
+        if let Some(explicit) = self.gen_fill_model {
+            return explicit;
+        }
+        if self.is_gen_fill_model_installed(self.gen_fill_host_recommended) {
+            return self.gen_fill_host_recommended;
+        }
+        for id in GenerativeFillModelId::ALL {
+            if self.is_gen_fill_model_installed(id) {
+                return id;
+            }
+        }
+        GenerativeFillModelId::OnnxRealisticVisionV51
+    }
+
+    fn render_generative_fill_bar(&mut self, ui: &mut Ui, out: &mut ComposeViewOutput) {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.horizontal_centered(|ui| {
+            ui.label(
+                RichText::new(tr("Gen Fill"))
+                    .strong()
+                    .size(10.5)
+                    .color(Color32::WHITE),
+            );
+
+            let prompt_w = (ui.available_width() - 485.0).clamp(140.0, 360.0);
+            let prompt_resp = ui.add_enabled(
+                !self.gen_fill_running,
+                egui::TextEdit::singleline(&mut self.gen_fill_prompt)
+                    .desired_width(prompt_w)
+                    .hint_text(tr("Describe fill (or leave empty to remove)...")),
+            );
+            let enter_pressed =
+                prompt_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+
+            let effective_model = self.effective_gen_fill_model();
+            let sel_label = match self.gen_fill_model {
+                None => match effective_model {
+                    GenerativeFillModelId::SdCppFlux1FillQ4 => tr("Auto (FLUX HQ)"),
+                    GenerativeFillModelId::OnnxRealisticVisionV51 => tr("Auto (ONNX)"),
+                },
+                Some(GenerativeFillModelId::OnnxRealisticVisionV51) => {
+                    if self.gen_fill_installed[0] {
+                        tr("ONNX (Ready)")
+                    } else {
+                        tr("ONNX (Default)")
+                    }
+                }
+                Some(GenerativeFillModelId::SdCppFlux1FillQ4) => {
+                    if self.gen_fill_installed[1] {
+                        tr("FLUX HQ (Ready)")
+                    } else {
+                        tr("FLUX HQ (Opt)")
+                    }
+                }
+            };
+            ui.add_enabled_ui(!self.gen_fill_running, |ui| {
+                let combo = egui::ComboBox::from_id_salt("rawr_compose_genfill_model")
+                    .selected_text(sel_label)
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.gen_fill_model,
+                            None,
+                            tr("Auto (Match Host GPU)"),
+                        );
+                        for id in GenerativeFillModelId::ALL {
+                            let inst = self.is_gen_fill_model_installed(id);
+                            let status = if inst { "Ready" } else { "Download" };
+                            let rec = if id == self.gen_fill_host_recommended {
+                                " · Recommended"
+                            } else {
+                                ""
+                            };
+                            let text = format!("{} [{}{}]", id.label(), status, rec);
+                            ui.selectable_value(&mut self.gen_fill_model, Some(id), text);
+                        }
+                    });
+                if !self.gen_fill_host_summary.is_empty() {
+                    combo
+                        .response
+                        .on_hover_text(&self.gen_fill_host_summary);
+                }
+            });
+
+            // Variations count (1..=4) & Steps
+            ui.add_enabled_ui(!self.gen_fill_running, |ui| {
+                ui.label(RichText::new(tr("Vars")).size(10.0).color(theme::TEXT_MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut self.gen_fill_variations)
+                        .range(1..=4)
+                        .speed(0.1),
+                );
+                ui.label(RichText::new(tr("Steps")).size(10.0).color(theme::TEXT_MUTED));
+                ui.add(
+                    egui::DragValue::new(&mut self.gen_fill_steps)
+                        .range(4..=40)
+                        .speed(0.2),
+                );
+            });
+
+            let selected_installed = self.is_gen_fill_model_installed(effective_model);
+            let prompt_empty = self.gen_fill_prompt.trim().is_empty();
+
+            if self.gen_fill_running {
+                let prog = self
+                    .gen_fill_progress
+                    .as_deref()
+                    .unwrap_or("Generating...");
+                ui.label(
+                    RichText::new(prog)
+                        .size(10.0)
+                        .color(Color32::from_rgb(199, 210, 254)),
+                );
+                if ui.small_button(tr("Cancel")).clicked() {
+                    out.cancel_generative_fill = true;
+                }
+            } else if let Some(dl_text) = &self.gen_fill_downloading {
+                ui.label(
+                    RichText::new(dl_text)
+                        .size(10.0)
+                        .color(Color32::from_rgb(134, 239, 172)),
+                );
+            } else if !selected_installed && !prompt_empty {
+                let dl_lbl = match effective_model {
+                    GenerativeFillModelId::OnnxRealisticVisionV51 => tr("Download ONNX (~2 GB)"),
+                    GenerativeFillModelId::SdCppFlux1FillQ4 => tr("Download FLUX HQ (~9.8 GB)"),
+                };
+                let dl_btn = egui::Button::new(
+                    RichText::new(dl_lbl).size(10.0).color(Color32::WHITE),
+                )
+                .fill(theme::ACCENT_INDIGO)
+                .small();
+                if ui
+                    .add(dl_btn)
+                    .on_hover_text(tr(
+                        "Download optional local Generative Fill pack into RAWr's AI Models folder",
+                    ))
+                    .clicked()
+                {
+                    out.download_generative_fill_model = Some(effective_model);
+                }
+            } else {
+                let gen_btn = egui::Button::new(
+                    RichText::new(if prompt_empty {
+                        tr("Remove")
+                    } else {
+                        tr("Generate")
+                    })
+                    .size(10.0)
+                    .color(Color32::WHITE),
+                )
+                .fill(theme::ACCENT_INDIGO)
+                .small();
+                if ui.add(gen_btn).clicked() || enter_pressed {
+                    out.request_generative_fill = Some(ComposeGenerativeFillRequest {
+                        prompt: self.gen_fill_prompt.clone(),
+                        negative_prompt: self.gen_fill_negative_prompt.clone(),
+                        model_id: effective_model,
+                        auto_select_model: self.gen_fill_model.is_none(),
+                        num_variations: self.gen_fill_variations.clamp(1, 4),
+                        steps: self.gen_fill_steps.clamp(4, 50),
+                        guidance_scale: self.gen_fill_guidance,
+                        seed: self.gen_fill_seed,
+                    });
+                }
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(!self.gen_fill_running, egui::Button::new("x").small())
+                    .on_hover_text(tr("Close Generative Fill bar"))
+                    .clicked()
+                {
+                    self.gen_fill_bar_open = false;
+                }
+            });
+        });
     }
 }
 
@@ -10812,5 +11301,58 @@ mod tests {
         assert_eq!(state.history.len(), 1);
         assert_eq!(state.history_cursor, 0);
         assert!(state.pending_undo.is_none());
+    }
+
+    #[test]
+    fn generative_fill_result_creates_layer_and_switches_variants_with_undo() {
+        let mut state = ComposeWorkspaceState::new();
+        let (w, h) = (8u32, 8u32);
+        let base = vec![128u8; (w * h * 4) as usize];
+        state.set_base_rgba8(w, h, base, None, 1);
+
+        let v0 = vec![20u8; (w * h * 4) as usize];
+        let v1 = vec![220u8; (w * h * 4) as usize];
+        state.apply_generative_fill_result(
+            "alpine lake reflection".to_owned(),
+            "blurry".to_owned(),
+            "ONNX Realistic Vision V5.1".to_owned(),
+            20,
+            7.5,
+            w,
+            h,
+            vec![(42, v0), (43, v1)],
+        );
+
+        let idx = state.selected_layer_index().expect("new layer selected");
+        assert!(state.doc.layers[idx].name.starts_with("Gen Fill:"));
+        let gf = state.doc.layers[idx]
+            .generative_fill
+            .as_ref()
+            .expect("generative_fill metadata present");
+        assert_eq!(gf.active_variant, 0);
+        assert_eq!(gf.variants.len(), 2);
+
+        state.commit_pending_undo();
+        assert!(state.doc.layers[idx].select_generative_fill_variant(1));
+        state.push_history_entry("Switch Generative Fill Variant");
+        assert_eq!(
+            state.doc.layers[idx]
+                .generative_fill
+                .as_ref()
+                .unwrap()
+                .active_variant,
+            1
+        );
+
+        assert!(state.undo());
+        let idx_after_undo = state.selected_layer_index().unwrap();
+        assert_eq!(
+            state.doc.layers[idx_after_undo]
+                .generative_fill
+                .as_ref()
+                .unwrap()
+                .active_variant,
+            0
+        );
     }
 }

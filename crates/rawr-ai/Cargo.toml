@@ -15,7 +15,9 @@ onnx = ["dep:ort"]
 cuda = ["onnx", "ort?/cuda", "ort?/nvrtx"]
 
 [dependencies]
+flate2.workspace = true
 half.workspace = true
+image.workspace = true
 rawr-color.workspace = true
 rawr-core.workspace = true
 rawr-decode.workspace = true
