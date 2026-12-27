@@ -2880,7 +2880,11 @@ impl RawrApp {
                 }
             }
         }
-        type GenFillDone = (u64, Option<PathBuf>, Result<Option<ComposeGenFillOutcome>, String>);
+        type GenFillDone = (
+            u64,
+            Option<PathBuf>,
+            Result<Option<ComposeGenFillOutcome>, String>,
+        );
         let mut gen_fill_done: Option<GenFillDone> = None;
         if let Some(job) = &self.pending_gen_fill {
             loop {
@@ -2890,11 +2894,8 @@ impl RawrApp {
                         self.compose.status_note = Some(stage);
                     }
                     Ok(ComposeGenFillMsg::Done(res)) => {
-                        gen_fill_done = Some((
-                            job.session_id,
-                            job.target_path.clone(),
-                            res.map(Some),
-                        ));
+                        gen_fill_done =
+                            Some((job.session_id, job.target_path.clone(), res.map(Some)));
                         break;
                     }
                     Ok(ComposeGenFillMsg::Cancelled) => {
@@ -6814,11 +6815,7 @@ impl RawrApp {
         });
     }
 
-    fn start_compose_generative_fill(
-        &mut self,
-        req: ComposeGenerativeFillRequest,
-        ctx: &Context,
-    ) {
+    fn start_compose_generative_fill(&mut self, req: ComposeGenerativeFillRequest, ctx: &Context) {
         if self.compose_ai_rx.is_some() || self.pending_gen_fill.is_some() {
             self.compose.status_note = Some(tr("AI task already running...").to_owned());
             return;
@@ -7347,20 +7344,19 @@ impl RawrApp {
             self.develop_state
                 .cached_is_gen_fill_installed(GenerativeFillModelId::SdCppFlux1FillQ4),
         ];
-        self.compose.gen_fill_downloading =
-            self.gen_fill_download_progress.as_ref().map(|p| {
-                let mb = p.bytes_downloaded as f64 / 1_048_576.0;
-                if let Some(tot) = p.total_bytes.filter(|&t| t > 0) {
-                    format!(
-                        "Downloading ({}/{}) {mb:.0}/{:.0} MB",
-                        p.file_index,
-                        p.file_count,
-                        tot as f64 / 1_048_576.0
-                    )
-                } else {
-                    format!("Downloading ({}/{}) {mb:.0} MB", p.file_index, p.file_count)
-                }
-            });
+        self.compose.gen_fill_downloading = self.gen_fill_download_progress.as_ref().map(|p| {
+            let mb = p.bytes_downloaded as f64 / 1_048_576.0;
+            if let Some(tot) = p.total_bytes.filter(|&t| t > 0) {
+                format!(
+                    "Downloading ({}/{}) {mb:.0}/{:.0} MB",
+                    p.file_index,
+                    p.file_count,
+                    tot as f64 / 1_048_576.0
+                )
+            } else {
+                format!("Downloading ({}/{}) {mb:.0} MB", p.file_index, p.file_count)
+            }
+        });
         let gpu_pair = self.render_state.as_ref().map(|rs| (&rs.device, &rs.queue));
         self.compose.modal_open = self.any_modal_open();
         let compose_out = self.compose.show(&ctx, ui, gpu_pair);
@@ -7607,7 +7603,7 @@ impl RawrApp {
             .short_label()
             .map(|label| tr_format!("SOFT PROOF: {0}{1}", label, paper_suffix));
         match (proof, self.gamut_warning) {
-            (Some(proof), true) => Some(format!("{proof}  Â·  {}", tr("GAMUT WARNING"))),
+            (Some(proof), true) => Some(format!("{proof}  ·  {}", tr("GAMUT WARNING"))),
             (None, true) => Some(tr("GAMUT WARNING").to_owned()),
             (proof, false) => proof,
         }
@@ -16711,7 +16707,7 @@ mod tests {
             app.compose.doc.layers[index].name = "Summer {1}".to_owned();
             app.compose.duplicate_selected_layer();
             assert_eq!(app.compose.doc.layers[index + 1].name, "Summer {1} Kopie");
-            for (code, expected) in [("ja", "æ—¥æœ¬èªž"), ("uk", "Ð£ÐºÑ€Ð°Ñ—Ð½ÑÑŒÐºÐ°"), ("en", "English")]
+            for (code, expected) in [("ja", "日本語"), ("uk", "Українська"), ("en", "English")]
             {
                 app.prefs.language = Some(code.to_owned());
                 app.apply_language(&ctx);
@@ -17378,11 +17374,11 @@ mod tests {
     fn people_mask_status_localizes_the_part_and_person_number() {
         crate::i18n::select(Some("ja"));
         let label = RawrApp::people_mask_label(PeopleMaskPart::FaceSkin, Some(1));
-        assert!(label.contains("é¡”ã®è‚Œ"));
+        assert!(label.contains("顔の肌"));
         assert!(label.contains(&tr_format!("Person {0}", 2)));
         assert_eq!(
             RawrApp::people_mask_label(PeopleMaskPart::FaceSkin, None),
-            "é¡”ã®è‚Œ"
+            "顔の肌"
         );
         crate::i18n::select(Some("en"));
     }
@@ -20384,6 +20380,63 @@ mod tests {
     }
 
     #[test]
+    fn no_utf8_mojibake_in_workspace_sources() {
+        // Guard against Windows-1252/ANSI double-encoding of UTF-8 source files (for example
+        // from PowerShell 5.1 Get-Content/Set-Content without explicit UTF-8 encoding).
+        const MOJIBAKE_PATTERNS: [&str; 4] = [
+            "\u{00C2}\u{00B7}",         // double-encoded middle dot
+            "\u{00E2}\u{20AC}\u{2014}", // double-encoded em dash
+            "\u{00E2}\u{20AC}\u{2013}", // double-encoded en dash
+            "\u{00E2}\u{20AC}\u{00A2}", // double-encoded bullet
+        ];
+
+        fn scan_dir(dir: &Path) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    scan_dir(&path);
+                } else if matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("rs" | "wgsl")
+                ) {
+                    let content = std::fs::read_to_string(&path).expect("read UTF-8 source file");
+                    for (line_idx, line) in content.lines().enumerate() {
+                        for pat in MOJIBAKE_PATTERNS {
+                            assert!(
+                                !line.contains(pat),
+                                "UTF-8 mojibake sequence found in {}:{}",
+                                path.display(),
+                                line_idx + 1
+                            );
+                        }
+                        if let Some(c1) = line
+                            .chars()
+                            .find(|&c| ('\u{0080}'..='\u{009F}').contains(&c))
+                        {
+                            panic!(
+                                "Unexpected C1 control char U+{:04X} (likely UTF-8 mojibake) in {}:{}",
+                                c1 as u32,
+                                path.display(),
+                                line_idx + 1
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root");
+        scan_dir(&workspace_root.join("crates"));
+        scan_dir(&workspace_root.join("shaders"));
+    }
+
+    #[test]
     fn quick_collection_toggle_shortcuts_and_filter_lock() {
         test_app("quick_collection_and_filter_lock", |app, folder| {
             let ctx = Context::default();
@@ -21721,8 +21774,9 @@ mod tests {
                 !app.export.open,
                 "Escape/close_top_modal must hide export window even while export runs in background"
             );
-            // Wait for background export worker to finish before tempdir cleanup.
-            let deadline = Instant::now() + Duration::from_secs(15);
+            // Wait for background export worker to finish before tempdir cleanup
+            // (allow extra headroom for software adapters like Windows WARP in CI).
+            let deadline = Instant::now() + Duration::from_secs(60);
             while app.export.is_running() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }

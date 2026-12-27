@@ -270,16 +270,26 @@ fn apply_spots(uv: vec2<f32>, base_col: vec3<f32>) -> vec3<f32> {
             if (is_heal) {
                 // Seamless illumination-matched healing: match average ring color around target vs source
                 let ring_off = radius * 1.15;
-                let off_x = vec2<f32>(ring_off / aspect, 0.0);
-                let off_y = vec2<f32>(0.0, ring_off);
-                let tgt_ring = 0.25 * (
-                    sample_optics_rgb(tgt + off_x) + sample_optics_rgb(tgt - off_x) +
-                    sample_optics_rgb(tgt + off_y) + sample_optics_rgb(tgt - off_y)
+                let ring_offsets = array<vec2<f32>, 4>(
+                    vec2<f32>(ring_off / aspect, 0.0),
+                    vec2<f32>(-ring_off / aspect, 0.0),
+                    vec2<f32>(0.0, ring_off),
+                    vec2<f32>(0.0, -ring_off),
                 );
-                let src_ring = 0.25 * (
-                    sample_optics_rgb(source + off_x) + sample_optics_rgb(source - off_x) +
-                    sample_optics_rgb(source + off_y) + sample_optics_rgb(source - off_y)
-                );
+                var tgt_ring = vec3<f32>(0.0);
+                var src_ring = vec3<f32>(0.0);
+                for (var k: u32 = 0u; k < 8u; k = k + 1u) {
+                    let off = ring_offsets[k & 3u];
+                    let sample_uv = select(source + off, tgt + off, k < 4u);
+                    let ring_col = sample_optics_rgb(sample_uv);
+                    if (k < 4u) {
+                        tgt_ring += ring_col;
+                    } else {
+                        src_ring += ring_col;
+                    }
+                }
+                tgt_ring *= 0.25;
+                src_ring *= 0.25;
                 let ratio = clamp((tgt_ring + vec3<f32>(0.01)) / (src_ring + vec3<f32>(0.01)), vec3<f32>(0.35), vec3<f32>(2.8));
                 patch_col = src_col * ratio;
             }
@@ -291,7 +301,7 @@ fn apply_spots(uv: vec2<f32>, base_col: vec3<f32>) -> vec3<f32> {
 
 // Shared 20x20 workgroup tile (16x16 interior + 2px halo) caching post-spot optics RGB
 // so the 5x5 bilateral denoise reads healed neighbors and avoids 25x redundant texture gathers.
-var<workgroup> tile: array<vec3<f32>, 400>;
+var<workgroup> tile: array<vec4<f32>, 400>;
 
 @compute @workgroup_size(16, 16, 1)
 fn main(
@@ -320,17 +330,23 @@ fn main(
             let gx = clamp(wg_origin.x + tx - 2, 0, max_x);
             let gy = clamp(wg_origin.y + ty - 2, 0, max_y);
             let tuv = (vec2<f32>(f32(gx), f32(gy)) + vec2<f32>(0.5)) * inv_size;
-            tile[idx] = apply_spots(tuv, sample_optics_rgb(tuv));
+            tile[idx] = vec4<f32>(apply_spots(tuv, sample_optics_rgb(tuv)), 0.0);
         }
-        workgroupBarrier();
+    }
 
-        if (gid.x >= params.width || gid.y >= params.height) {
-            return;
-        }
+    // Keep workgroupBarrier() in unconditional top-level control flow: Windows DX12 WARP
+    // (d3d10warp.dll) crashes with STATUS_ACCESS_VIOLATION when GroupMemoryBarrierWithGroupSync
+    // is emitted inside a conditional branch.
+    workgroupBarrier();
 
+    if (gid.x >= params.width || gid.y >= params.height) {
+        return;
+    }
+
+    if (do_denoise) {
         let lx = i32(lid.x) + 2;
         let ly = i32(lid.y) + 2;
-        var center = tile[ly * 20 + lx];
+        var center = tile[ly * 20 + lx].rgb;
 
         let center_y = luma2020(center);
         let sigma_l = max(0.015 + dn_luma * 0.14 * max(center_y, 0.05), 0.005);
@@ -346,7 +362,7 @@ fn main(
             for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {
                 let d2 = f32(dx * dx + dy * dy);
                 let sp_w = exp(-d2 * 0.18);
-                let sample_c = tile[row_off + (lx + dx)];
+                let sample_c = tile[row_off + (lx + dx)].rgb;
                 let ny = luma2020(sample_c);
                 let diff_y = abs(ny - center_y);
 
@@ -368,10 +384,6 @@ fn main(
         center = max(final_chroma * filtered_y, vec3<f32>(0.0));
 
         textureStore(out_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(center, 1.0));
-        return;
-    }
-
-    if (gid.x >= params.width || gid.y >= params.height) {
         return;
     }
 

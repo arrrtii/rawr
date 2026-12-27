@@ -236,7 +236,7 @@ pub enum DenoisePipelineKind {
     /// True pre-demosaic 4-channel packed Bayer RGGB `[1, 4, 512, 512] -> [1, 3, 1024, 1024]`
     /// joint demosaic + denoise with per-tile least-squares gain recovery (RawNIND / Okeinla Bayer).
     PackedBayerJointDemosaic,
-    /// Scene-linear Rec.2020 RGB `[1, 3, 512, 512]` with per-tile gain matching (Okeinla Linear â€”
+    /// Scene-linear Rec.2020 RGB `[1, 3, 512, 512]` with per-tile gain matching (Okeinla Linear —
     /// supports Bayer, Fuji X-Trans, and linear DNGs).
     LinearRec2020GainMatched,
     /// Post-demosaic sRGB `[0, 1]` tiled restoration (SCUNet-GAN / NAFNet-SIDD / SCUNet-PSNR).
@@ -250,23 +250,23 @@ pub enum DenoiseModelId {
     /// Automatic: picks the best installed RAW-native / ONNX model for the active photo, else Built-in NLM.
     #[default]
     Auto,
-    /// RawForge TreeNet Heavy (~21 MB FP16, MIT) â€” Linear Rec.2020 + ISO-conditioned (Recommended).
+    /// RawForge TreeNet Heavy (~21 MB FP16, MIT) — Linear Rec.2020 + ISO-conditioned (Recommended).
     RawForgeTreeNetHeavy,
-    /// RawForge TreeNet Standard (~10 MB FP16, MIT) â€” Fast Linear Rec.2020 + ISO-conditioned.
+    /// RawForge TreeNet Standard (~10 MB FP16, MIT) — Fast Linear Rec.2020 + ISO-conditioned.
     RawForgeTreeNet,
-    /// RawForge TreeNet Light (~1.5 MB FP16, MIT) â€” Instant Linear Rec.2020 + ISO-conditioned.
+    /// RawForge TreeNet Light (~1.5 MB FP16, MIT) — Instant Linear Rec.2020 + ISO-conditioned.
     RawForgeTreeNetLight,
-    /// RawNIND Bayer UtNet2 (~31 MB FP32, GPL-3.0) â€” True pre-demosaic Bayer joint demosaic+denoise.
+    /// RawNIND Bayer UtNet2 (~31 MB FP32, GPL-3.0) — True pre-demosaic Bayer joint demosaic+denoise.
     RawNindBayer,
-    /// Okeinla 1.2 Bayer (~112 MB FP32, GPL-3.0) â€” NAFNet pre-demosaic Bayer joint demosaic+denoise.
+    /// Okeinla 1.2 Bayer (~112 MB FP32, GPL-3.0) — NAFNet pre-demosaic Bayer joint demosaic+denoise.
     OkeinlaBayerV12,
-    /// Okeinla 1.2 Linear (~112 MB FP32, GPL-3.0) â€” NAFNet Linear Rec.2020 (X-Trans + Bayer).
+    /// Okeinla 1.2 Linear (~112 MB FP32, GPL-3.0) — NAFNet Linear Rec.2020 (X-Trans + Bayer).
     OkeinlaLinearV12,
-    /// SCUNet-GAN (~87 MB FP32, Apache-2.0) â€” Perceptual GAN sRGB denoiser with crisp texture.
+    /// SCUNet-GAN (~87 MB FP32, Apache-2.0) — Perceptual GAN sRGB denoiser with crisp texture.
     ScunetGan,
-    /// NAFNet-SIDD-width64 (~446 MB FP32, MIT) â€” Heavy sRGB denoiser.
+    /// NAFNet-SIDD-width64 (~446 MB FP32, MIT) — Heavy sRGB denoiser.
     NafnetSiddW64,
-    /// SCUNet-PSNR (~87 MB FP32, Apache-2.0) â€” Smooth sRGB PSNR denoiser.
+    /// SCUNet-PSNR (~87 MB FP32, Apache-2.0) — Smooth sRGB PSNR denoiser.
     ScunetPsnr,
     /// Built-in pure-Rust offline Non-Local Means denoiser (always available, zero download).
     BuiltinNlm,
@@ -344,15 +344,15 @@ impl DenoiseModelId {
     pub fn badge(self) -> &'static str {
         match self {
             Self::Auto => "Auto",
-            Self::RawForgeTreeNetHeavy => "RAW FP16 Â· Best",
-            Self::RawForgeTreeNet => "RAW FP16 Â· Fast",
-            Self::RawForgeTreeNetLight => "RAW FP16 Â· Instant",
-            Self::RawNindBayer => "Bayer Joint Â· Fast",
-            Self::OkeinlaBayerV12 => "Bayer Joint Â· HQ",
-            Self::OkeinlaLinearV12 => "Linear RAW Â· X-Trans",
-            Self::ScunetGan => "sRGB Â· Crisp",
-            Self::NafnetSiddW64 => "sRGB Â· Heavy",
-            Self::ScunetPsnr => "sRGB Â· Smooth",
+            Self::RawForgeTreeNetHeavy => "RAW FP16 · Best",
+            Self::RawForgeTreeNet => "RAW FP16 · Fast",
+            Self::RawForgeTreeNetLight => "RAW FP16 · Instant",
+            Self::RawNindBayer => "Bayer Joint · Fast",
+            Self::OkeinlaBayerV12 => "Bayer Joint · HQ",
+            Self::OkeinlaLinearV12 => "Linear RAW · X-Trans",
+            Self::ScunetGan => "sRGB · Crisp",
+            Self::NafnetSiddW64 => "sRGB · Heavy",
+            Self::ScunetPsnr => "sRGB · Smooth",
             Self::BuiltinNlm => "Offline",
         }
     }
@@ -477,7 +477,7 @@ impl GenerativeFillModelId {
     /// Short human-readable label for UI display.
     pub fn label(self) -> &'static str {
         match self {
-            Self::OnnxRealisticVisionV51 => "Realistic Vision V5.1 Inpaint (ONNX Â· Default)",
+            Self::OnnxRealisticVisionV51 => "Realistic Vision V5.1 Inpaint (ONNX · Default)",
             Self::SdCppFlux1FillQ4 => "FLUX.1 Fill Q4 GGUF (Optional HQ)",
         }
     }
@@ -485,8 +485,8 @@ impl GenerativeFillModelId {
     /// Short capability badge for menus and status readouts.
     pub fn badge(self) -> &'static str {
         match self {
-            Self::OnnxRealisticVisionV51 => "ONNX Â· ~2.0 GB",
-            Self::SdCppFlux1FillQ4 => "GGUF HQ Â· ~9.8 GB",
+            Self::OnnxRealisticVisionV51 => "ONNX · ~2.0 GB",
+            Self::SdCppFlux1FillQ4 => "GGUF HQ · ~9.8 GB",
         }
     }
 }
@@ -1243,7 +1243,7 @@ impl ModelManager {
                 name: "Okeinla 1.2 Linear (Rec.2020)".to_owned(),
                 filename: "okeinla_linear_v1_2.onnx".to_owned(),
                 approx_size_mb: 112,
-                description: "NAFNet denoiser operating in demosaiced Linear Rec.2020 â€” ideal for Fuji X-Trans, Linear DNGs, and Bayer RAWs.".to_owned(),
+                description: "NAFNet denoiser operating in demosaiced Linear Rec.2020 — ideal for Fuji X-Trans, Linear DNGs, and Bayer RAWs.".to_owned(),
                 download_url: "https://huggingface.co/AyedaOk/rawlab-models/resolve/main/models/rawdenoise-okeinla-linear-v1.2/1.2/model_linear.onnx".to_owned(),
                 pipeline: DenoisePipelineKind::LinearRec2020GainMatched,
                 tile_size: 512,
@@ -1552,8 +1552,7 @@ impl ModelManager {
     ///   Q4_K_S GGUF + CLIP-L + T5-XXL Q4 + VAE (~9.8 GB) powered by an optional on-demand
     ///   `stable-diffusion.cpp` (`sd-cli`) runtime binary downloaded into `models_dir`.
     pub fn generative_fill_catalog() -> Vec<GenerativeFillModelSpec> {
-        const RV_BASE: &str =
-            "https://huggingface.co/RanaLLC/Realistic_Vision_V5.1-inpainting-onnx-fp16/resolve/main";
+        const RV_BASE: &str = "https://huggingface.co/RanaLLC/Realistic_Vision_V5.1-inpainting-onnx-fp16/resolve/main";
         vec![
             GenerativeFillModelSpec {
                 id: GenerativeFillModelId::OnnxRealisticVisionV51,
@@ -2635,9 +2634,12 @@ fn extract_zip_to_dir(archive_path: &Path, dest_dir: &Path) -> Result<(), AiErro
     })?;
 
     let cd_entries = u16::from_le_bytes([data[eocd + 10], data[eocd + 11]]) as usize;
-    let cd_offset =
-        u32::from_le_bytes([data[eocd + 16], data[eocd + 17], data[eocd + 18], data[eocd + 19]])
-            as usize;
+    let cd_offset = u32::from_le_bytes([
+        data[eocd + 16],
+        data[eocd + 17],
+        data[eocd + 18],
+        data[eocd + 19],
+    ]) as usize;
 
     let mut cursor = cd_offset;
     for _ in 0..cd_entries {
@@ -2666,8 +2668,8 @@ fn extract_zip_to_dir(archive_path: &Path, dest_dir: &Path) -> Result<(), AiErro
         if cursor + 46 + name_len > data.len() {
             return Err(AiError::InvalidModel("Truncated ZIP entry name".to_owned()));
         }
-        let entry_name = String::from_utf8_lossy(&data[cursor + 46..cursor + 46 + name_len])
-            .replace('\\', "/");
+        let entry_name =
+            String::from_utf8_lossy(&data[cursor + 46..cursor + 46 + name_len]).replace('\\', "/");
         cursor += 46 + name_len + extra_len + comment_len;
 
         // Sanitize path against Zip Slip traversal.
@@ -2799,7 +2801,8 @@ mod tests {
         );
 
         // Populate all ONNX pack files and verify installation + resolution + deletion.
-        let onnx_spec = ModelManager::generative_fill_spec(GenerativeFillModelId::OnnxRealisticVisionV51);
+        let onnx_spec =
+            ModelManager::generative_fill_spec(GenerativeFillModelId::OnnxRealisticVisionV51);
         let onnx_dir = mgr.generative_fill_dir(GenerativeFillModelId::OnnxRealisticVisionV51);
         for f in &onnx_spec.files {
             let p = onnx_dir.join(&f.relative_path);

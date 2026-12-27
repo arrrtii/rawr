@@ -2444,15 +2444,13 @@ impl ComposeWorkspaceState {
                 {
                     out.request_content_aware_fill = true;
                 }
-                let gf_btn = egui::Button::new(
-                    RichText::new(tr("Gen Fill"))
-                        .size(10.0)
-                        .color(if self.gen_fill_bar_open {
-                            Color32::WHITE
-                        } else {
-                            theme::TEXT_PRIMARY
-                        }),
-                )
+                let gf_btn = egui::Button::new(RichText::new(tr("Gen Fill")).size(10.0).color(
+                    if self.gen_fill_bar_open {
+                        Color32::WHITE
+                    } else {
+                        theme::TEXT_PRIMARY
+                    },
+                ))
                 .fill(if self.gen_fill_bar_open {
                     theme::ACCENT_INDIGO
                 } else {
@@ -2461,7 +2459,9 @@ impl ComposeWorkspaceState {
                 .small();
                 if ui
                     .add(gf_btn)
-                    .on_hover_text(tr("AI Generative Fill (prompted fill inside active selection)"))
+                    .on_hover_text(tr(
+                        "AI Generative Fill (prompted fill inside active selection)",
+                    ))
                     .clicked()
                 {
                     self.gen_fill_bar_open = !self.gen_fill_bar_open;
@@ -3481,14 +3481,13 @@ impl ComposeWorkspaceState {
                                                     layer_kind_tag(&layer.kind)
                                                 };
                                                 ui.label(
-                                                    RichText::new(tag)
-                                                        .monospace()
-                                                        .size(9.0)
-                                                        .color(if selected {
+                                                    RichText::new(tag).monospace().size(9.0).color(
+                                                        if selected {
                                                             theme::TEXT_ON_SELECTED
                                                         } else {
                                                             theme::TEXT_MUTED
-                                                        }),
+                                                        },
+                                                    ),
                                                 );
                                                 if layer.mask.is_some()
                                                     && ui
@@ -5063,7 +5062,9 @@ impl ComposeWorkspaceState {
             }
             if ui
                 .add_enabled(has_sel, egui::Button::new(tr("Gen Fill")).small())
-                .on_hover_text(tr("Open AI Generative Fill prompt bar for active selection"))
+                .on_hover_text(tr(
+                    "Open AI Generative Fill prompt bar for active selection",
+                ))
                 .clicked()
             {
                 self.gen_fill_bar_open = true;
@@ -8319,8 +8320,7 @@ impl ComposeWorkspaceState {
                     .desired_width(prompt_w)
                     .hint_text(tr("Describe fill (or leave empty to remove)...")),
             );
-            let enter_pressed =
-                prompt_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let enter_pressed = prompt_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
             let effective_model = self.effective_gen_fill_model();
             let sel_label = match self.gen_fill_model {
@@ -8366,21 +8366,27 @@ impl ComposeWorkspaceState {
                         }
                     });
                 if !self.gen_fill_host_summary.is_empty() {
-                    combo
-                        .response
-                        .on_hover_text(&self.gen_fill_host_summary);
+                    combo.response.on_hover_text(&self.gen_fill_host_summary);
                 }
             });
 
             // Variations count (1..=4) & Steps
             ui.add_enabled_ui(!self.gen_fill_running, |ui| {
-                ui.label(RichText::new(tr("Vars")).size(10.0).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(tr("Vars"))
+                        .size(10.0)
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.add(
                     egui::DragValue::new(&mut self.gen_fill_variations)
                         .range(1..=4)
                         .speed(0.1),
                 );
-                ui.label(RichText::new(tr("Steps")).size(10.0).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new(tr("Steps"))
+                        .size(10.0)
+                        .color(theme::TEXT_MUTED),
+                );
                 ui.add(
                     egui::DragValue::new(&mut self.gen_fill_steps)
                         .range(4..=40)
@@ -8392,10 +8398,7 @@ impl ComposeWorkspaceState {
             let prompt_empty = self.gen_fill_prompt.trim().is_empty();
 
             if self.gen_fill_running {
-                let prog = self
-                    .gen_fill_progress
-                    .as_deref()
-                    .unwrap_or("Generating...");
+                let prog = self.gen_fill_progress.as_deref().unwrap_or("Generating...");
                 ui.label(
                     RichText::new(prog)
                         .size(10.0)
@@ -8415,11 +8418,10 @@ impl ComposeWorkspaceState {
                     GenerativeFillModelId::OnnxRealisticVisionV51 => tr("Download ONNX (~2 GB)"),
                     GenerativeFillModelId::SdCppFlux1FillQ4 => tr("Download FLUX HQ (~9.8 GB)"),
                 };
-                let dl_btn = egui::Button::new(
-                    RichText::new(dl_lbl).size(10.0).color(Color32::WHITE),
-                )
-                .fill(theme::ACCENT_INDIGO)
-                .small();
+                let dl_btn =
+                    egui::Button::new(RichText::new(dl_lbl).size(10.0).color(Color32::WHITE))
+                        .fill(theme::ACCENT_INDIGO)
+                        .small();
                 if ui
                     .add(dl_btn)
                     .on_hover_text(tr(

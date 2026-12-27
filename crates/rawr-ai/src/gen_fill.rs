@@ -14,9 +14,7 @@
 use crate::host_spec::{GenerativeFillAutoProfile, HostHardwareSpec};
 use crate::inpaint::inpaint_object_removal;
 use crate::masks::box_blur;
-use crate::models::{
-    AiError, GenerativeFillBackend, GenerativeFillModelId, ModelManager,
-};
+use crate::models::{AiError, GenerativeFillBackend, GenerativeFillModelId, ModelManager};
 use rayon::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -181,12 +179,14 @@ pub fn generative_fill(
         request.model_id
     };
 
-    let spec = models.resolve_generative_fill(preferred_model).ok_or_else(|| {
-        AiError::InvalidModel(format!(
-            "{} is not installed yet. Download it from AI Models or the Generative Fill bar.",
-            preferred_model.label()
-        ))
-    })?;
+    let spec = models
+        .resolve_generative_fill(preferred_model)
+        .ok_or_else(|| {
+            AiError::InvalidModel(format!(
+                "{} is not installed yet. Download it from AI Models or the Generative Fill bar.",
+                preferred_model.label()
+            ))
+        })?;
 
     // Resample selection mask to full image resolution and compute a generous context ROI
     // so diffusion understands surrounding scene lighting, horizon, and perspective.
@@ -981,11 +981,7 @@ impl DpmPlusPlus2MKarrasScheduler {
             let r = self.prev_h / h.max(1e-6);
             let c1 = 1.0 + 0.5 / r;
             let c2 = 0.5 / r;
-            for ((x, &d_cur), &d_prev) in sample
-                .iter_mut()
-                .zip(x0_pred.iter())
-                .zip(prev_d.iter())
-            {
+            for ((x, &d_cur), &d_prev) in sample.iter_mut().zip(x0_pred.iter()).zip(prev_d.iter()) {
                 let d_bar = c1 * d_cur - c2 * d_prev;
                 *x = sigma_ratio * (*x) - alpha_next * exp_neg_h_minus_1 * d_bar;
             }
@@ -1068,9 +1064,7 @@ fn gen_fill_cache() -> &'static Mutex<Option<CachedGenFillPack>> {
 /// Drops the cached Generative Fill ONNX sessions if idle for at least `max_idle`.
 #[cfg(feature = "onnx")]
 pub(crate) fn evict_idle_gen_fill_sessions(max_idle: Duration) -> usize {
-    let mut guard = gen_fill_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = gen_fill_cache().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(pack) = guard.as_ref()
         && pack.last_used.elapsed() >= max_idle
     {
@@ -1084,9 +1078,7 @@ pub(crate) fn evict_idle_gen_fill_sessions(max_idle: Duration) -> usize {
 /// Immediately drops all cached Generative Fill ONNX sessions to release VRAM/RAM.
 #[cfg(feature = "onnx")]
 pub(crate) fn clear_gen_fill_sessions() -> usize {
-    let mut guard = gen_fill_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut guard = gen_fill_cache().lock().unwrap_or_else(|p| p.into_inner());
     usize::from(guard.take().is_some())
 }
 
@@ -1113,9 +1105,7 @@ fn run_onnx_inpaint_pipeline(
     cancel: &AtomicBool,
     on_progress: &mut impl FnMut(GenerativeFillProgress),
 ) -> RoiVariantsResult {
-    use crate::onnx_engine::{
-        build_session_from_file, create_typed_tensor, extract_tensor_as_f32,
-    };
+    use crate::onnx_engine::{build_session_from_file, create_typed_tensor, extract_tensor_as_f32};
 
     const VAE_SCALE: f32 = 0.18215;
 
@@ -1129,12 +1119,8 @@ fn run_onnx_inpaint_pipeline(
     let lat_h = model_h / 8;
     let lat_hw = lat_w * lat_h;
 
-    let mut cache_guard = gen_fill_cache()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let need_load = cache_guard
-        .as_ref()
-        .is_none_or(|c| c.pack_dir != pack_dir);
+    let mut cache_guard = gen_fill_cache().lock().unwrap_or_else(|p| p.into_inner());
+    let need_load = cache_guard.as_ref().is_none_or(|c| c.pack_dir != pack_dir);
     if need_load {
         *cache_guard = None;
         on_progress(GenerativeFillProgress {
@@ -1148,13 +1134,11 @@ fn run_onnx_inpaint_pipeline(
             &pack_dir.join("tokenizer/vocab.json"),
             &pack_dir.join("tokenizer/merges.txt"),
         )?;
-        let (text_encoder, _) =
-            build_session_from_file(&pack_dir.join("text_encoder/model.onnx"))?;
+        let (text_encoder, _) = build_session_from_file(&pack_dir.join("text_encoder/model.onnx"))?;
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
-        let (vae_encoder, _) =
-            build_session_from_file(&pack_dir.join("vae_encoder/model.onnx"))?;
+        let (vae_encoder, _) = build_session_from_file(&pack_dir.join("vae_encoder/model.onnx"))?;
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
@@ -1162,8 +1146,7 @@ fn run_onnx_inpaint_pipeline(
         if cancel.load(Ordering::Acquire) {
             return Err(AiError::Cancelled);
         }
-        let (vae_decoder, _) =
-            build_session_from_file(&pack_dir.join("vae_decoder/model.onnx"))?;
+        let (vae_decoder, _) = build_session_from_file(&pack_dir.join("vae_decoder/model.onnx"))?;
         *cache_guard = Some(CachedGenFillPack {
             pack_dir: pack_dir.to_path_buf(),
             tokenizer,
@@ -1272,8 +1255,11 @@ fn run_onnx_inpaint_pipeline(
         .ok_or_else(|| AiError::Inference("VAE encoder has no inputs".to_owned()))?
         .dtype()
         .clone();
-    let vae_enc_tensor =
-        create_typed_tensor(&vae_enc_dtype, vec![1, 3, model_h, model_w], masked_img_nchw)?;
+    let vae_enc_tensor = create_typed_tensor(
+        &vae_enc_dtype,
+        vec![1, 3, model_h, model_w],
+        masked_img_nchw,
+    )?;
     let vae_enc_out = pack
         .vae_encoder
         .run(vec![(vae_enc_in_name, vae_enc_tensor)])
@@ -1503,7 +1489,11 @@ fn run_sdcpp_flux_fill_pipeline(
             return Err(AiError::Cancelled);
         }
 
-        let mode_note = if offload_to_cpu { "low-VRAM" } else { "full GPU" };
+        let mode_note = if offload_to_cpu {
+            "low-VRAM"
+        } else {
+            "full GPU"
+        };
         on_progress(GenerativeFillProgress {
             variation_index: 1,
             variation_count: num_variations,
@@ -1638,7 +1628,13 @@ fn run_sdcpp_flux_fill_pipeline(
             let (ow, oh) = decoded.dimensions();
             let model_rgb: Vec<[f32; 3]> = decoded
                 .pixels()
-                .map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0])
+                .map(|p| {
+                    [
+                        p[0] as f32 / 255.0,
+                        p[1] as f32 / 255.0,
+                        p[2] as f32 / 255.0,
+                    ]
+                })
                 .collect();
             let filled_roi = resize_rgb_bicubic(&model_rgb, ow as usize, oh as usize, roi_w, roi_h);
             roi_results.push((seed, filled_roi));
@@ -1690,8 +1686,9 @@ fn write_mask_png(path: &Path, mask: &[f32], w: u32, h: u32) -> Result<(), AiErr
         .collect();
     let img = image::GrayImage::from_raw(w, h, raw)
         .ok_or_else(|| AiError::Inference("Failed to construct mask PNG buffer".to_owned()))?;
-    img.save(path)
-        .map_err(|e| AiError::Inference(format!("Failed to write mask PNG {}: {e}", path.display())))
+    img.save(path).map_err(|e| {
+        AiError::Inference(format!("Failed to write mask PNG {}: {e}", path.display()))
+    })
 }
 
 #[cfg(test)]

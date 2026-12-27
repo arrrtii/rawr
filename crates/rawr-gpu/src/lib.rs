@@ -4132,21 +4132,34 @@ impl HeadlessGpu {
     }
 
     pub fn with_lens_db(lens_db: Arc<LensDatabase>) -> Result<Self, GpuError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        }))
-        .or_else(|_| {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::from_env().unwrap_or(desc.backends);
+        let instance = wgpu::Instance::new(desc);
+        let force_fallback = std::env::var_os("RAWR_FORCE_FALLBACK_ADAPTER")
+            .is_some_and(|v| !v.is_empty() && v != "0");
+        let adapter = if force_fallback {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::LowPower,
                 compatible_surface: None,
                 force_fallback_adapter: true,
                 apply_limit_buckets: false,
             }))
-        })
+        } else {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+            .or_else(|_| {
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::LowPower,
+                    compatible_surface: None,
+                    force_fallback_adapter: true,
+                    apply_limit_buckets: false,
+                }))
+            })
+        }
         .map_err(|_| GpuError::NoAdapter)?;
 
         let info = adapter.get_info();
@@ -7461,5 +7474,44 @@ LUT_3D_SIZE 2
             (healed_39[0] - healed_39[1]).abs() < 0.02 && (healed_39[0] - clean_px[0]).abs() < 0.02,
             "spot #39 (>32) must dynamically resize spots buffer and heal cleanly: spot39={healed_39:?} clean={clean_px:?}"
         );
+    }
+
+    #[test]
+    fn wgsl_workgroup_barriers_are_top_level_for_dx12_warp_safety() {
+        // Windows DX12 WARP (Microsoft Basic Render Driver, used by headless CI) crashes with
+        // STATUS_ACCESS_VIOLATION in d3d10warp.dll when workgroupBarrier()/storageBarrier() is
+        // emitted inside a conditional or loop block. Enforce top-level (brace depth == 1)
+        // barriers across all embedded WGSL shaders.
+        let shaders = [
+            ("demosaic.wgsl", EMBEDDED_DEMOSAIC_WGSL),
+            ("optics_denoise.wgsl", EMBEDDED_OPTICS_DENOISE_WGSL),
+            ("pyramid.wgsl", EMBEDDED_PYRAMID_WGSL),
+            ("develop.wgsl", EMBEDDED_DEVELOP_WGSL),
+            ("histogram.wgsl", EMBEDDED_HISTOGRAM_WGSL),
+            ("viewport.wgsl", EMBEDDED_VIEWPORT_WGSL),
+        ];
+
+        for (name, src) in shaders {
+            let mut brace_depth: i32 = 0;
+            for (line_idx, raw_line) in src.lines().enumerate() {
+                let code = raw_line.split("//").next().unwrap_or("");
+                if code.contains("workgroupBarrier(") || code.contains("storageBarrier(") {
+                    assert_eq!(
+                        brace_depth,
+                        1,
+                        "{name}:{} places a workgroup/storage barrier at brace depth {brace_depth}; \
+                         keep barriers in unconditional top-level control flow for DX12 WARP compatibility",
+                        line_idx + 1,
+                    );
+                }
+                for ch in code.chars() {
+                    match ch {
+                        '{' => brace_depth += 1,
+                        '}' => brace_depth -= 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 }

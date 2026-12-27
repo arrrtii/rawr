@@ -171,6 +171,7 @@ impl HostHardwareSpec {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn silent_cmd(program: &str) -> std::process::Command {
     let mut cmd = std::process::Command::new(program);
     cmd.stdin(std::process::Stdio::null());
@@ -185,6 +186,7 @@ fn silent_cmd(program: &str) -> std::process::Command {
 
 /// Parses `nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits` output,
 /// selecting the GPU with the largest VRAM when multiple GPUs are present.
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn parse_nvidia_smi_csv(stdout: &str) -> Option<(String, u64)> {
     let mut best: Option<(String, u64)> = None;
     for line in stdout.lines() {
@@ -205,6 +207,7 @@ fn parse_nvidia_smi_csv(stdout: &str) -> Option<(String, u64)> {
     best
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn query_nvidia_smi() -> Option<(String, u64)> {
     let out = silent_cmd("nvidia-smi")
         .args([
@@ -291,7 +294,12 @@ fn probe_macos() -> HostHardwareSpec {
         .output()
         .ok()
         .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
         .map(|bytes| bytes / (1024 * 1024));
 
     let unified_memory = cfg!(target_arch = "aarch64");

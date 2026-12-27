@@ -9,9 +9,7 @@
 //! Set `RAWR_BENCH_HQ=1` to also benchmark the optional `SdCppFlux1FillQ4` (FLUX.1 Fill GGUF) pack.
 
 use image::{Rgb, RgbImage};
-use rawr_ai::{
-    GenerativeFillModelId, GenerativeFillRequest, ModelManager, generative_fill,
-};
+use rawr_ai::{GenerativeFillModelId, GenerativeFillRequest, ModelManager, generative_fill};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -310,9 +308,7 @@ fn benchmark_model(
     ];
 
     for (name, prompt, mask, num_vars, steps, seed) in cases {
-        println!(
-            "\n--- [{tag}] Case '{name}': {num_vars} vars, {steps} steps, image={w}x{h} ---"
-        );
+        println!("\n--- [{tag}] Case '{name}': {num_vars} vars, {steps} steps, image={w}x{h} ---");
         let req = GenerativeFillRequest {
             prompt: prompt.to_owned(),
             model_id,
@@ -324,34 +320,27 @@ fn benchmark_model(
         let t0 = Instant::now();
         let mut last_stage = String::new();
         let mut stage_start = Instant::now();
-        let res = generative_fill(
-            orig,
-            w,
-            h,
-            &mask,
-            w,
-            h,
-            &req,
-            mgr,
-            &cancel,
-            |p| {
-                if p.step <= 1 || p.step == p.total_steps || p.step % 5 == 0 {
-                    let stage_prefix = p.stage.split('·').next().unwrap_or(&p.stage).trim();
-                    if stage_prefix != last_stage {
-                        if !last_stage.is_empty() {
-                            println!(
-                                "  stage '{}' took {:.2}s",
-                                last_stage,
-                                stage_start.elapsed().as_secs_f32()
-                            );
-                        }
-                        last_stage = stage_prefix.to_owned();
-                        stage_start = Instant::now();
+        let res = generative_fill(orig, w, h, &mask, w, h, &req, mgr, &cancel, |p| {
+            if p.step <= 1 || p.step == p.total_steps || p.step % 5 == 0 {
+                let stage_prefix = p.stage.split('·').next().unwrap_or(&p.stage).trim();
+                if stage_prefix != last_stage {
+                    if !last_stage.is_empty() {
+                        println!(
+                            "  stage '{}' took {:.2}s",
+                            last_stage,
+                            stage_start.elapsed().as_secs_f32()
+                        );
                     }
-                    println!("  progress: {} ({:.2}s)", p.stage, t0.elapsed().as_secs_f32());
+                    last_stage = stage_prefix.to_owned();
+                    stage_start = Instant::now();
                 }
-            },
-        )
+                println!(
+                    "  progress: {} ({:.2}s)",
+                    p.stage,
+                    t0.elapsed().as_secs_f32()
+                );
+            }
+        })
         .expect("generative_fill failed");
 
         let total_s = t0.elapsed().as_secs_f32();
@@ -395,7 +384,10 @@ fn benchmark_model(
                 &res.variants[1].rgba16_srgb,
                 &mask,
             );
-            println!("  variation diversity (var1 vs var2 inside mask): {:.3}", diff01);
+            println!(
+                "  variation diversity (var1 vs var2 inside mask): {:.3}",
+                diff01
+            );
             assert!(
                 diff01 > 0.01,
                 "variations with distinct seeds should differ (diff={diff01:.4})"
@@ -452,7 +444,13 @@ fn bench_generative_fill_live() {
             t0.elapsed().as_secs_f32() * 1000.0,
             res.engine_label
         );
-        let m = evaluate_quality(w as usize, h as usize, &orig, &res.variants[0].rgba16_srgb, &mask);
+        let m = evaluate_quality(
+            w as usize,
+            h as usize,
+            &orig,
+            &res.variants[0].rgba16_srgb,
+            &mask,
+        );
         println!(
             "  outside_changed={} px, inside_delta={:.3}, luma_std={:.3}, seam_jump={:.3}",
             m.outside_changed_px, m.inside_mean_delta, m.inside_std_luma, m.seam_jump_rgb

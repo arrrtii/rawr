@@ -110,12 +110,14 @@ cargo test --workspace -- --test-threads=1
 
 ## Pull Request Checklist
 
-Before opening a pull request, please verify:
+Before opening a pull request or pushing to `main`, please verify (see also [AGENTS.md](AGENTS.md) for full CI & platform guidelines):
 
 1. **Formatting**: `cargo fmt --all -- --check`
-2. **Clippy (zero warnings)**: `cargo clippy --workspace --all-targets -- -D warnings`
+2. **Clippy (zero warnings)**: `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets -- -D warnings` (audit `#[cfg(target_os = ...)]` helpers so other OS targets do not hit `dead_code` warnings).
 3. **Tests**: `cargo test --workspace -- --test-threads=1`
-4. **ASCII UI strings**: `crates/rawr-app/src/` avoids unbundled Unicode symbols (verified automatically by `no_missing_unicode_glyphs_in_app_sources`).
+4. **Windows DX12 WARP shader safety**: When modifying `shaders/*.wgsl` or `crates/rawr-gpu`, keep `workgroupBarrier()` / `storageBarrier()` at unconditional top-level control flow and test on Windows with `RAWR_FORCE_FALLBACK_ADAPTER=1`.
+5. **UTF-8 & UI glyphs**: Keep all source files UTF-8 (no BOM; avoid Windows PowerShell 5.1 default ANSI encoding) and avoid unbundled Unicode symbols in `crates/rawr-app/src/` (verified automatically by `no_utf8_mojibake_in_workspace_sources` and `no_missing_unicode_glyphs_in_app_sources`).
+6. **CI vs. Releases**: Routine commits only run checks/tests in `.github/workflows/ci.yml`; release builds run only on explicit `v*.*.*` tags or manual `workflow_dispatch` via `.github/workflows/release.yml`.
 
 ---
 

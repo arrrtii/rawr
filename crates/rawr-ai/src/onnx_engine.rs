@@ -588,7 +588,9 @@ impl ModelSource<'_> {
 /// Builds a [`Session`] from an on-disk `.onnx` file, preferring GPU execution providers
 /// (`CUDA` when enabled -> `DirectML` on Windows / `WebGPU` (Metal) on macOS arm64 / `CoreML`
 /// on Intel macOS / `WebGPU` on Linux x86_64) with automatic graceful multi-threaded CPU fallback.
-pub(crate) fn build_session_from_file(path: &Path) -> Result<(Session, AiExecutionProvider), AiError> {
+pub(crate) fn build_session_from_file(
+    path: &Path,
+) -> Result<(Session, AiExecutionProvider), AiError> {
     let label = path.display().to_string();
     build_session_with_gpu_fallback(&label, ModelSource::File(path))
 }
