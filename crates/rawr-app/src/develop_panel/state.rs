@@ -114,6 +114,7 @@ pub(super) struct ModelStatusSnapshot {
     denoise_models: HashMap<DenoiseModelId, (bool, Option<u64>)>,
     resolved_denoise: HashMap<(DenoiseModelId, bool), Option<DenoiseModelId>>,
     gen_fill_models: HashMap<GenerativeFillModelId, (bool, Option<u64>)>,
+    flux_fill_remove_ready: bool,
 }
 
 /// UI-only transient state for the Develop inspector.
@@ -191,6 +192,9 @@ pub struct DevelopPanelState {
     pub red_eye_radius: f32,
     /// Active AI Content-Aware Remove brush radius (normalized image height fraction).
     pub remove_brush_radius: f32,
+    /// When `true` and FLUX.1 Fill Q4 is installed, runs two-stage Generative Object Removal
+    /// (`LaMa-512` structural erasure + `FLUX.1 Fill` texture refinement).
+    pub remove_use_generative_ai: bool,
     /// Strength for AI reflection removal (`0.0..=1.0`).
     pub reflection_remove_strength: f32,
     /// Whether an AI depth map is cached and ready for Lens Blur on the active photo.
@@ -280,6 +284,7 @@ impl Default for DevelopPanelState {
             selected_point_color: None,
             red_eye_radius: 0.018,
             remove_brush_radius: 0.035,
+            remove_use_generative_ai: true,
             reflection_remove_strength: 0.65,
             has_lens_blur_depth: false,
             reference_view_active: false,
@@ -330,6 +335,7 @@ impl DevelopPanelState {
             denoise_models: HashMap::with_capacity(DenoiseModelId::ALL_OPTIONS.len()),
             resolved_denoise: HashMap::with_capacity(DenoiseModelId::ALL_OPTIONS.len() * 2),
             gen_fill_models: HashMap::with_capacity(GenerativeFillModelId::ALL.len()),
+            flux_fill_remove_ready: self.model_manager.is_flux_fill_remove_ready(),
         };
 
         for tier in [ModelTier::Standard, ModelTier::NvidiaCuda] {
@@ -381,6 +387,10 @@ impl DevelopPanelState {
             .tier_models
             .get(&(kind, tier))
             .is_some_and(|&(installed, _)| installed)
+    }
+
+    pub(crate) fn cached_flux_fill_remove_ready(&self) -> bool {
+        self.model_status_cache.flux_fill_remove_ready
     }
 
     pub(super) fn cached_ready_capability_count(&self) -> usize {

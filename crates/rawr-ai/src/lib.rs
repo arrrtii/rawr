@@ -15,6 +15,7 @@ pub mod models;
 pub mod object_people;
 #[cfg(feature = "onnx")]
 pub mod onnx_engine;
+pub mod safety;
 pub mod upscale;
 
 pub use cache::{
@@ -41,7 +42,9 @@ pub use gen_fill::{
     generative_fill,
 };
 pub use host_spec::{GenerativeFillAutoProfile, HostHardwareSpec};
-pub use inpaint::{InpaintResult, inpaint_object_removal};
+pub use inpaint::{
+    InpaintResult, ObjectRemoveMode, inpaint_object_removal, inpaint_object_removal_with_options,
+};
 pub use masks::{
     AiMaskTarget, GeneratedMask, generate_semantic_mask, generate_semantic_mask_with_models,
 };
@@ -59,6 +62,10 @@ pub use object_people::{
     recompute_stale_ai_masks_for_recipe, union_generated_masks,
 };
 pub use rawr_core::ObjectPromptPoint;
+pub use safety::{
+    ImageSafetyScores, SAFETY_CHECKER_APPROX_MB, SAFETY_CHECKER_REL_PATH, SAFETY_CHECKER_URL,
+    check_rgb_image_safety, harden_negative_prompt, validate_prompt,
+};
 pub use upscale::super_resolution_2x;
 
 #[cfg(feature = "onnx")]

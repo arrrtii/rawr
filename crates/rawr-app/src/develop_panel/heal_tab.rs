@@ -321,6 +321,37 @@ fn render_ai_content_aware_remove(
                     };
                 }
             }
+            ui.add_space(4.0);
+            let flux_ready = state.cached_flux_fill_remove_ready();
+            let mut gen_ai = flux_ready && state.remove_use_generative_ai;
+            let gen_resp = ui.add_enabled(
+                flux_ready && state.ai_busy_label.is_none(),
+                egui::Checkbox::new(
+                    &mut gen_ai,
+                    egui::RichText::new("Generative AI (FLUX.1 Fill)")
+                        .size(10.5)
+                        .color(if flux_ready {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_MUTED
+                        }),
+                ),
+            );
+            if flux_ready {
+                if gen_resp
+                    .on_hover_text(
+                        "Two-stage removal: LaMa erases the object, then FLUX.1 Fill reconstructs crisp matching texture (~10-15s on GPU). Uncheck for fast LaMa-only removal.",
+                    )
+                    .changed()
+                {
+                    state.remove_use_generative_ai = gen_ai;
+                }
+            } else {
+                gen_resp.on_disabled_hover_text(
+                    "Download the optional HQ FLUX.1 Fill pack in AI Models to enable Generative AI texture refinement.",
+                );
+            }
+            ui.add_space(2.0);
             ui.label(
                 egui::RichText::new(tr(
                     "Paint over unwanted objects, then press Remove Object in the viewport bar.",

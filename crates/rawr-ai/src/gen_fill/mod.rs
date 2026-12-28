@@ -38,10 +38,10 @@ use postprocess::{
     composite_roi_feathered, enhance_sharpness_and_grain, match_border_color_subtly,
 };
 use roi::{compute_generative_roi, resample_mask_bilinear};
-use sdcpp_pipeline::run_sdcpp_flux_fill_pipeline;
+pub(crate) use sdcpp_pipeline::run_sdcpp_flux_fill_pipeline;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
-use tracing::info;
+use tracing::{info, warn};
 
 pub(super) type RoiVariantsResult = Result<(Vec<(u64, Vec<[f32; 3]>)>, String), AiError>;
 
@@ -147,6 +147,10 @@ pub fn generative_fill(
     }
 
     let prompt = request.prompt.trim();
+    // Layer 1: Pre-generation prompt safety check (blocks explicit/NSFW/undressing/gore
+    // prompts immediately before any model resolution or GPU compute).
+    crate::safety::validate_prompt(prompt)?;
+
     if prompt.is_empty() {
         // 1. Prefer LaMa-512 when installed (fast, sharp neural object removal).
         // 2. Otherwise, if a Generative Fill diffusion pack is installed, run it with a
@@ -166,6 +170,45 @@ pub fn generative_fill(
             });
             let res =
                 inpaint_object_removal(rgba16_srgb, width, height, mask_r8, mask_w, mask_h, models);
+            let safety_path = models.generative_fill_safety_path();
+            if safety_path.is_file() {
+                let full_mask =
+                    resample_mask_bilinear(mask_r8, mask_w as usize, mask_h as usize, w, h);
+                if let Some(roi) = compute_generative_roi(&full_mask, w, h) {
+                    let inv_u16 = 1.0 / 65535.0;
+                    let mut out_roi = vec![[0.0f32; 3]; roi.w * roi.h];
+                    for ry in 0..roi.h {
+                        let sy = roi.y0 + ry;
+                        let src_row = sy * w;
+                        let dst_row = ry * roi.w;
+                        for rx in 0..roi.w {
+                            let sx = roi.x0 + rx;
+                            let s_idx = (src_row + sx) * 4;
+                            out_roi[dst_row + rx] = [
+                                res.rgba16_srgb[s_idx] as f32 * inv_u16,
+                                res.rgba16_srgb[s_idx + 1] as f32 * inv_u16,
+                                res.rgba16_srgb[s_idx + 2] as f32 * inv_u16,
+                            ];
+                        }
+                    }
+                    let scores = crate::safety::check_rgb_image_safety(
+                        &out_roi,
+                        roi.w,
+                        roi.h,
+                        &safety_path,
+                    )?;
+                    if scores.is_nsfw() {
+                        warn!(
+                            "Blocked empty-prompt inpaint output on neural safety check (porn={:.3}, hentai={:.3}, sexy={:.3})",
+                            scores.porn, scores.hentai, scores.sexy
+                        );
+                        return Err(AiError::ContentBlocked(
+                            "Generative Fill blocked the generated output because it was flagged as NSFW/unsafe."
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
             return Ok(GenerativeFillResult {
                 width: res.width,
                 height: res.height,
@@ -183,11 +226,13 @@ pub fn generative_fill(
     } else {
         prompt
     };
-    let effective_neg = if prompt.is_empty() {
+    // Layer 2: Mandatory non-removable NSFW negative-prompt steering.
+    let base_neg = if prompt.is_empty() {
         "blurry, out of focus, soft, smudge, smooth, fog, haze, object, person, text, watermark, artifacts, seam"
     } else {
         request.negative_prompt.trim()
     };
+    let effective_neg = crate::safety::harden_negative_prompt(base_neg);
 
     let host_profile = HostHardwareSpec::detect().generative_fill_profile();
     let preferred_model = if request.auto_select_model {
@@ -248,7 +293,7 @@ pub fn generative_fill(
                     roi.w,
                     roi.h,
                     effective_prompt,
-                    effective_neg,
+                    &effective_neg,
                     num_variations,
                     request.seed,
                     steps,
@@ -273,10 +318,12 @@ pub fn generative_fill(
             roi.w,
             roi.h,
             effective_prompt,
-            effective_neg,
+            &effective_neg,
             num_variations,
             request.seed,
             steps,
+            1.0,
+            None,
             models,
             spec.id,
             &spec.name,
@@ -286,10 +333,51 @@ pub fn generative_fill(
         )?,
     };
 
-    let mut variants = Vec::with_capacity(roi_variants.len());
-    for (seed, mut filled_roi) in roi_variants {
+    // Layer 3: Mandatory post-generation neural ONNX NSFW image safety filter.
+    // Every generated variation is evaluated with its surrounding ROI context before
+    // pixels ever reach the Compose canvas.
+    let safety_path = models.generative_fill_safety_path();
+    let total_generated = roi_variants.len();
+    let mut blocked_count = 0usize;
+    let mut variants = Vec::with_capacity(total_generated);
+    let mut blended_roi = vec![[0.0f32; 3]; roi.w * roi.h];
+    for (idx, (seed, mut filled_roi)) in roi_variants.into_iter().enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            return Err(AiError::Cancelled);
+        }
+        on_progress(GenerativeFillProgress {
+            variation_index: idx + 1,
+            variation_count: total_generated,
+            step: steps,
+            total_steps: steps,
+            stage: format!("Checking output safety ({}/{total_generated})...", idx + 1),
+        });
         match_border_color_subtly(&roi_rgb, &mut filled_roi, &roi_mask, roi.w, roi.h);
         enhance_sharpness_and_grain(&roi_rgb, &mut filled_roi, &roi_mask, roi.w, roi.h, seed);
+        for i in 0..blended_roi.len() {
+            let a = roi_mask[i].clamp(0.0, 1.0);
+            let inv_a = 1.0 - a;
+            blended_roi[i] = [
+                roi_rgb[i][0] * inv_a + filled_roi[i][0] * a,
+                roi_rgb[i][1] * inv_a + filled_roi[i][1] * a,
+                roi_rgb[i][2] * inv_a + filled_roi[i][2] * a,
+            ];
+        }
+        let scores =
+            crate::safety::check_rgb_image_safety(&blended_roi, roi.w, roi.h, &safety_path)?;
+        if scores.is_nsfw() {
+            blocked_count += 1;
+            warn!(
+                "Discarded Generative Fill variation {}/{} (seed={}) due to NSFW safety check (porn={:.3}, hentai={:.3}, sexy={:.3})",
+                idx + 1,
+                total_generated,
+                seed,
+                scores.porn,
+                scores.hentai,
+                scores.sexy
+            );
+            continue;
+        }
         let composited = composite_roi_feathered(
             rgba16_srgb,
             w,
@@ -304,6 +392,18 @@ pub fn generative_fill(
             seed,
             rgba16_srgb: composited,
         });
+    }
+
+    if variants.is_empty() {
+        return Err(AiError::ContentBlocked(
+            "Generative Fill blocked the generated output because it was flagged as NSFW/unsafe."
+                .to_owned(),
+        ));
+    }
+    if blocked_count > 0 {
+        info!(
+            "Generative Fill filtered {blocked_count}/{total_generated} variation(s) via NSFW safety check"
+        );
     }
 
     info!(

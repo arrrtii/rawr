@@ -23,7 +23,7 @@ pub(crate) const MAX_CACHED_SESSIONS: usize = 3;
 pub(crate) const MAX_CACHED_SESSION_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(crate) struct CachedSession {
-    pub(super) session: Session,
+    pub(crate) session: Session,
     pub(super) provider: AiExecutionProvider,
 }
 

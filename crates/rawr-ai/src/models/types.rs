@@ -16,6 +16,8 @@ pub enum AiError {
     InvalidModel(String),
     #[error("ONNX inference error: {0}")]
     Inference(String),
+    #[error("{0}")]
+    ContentBlocked(String),
 }
 
 /// Supported local AI model families.
@@ -474,8 +476,8 @@ impl GenerativeFillModelId {
     /// Short capability badge for menus and status readouts.
     pub fn badge(self) -> &'static str {
         match self {
-            Self::OnnxRealisticVisionV51 => "ONNX · ~2.0 GB",
-            Self::SdCppFlux1FillQ4 => "GGUF HQ · ~9.8 GB",
+            Self::OnnxRealisticVisionV51 => "ONNX · ~2.2 GB",
+            Self::SdCppFlux1FillQ4 => "GGUF HQ · ~10.0 GB",
         }
     }
 }

@@ -485,3 +485,197 @@ pub(super) fn resize_rgb_f32_bilinear(
 
     out
 }
+
+/// Resizes an `[f32; 3]` RGB image using exact area-box averaging whenever downsampling
+/// along either axis (preventing high-resolution aliasing and dark-edge bleed on large RAW
+/// ROIs), falling back to bilinear interpolation when upsampling.
+pub(super) fn resize_rgb_f32_area_or_bilinear(
+    src: &[[f32; 3]],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<[f32; 3]> {
+    if src_w == dst_w && src_h == dst_h {
+        return src.to_vec();
+    }
+    if src_w <= dst_w && src_h <= dst_h {
+        return resize_rgb_f32_bilinear(src, src_w, src_h, dst_w, dst_h);
+    }
+
+    let mut out = vec![[0.0f32; 3]; dst_w * dst_h];
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+
+    out.par_chunks_exact_mut(dst_w)
+        .enumerate()
+        .for_each(|(dy, dst_row)| {
+            let fy0 = dy as f32 * scale_y;
+            let fy1 = (dy + 1) as f32 * scale_y;
+            let y0 = (fy0.floor() as usize).min(src_h - 1);
+            let y1 = (fy1.ceil() as usize).clamp(y0 + 1, src_h);
+
+            for (dx, slot) in dst_row.iter_mut().enumerate() {
+                let fx0 = dx as f32 * scale_x;
+                let fx1 = (dx + 1) as f32 * scale_x;
+                let x0 = (fx0.floor() as usize).min(src_w - 1);
+                let x1 = (fx1.ceil() as usize).clamp(x0 + 1, src_w);
+
+                let mut sum = [0.0f32; 3];
+                let mut w_sum = 0.0f32;
+                for sy in y0..y1 {
+                    let wy = (((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0)).max(0.0);
+                    let srow = &src[sy * src_w..];
+                    for (sx, &px) in srow.iter().enumerate().take(x1).skip(x0) {
+                        let wx = (((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0)).max(0.0);
+                        let wt = wx * wy;
+                        sum[0] += px[0] * wt;
+                        sum[1] += px[1] * wt;
+                        sum[2] += px[2] * wt;
+                        w_sum += wt;
+                    }
+                }
+                if w_sum > 1e-6 {
+                    let inv = 1.0 / w_sum;
+                    *slot = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+                }
+            }
+        });
+
+    out
+}
+
+#[inline]
+fn catmull_rom_weight(t: f32) -> f32 {
+    let a = t.abs();
+    if a < 1.0 {
+        1.5 * a * a * a - 2.5 * a * a + 1.0
+    } else if a < 2.0 {
+        -0.5 * a * a * a + 2.5 * a * a - 4.0 * a + 2.0
+    } else {
+        0.0
+    }
+}
+
+/// Parallel Catmull-Rom bicubic resampling for restoring 512px model outputs to full ROI
+/// resolution without bilinear blurring.
+pub(super) fn resize_rgb_f32_bicubic(
+    src: &[[f32; 3]],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<[f32; 3]> {
+    if src_w == dst_w && src_h == dst_h {
+        return src.to_vec();
+    }
+    if src_w < 2 || src_h < 2 {
+        return resize_rgb_f32_bilinear(src, src_w, src_h, dst_w, dst_h);
+    }
+
+    let mut out = vec![[0.0f32; 3]; dst_w * dst_h];
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    let max_x = (src_w - 1) as isize;
+    let max_y = (src_h - 1) as isize;
+
+    out.par_chunks_exact_mut(dst_w)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let fy = (y as f32 + 0.5) * scale_y - 0.5;
+            let iy = fy.floor() as isize;
+            let ty = fy - iy as f32;
+            let wy = [
+                catmull_rom_weight(ty + 1.0),
+                catmull_rom_weight(ty),
+                catmull_rom_weight(ty - 1.0),
+                catmull_rom_weight(ty - 2.0),
+            ];
+            let ys = [
+                (iy - 1).clamp(0, max_y) as usize,
+                iy.clamp(0, max_y) as usize,
+                (iy + 1).clamp(0, max_y) as usize,
+                (iy + 2).clamp(0, max_y) as usize,
+            ];
+
+            for (x, slot) in dst_row.iter_mut().enumerate() {
+                let fx = (x as f32 + 0.5) * scale_x - 0.5;
+                let ix = fx.floor() as isize;
+                let tx = fx - ix as f32;
+                let wx = [
+                    catmull_rom_weight(tx + 1.0),
+                    catmull_rom_weight(tx),
+                    catmull_rom_weight(tx - 1.0),
+                    catmull_rom_weight(tx - 2.0),
+                ];
+                let xs = [
+                    (ix - 1).clamp(0, max_x) as usize,
+                    ix.clamp(0, max_x) as usize,
+                    (ix + 1).clamp(0, max_x) as usize,
+                    (ix + 2).clamp(0, max_x) as usize,
+                ];
+
+                let mut acc = [0.0f32; 3];
+                for j in 0..4 {
+                    let srow = &src[ys[j] * src_w..];
+                    let wj = wy[j];
+                    for i in 0..4 {
+                        let wt = wx[i] * wj;
+                        let px = srow[xs[i]];
+                        acc[0] += px[0] * wt;
+                        acc[1] += px[1] * wt;
+                        acc[2] += px[2] * wt;
+                    }
+                }
+                *slot = [
+                    acc[0].clamp(0.0, 1.0),
+                    acc[1].clamp(0.0, 1.0),
+                    acc[2].clamp(0.0, 1.0),
+                ];
+            }
+        });
+
+    out
+}
+
+/// Circular morphological dilation of a single-channel `[0, 1]` mask by `radius` pixels.
+pub(super) fn dilate_mask_disk_f32(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    if radius == 0 || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    let r = radius as isize;
+    let r2 = r * r;
+    let mut offsets = Vec::new();
+    for dy in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dy * dy <= r2 {
+                offsets.push((dx, dy));
+            }
+        }
+    }
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, dst_row)| {
+            let yi = y as isize;
+            for (x, slot) in dst_row.iter_mut().enumerate() {
+                let xi = x as isize;
+                let mut mx = 0.0f32;
+                for &(dx, dy) in &offsets {
+                    let nx = xi + dx;
+                    let ny = yi + dy;
+                    if nx >= 0 && ny >= 0 && nx < w as isize && ny < h as isize {
+                        let v = src[ny as usize * w + nx as usize];
+                        if v > mx {
+                            mx = v;
+                            if mx >= 0.999 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                *slot = mx;
+            }
+        });
+    out
+}

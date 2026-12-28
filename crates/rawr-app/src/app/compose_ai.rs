@@ -334,6 +334,9 @@ impl RawrApp {
                 Err(AiError::Cancelled) => {
                     let _ = tx.send(ComposeGenFillMsg::Cancelled);
                 }
+                Err(AiError::ContentBlocked(msg)) => {
+                    let _ = tx.send(ComposeGenFillMsg::Done(Err(msg)));
+                }
                 Err(err) => {
                     let _ = tx.send(ComposeGenFillMsg::Done(Err(tr_format!(
                         "Generative Fill failed: {0}",

@@ -16,6 +16,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::info;
 
+/// Companion Object Removal v2 LoRA for `FLUX.1 Fill [dev]` (`lrzjason/ObjectRemovalFluxFill`, ~86 MB).
+pub const FLUX_OBJECT_REMOVAL_LORA_REL_PATH: &str = "loras/object_removal_v2.safetensors";
+pub const FLUX_OBJECT_REMOVAL_LORA_NAME: &str = "object_removal_v2";
+pub const FLUX_OBJECT_REMOVAL_LORA_URL: &str = "https://huggingface.co/lrzjason/ObjectRemovalFluxFill/resolve/main/removal_timestep_alpha-2-1740.safetensors";
+
 impl ModelManager {
     /// Returns the catalog of optional downloadable local AI Generative Fill packs.
     ///
@@ -32,8 +37,8 @@ impl ModelManager {
                 backend: GenerativeFillBackend::Onnx,
                 name: "Realistic Vision V5.1 Inpaint (ONNX FP16)".to_owned(),
                 subdir: "gen_fill/realistic_vision_v51_inpaint".to_owned(),
-                approx_size_mb: 2036,
-                description: "Default local Generative Fill pack running directly inside RAWr's ONNX Runtime GPU engine (no external runtime required).".to_owned(),
+                approx_size_mb: 2036 + crate::safety::SAFETY_CHECKER_APPROX_MB,
+                description: "Default local Generative Fill pack running directly inside RAWr's ONNX Runtime GPU engine (no external runtime required; includes mandatory local NSFW safety filter).".to_owned(),
                 license: "CreativeML OpenRAIL-M".to_owned(),
                 files: vec![
                     GenerativeFillPackFile {
@@ -79,8 +84,8 @@ impl ModelManager {
                 backend: GenerativeFillBackend::SdCppGguf,
                 name: "FLUX.1 Fill [dev] Q4 GGUF (Optional HQ)".to_owned(),
                 subdir: "gen_fill/flux1_fill_q4".to_owned(),
-                approx_size_mb: 9840,
-                description: "Optional studio-grade FLUX.1 Fill GGUF pack + on-demand stable-diffusion.cpp GPU engine (Vulkan/Metal) stored inside RAWr's models folder.".to_owned(),
+                approx_size_mb: 9840 + crate::safety::SAFETY_CHECKER_APPROX_MB,
+                description: "Optional studio-grade FLUX.1 Fill GGUF pack + on-demand stable-diffusion.cpp GPU engine (Vulkan/Metal) stored inside RAWr's models folder (includes mandatory local NSFW safety filter).".to_owned(),
                 license: "FLUX.1 [dev] Non-Commercial".to_owned(),
                 files: vec![
                     GenerativeFillPackFile {
@@ -123,6 +128,11 @@ impl ModelManager {
     /// Returns the root directory for a generative fill pack inside `models_dir`.
     pub fn generative_fill_dir(&self, id: GenerativeFillModelId) -> PathBuf {
         self.models_dir.join(Self::generative_fill_spec(id).subdir)
+    }
+
+    /// Returns the path of the shared mandatory ONNX NSFW image safety checker model.
+    pub fn generative_fill_safety_path(&self) -> PathBuf {
+        self.models_dir.join(crate::safety::SAFETY_CHECKER_REL_PATH)
     }
 
     fn sdcpp_runtime_versions_dir(&self) -> PathBuf {
@@ -217,8 +227,8 @@ impl ModelManager {
         }
     }
 
-    /// Returns `true` when every required weight file (and runtime binary for `SdCppGguf`)
-    /// for `id` is installed on disk.
+    /// Returns `true` when every required weight file, the mandatory local NSFW image safety
+    /// checker (when built with `onnx`), and runtime binary for `SdCppGguf` are installed on disk.
     pub fn is_generative_fill_installed(&self, id: GenerativeFillModelId) -> bool {
         let spec = Self::generative_fill_spec(id);
         let root = self.models_dir.join(&spec.subdir);
@@ -229,10 +239,42 @@ impl ModelManager {
         if !weights_ok {
             return false;
         }
+        if cfg!(feature = "onnx") && !self.generative_fill_safety_path().is_file() {
+            return false;
+        }
         match spec.backend {
             GenerativeFillBackend::Onnx => true,
             GenerativeFillBackend::SdCppGguf => self.find_sdcpp_executable().is_some(),
         }
+    }
+
+    /// Returns `true` when the FLUX.1 Fill Q4 GGUF weights and `sd-cli` runtime binary are
+    /// installed on disk and ready for Generative Object Removal.
+    pub fn is_flux_fill_remove_ready(&self) -> bool {
+        let spec = Self::generative_fill_spec(GenerativeFillModelId::SdCppFlux1FillQ4);
+        let root = self.models_dir.join(&spec.subdir);
+        spec.files
+            .iter()
+            .all(|f| root.join(&f.relative_path).is_file())
+            && self.find_sdcpp_executable().is_some()
+    }
+
+    /// Returns the directory containing FLUX.1 Fill LoRA adapters (`gen_fill/flux1_fill_q4/loras`).
+    pub fn flux_object_removal_lora_dir(&self) -> PathBuf {
+        self.generative_fill_dir(GenerativeFillModelId::SdCppFlux1FillQ4)
+            .join("loras")
+    }
+
+    /// Returns the filesystem path to the dedicated FLUX.1 Fill Object Removal v2 LoRA.
+    pub fn flux_object_removal_lora_path(&self) -> PathBuf {
+        self.generative_fill_dir(GenerativeFillModelId::SdCppFlux1FillQ4)
+            .join(FLUX_OBJECT_REMOVAL_LORA_REL_PATH)
+    }
+
+    /// Returns `true` when the dedicated FLUX.1 Fill Object Removal v2 LoRA weights are installed.
+    pub fn is_flux_object_removal_lora_installed(&self) -> bool {
+        let p = self.flux_object_removal_lora_path();
+        p.is_file() && fs::metadata(&p).is_ok_and(|m| m.len() > 1024 * 1024)
     }
 
     /// Returns the total on-disk size in bytes of an installed generative fill pack, if complete.
@@ -249,6 +291,11 @@ impl ModelManager {
             {
                 total = total.saturating_add(meta.len());
             }
+        }
+        if let Ok(meta) = fs::metadata(self.generative_fill_safety_path())
+            && meta.is_file()
+        {
+            total = total.saturating_add(meta.len());
         }
         if spec.backend == GenerativeFillBackend::SdCppGguf {
             total = total.saturating_add(dir_size_bytes(&self.sdcpp_runtime_dir()));
@@ -287,7 +334,15 @@ impl ModelManager {
 
         let need_sdcpp_bin = spec.backend == GenerativeFillBackend::SdCppGguf
             && self.find_sdcpp_executable().is_none();
-        let file_count = spec.files.len() + usize::from(need_sdcpp_bin);
+        let safety_dest = self.generative_fill_safety_path();
+        let need_safety_model = cfg!(feature = "onnx")
+            && !(safety_dest.is_file() && fs::metadata(&safety_dest).is_ok_and(|m| m.len() > 1024));
+        let need_remove_lora = id == GenerativeFillModelId::SdCppFlux1FillQ4
+            && !self.is_flux_object_removal_lora_installed();
+        let file_count = spec.files.len()
+            + usize::from(need_sdcpp_bin)
+            + usize::from(need_safety_model)
+            + usize::from(need_remove_lora);
         let mut step_idx = 0usize;
 
         if need_sdcpp_bin {
@@ -415,11 +470,92 @@ impl ModelManager {
         }
         download_res?;
 
+        if need_safety_model {
+            step_idx += 1;
+            if cancel.load(Ordering::Acquire) {
+                return Err(AiError::Cancelled);
+            }
+            if let Some(parent) = safety_dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let label = "NSFW Safety Filter (nsfw_safety_fp16.onnx)".to_owned();
+            let (part_path, bytes_downloaded) = self.download_raw_url_to_staged_part(
+                &label,
+                crate::safety::SAFETY_CHECKER_URL,
+                &safety_dest,
+                false,
+                cancel,
+                |bytes_downloaded, total_bytes| {
+                    on_progress(GenerativeFillDownloadProgress {
+                        model_id: id,
+                        file_index: step_idx,
+                        file_count,
+                        file_label: label.clone(),
+                        bytes_downloaded,
+                        total_bytes,
+                    });
+                },
+            )?;
+            with_gen_fill_load_lock_if_enabled(|| {
+                evict_session_if_enabled(&safety_dest);
+                let res = rawr_platform::replace_file_atomically(&part_path, &safety_dest)
+                    .map_err(AiError::Io);
+                if res.is_err() {
+                    let _ = fs::remove_file(&part_path);
+                }
+                res
+            })?;
+            info!(
+                "Installed {} ({} bytes) at {}",
+                label,
+                bytes_downloaded,
+                safety_dest.display()
+            );
+        }
+
+        if need_remove_lora {
+            step_idx += 1;
+            if cancel.load(Ordering::Acquire) {
+                return Err(AiError::Cancelled);
+            }
+            let lora_dest = self.flux_object_removal_lora_path();
+            if let Some(parent) = lora_dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let label = format!("Object Removal LoRA ({FLUX_OBJECT_REMOVAL_LORA_REL_PATH})");
+            let (part_path, bytes) = self.download_raw_url_to_staged_part(
+                &label,
+                FLUX_OBJECT_REMOVAL_LORA_URL,
+                &lora_dest,
+                false,
+                cancel,
+                |bytes_downloaded, total_bytes| {
+                    on_progress(GenerativeFillDownloadProgress {
+                        model_id: id,
+                        file_index: step_idx,
+                        file_count,
+                        file_label: label.clone(),
+                        bytes_downloaded,
+                        total_bytes,
+                    });
+                },
+            )?;
+            rawr_platform::replace_file_atomically(&part_path, &lora_dest).map_err(|e| {
+                let _ = fs::remove_file(&part_path);
+                AiError::Io(e)
+            })?;
+            info!(
+                "Installed {label} ({bytes} bytes) at {}",
+                lora_dest.display()
+            );
+        }
+
         Ok(root)
     }
 
     /// Deletes a generative fill pack (and its managed `sdcpp_bin` runtime when deleting the
-    /// `SdCppGguf` pack) and evicts any cached ONNX sessions inside it.
+    /// `SdCppGguf` pack, plus the shared NSFW safety model if no other pack remains installed)
+    /// and evicts any cached ONNX sessions inside it.
     pub fn delete_generative_fill_model(&self, id: GenerativeFillModelId) -> Result<(), AiError> {
         let spec = Self::generative_fill_spec(id);
         let root = self.models_dir.join(&spec.subdir);
@@ -450,6 +586,20 @@ impl ModelManager {
                     }
                     Ok(())
                 })?;
+            }
+            let other_pack_installed = GenerativeFillModelId::ALL
+                .into_iter()
+                .any(|other| other != id && self.is_generative_fill_installed(other));
+            if !other_pack_installed {
+                let safety_path = self.generative_fill_safety_path();
+                evict_session_if_enabled(&safety_path);
+                if safety_path.exists() {
+                    fs::remove_file(&safety_path)?;
+                    info!(
+                        "Deleted shared Generative Fill NSFW safety model at {}",
+                        safety_path.display()
+                    );
+                }
             }
             Ok(())
         })

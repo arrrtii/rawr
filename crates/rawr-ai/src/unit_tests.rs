@@ -860,6 +860,146 @@ fn inpaint_object_removal_erases_bright_bar_smoothly() {
 }
 
 #[test]
+fn inpaint_roi_bounds_scales_generously_for_high_res_raw_neural_context() {
+    // 24MP 6000x4000 RAW photo with a large 2400x1100 object near the bottom edge.
+    let (rx0, ry0, rw, rh) =
+        crate::inpaint::compute_inpaint_roi_bounds(6000, 4000, 1600, 2900, 3999, 3999, true);
+    assert!(
+        rw >= 4800 && rh >= 3200,
+        "neural ROI must expand proportionally past 160px on 6000x4000 RAW (got {rw}x{rh} at ({rx0},{ry0}))"
+    );
+    assert!(rx0 < 1000 && ry0 < 1000);
+
+    // Offline CPU fallback keeps bounded padding so full-res diffusion remains fast.
+    let (_ox0, _oy0, ow, oh) =
+        crate::inpaint::compute_inpaint_roi_bounds(6000, 4000, 1600, 2900, 3999, 3999, false);
+    assert!(
+        ow <= 2800 && oh <= 1600,
+        "offline ROI should stay bounded: {ow}x{oh}"
+    );
+}
+
+#[test]
+fn inpaint_object_removal_with_options_honors_cancellation_and_fallback() {
+    use std::sync::atomic::AtomicBool;
+
+    let (w, h) = (64u32, 48u32);
+    let rgba16 = vec![32000u16; (w * h * 4) as usize];
+    let mut mask_r8 = vec![0u8; (w * h) as usize];
+    for y in 16..32 {
+        for x in 20..44 {
+            mask_r8[(y * w + x) as usize] = 255;
+        }
+    }
+    let mgr = ModelManager::new(PathBuf::from("nonexistent_inpaint_models_dir"));
+
+    let cancelled = AtomicBool::new(true);
+    let err = crate::inpaint_object_removal_with_options(
+        &rgba16,
+        w,
+        h,
+        &mask_r8,
+        w,
+        h,
+        crate::ObjectRemoveMode::Generative,
+        &mgr,
+        &cancelled,
+        |_| {},
+    )
+    .expect_err("cancelled request must return AiError::Cancelled");
+    assert!(matches!(err, crate::AiError::Cancelled));
+
+    // When FLUX.1 Fill is not installed, Generative mode falls back cleanly to Fast/offline.
+    let not_cancelled = AtomicBool::new(false);
+    let res = crate::inpaint_object_removal_with_options(
+        &rgba16,
+        w,
+        h,
+        &mask_r8,
+        w,
+        h,
+        crate::ObjectRemoveMode::Generative,
+        &mgr,
+        &not_cancelled,
+        |_| {},
+    )
+    .expect("missing FLUX pack must fall back cleanly");
+    assert_eq!(res.rgba16_srgb.len(), rgba16.len());
+    assert!(res.engine_label.contains("Inpaint"));
+}
+
+#[test]
+fn flux_remove_roi_bounds_focuses_context_and_caps_aspect_ratio() {
+    let (fx0, fy0, fw, fh) =
+        crate::inpaint::compute_flux_remove_roi_bounds(6000, 4000, 1632, 2912, 3990, 3999);
+    // Must cover the entire object with comfortable context while staying tighter than full-frame.
+    assert!(fx0 < 1632 && fx0 + fw > 3990);
+    assert!(fy0 < 2912 && fy0 + fh >= 4000);
+    assert!(fw <= 4800 && fh <= 3200, "unexpectedly huge ROI: {fw}x{fh}");
+    // Aspect ratio must stay within ~1.65:1 so FLUX.1 Fill preserves vertical detail.
+    let aspect = (fw.max(fh) as f32) / (fw.min(fh) as f32);
+    assert!(aspect <= 1.65, "ROI aspect ratio too wide: {aspect:.2}");
+}
+
+#[test]
+fn coarse_dirichlet_hallucination_score_rejects_clump_even_next_to_dark_subject() {
+    let (w, h) = (160usize, 100usize);
+    let mut orig = vec![[0.82f32, 0.82, 0.85]; w * h];
+    let mut mask = vec![0.0f32; w * h];
+
+    // Top half is a dark foreground subject (e.g. cat fur) touching the top of the mask.
+    for y in 0..50 {
+        for x in 0..w {
+            orig[y * w + x] = [0.22, 0.21, 0.22];
+        }
+    }
+    // Mask covers lower center (touching dark subject on top and bright blanket on sides/bottom).
+    for y in 46..96 {
+        for x in 36..124 {
+            mask[y * w + x] = 1.0;
+        }
+    }
+
+    // Candidate A: clean continuation of bright blanket with subtle texture.
+    let mut clean = orig.clone();
+    for y in 46..96 {
+        for x in 36..124 {
+            let weave = if ((x + y) % 4) == 0 { -0.02 } else { 0.01 };
+            clean[y * w + x] = [0.80 + weave, 0.80 + weave, 0.83 + weave];
+        }
+    }
+
+    // Candidate B: bright blanket with a hallucinated dark maroon clump in the center.
+    let mut clump = clean.clone();
+    for y in 60..84 {
+        for x in 64..96 {
+            clump[y * w + x] = [0.16, 0.08, 0.14];
+        }
+    }
+
+    // Candidate C: solid wrong-color fill inside the entire mask.
+    let mut wrong_fill = orig.clone();
+    for y in 46..96 {
+        for x in 36..124 {
+            wrong_fill[y * w + x] = [0.12, 0.04, 0.24];
+        }
+    }
+
+    let s_clean = crate::inpaint::coarse_dirichlet_hallucination_score(&clean, &orig, &mask, w, h);
+    let s_clump = crate::inpaint::coarse_dirichlet_hallucination_score(&clump, &orig, &mask, w, h);
+    let s_wrong =
+        crate::inpaint::coarse_dirichlet_hallucination_score(&wrong_fill, &orig, &mask, w, h);
+    assert!(
+        s_clean * 1.4 < s_clump,
+        "expected clean ({s_clean:.5}) to beat hallucinated clump ({s_clump:.5}) decisively"
+    );
+    assert!(
+        s_clean * 1.4 < s_wrong,
+        "expected clean ({s_clean:.5}) to beat wrong-color fill ({s_wrong:.5}) decisively"
+    );
+}
+
+#[test]
 fn object_box_mask_isolates_colored_rectangle_inside_box() {
     let w = 128u32;
     let h = 128u32;

@@ -36,9 +36,11 @@ pub(super) fn compute_generative_roi(full_mask: &[f32], w: usize, h: usize) -> O
 
     let mask_bw = max_x - min_x + 1;
     let mask_bh = max_y - min_y + 1;
-    // Diffusion benefits from ample context (~0.75x mask span, clamped 64..=320px).
-    let pad_x = ((mask_bw * 3) / 4).clamp(64, 320);
-    let pad_y = ((mask_bh * 3) / 4).clamp(64, 320);
+    // Diffusion benefits from ample context (~0.75x mask span, min 64px, unbounded by tiny
+    // fixed pixel caps so 24MP–60MP RAW photos keep full surrounding context).
+    let span = mask_bw.max(mask_bh);
+    let pad_x = ((mask_bw * 3) / 4).max(span / 2).max(64);
+    let pad_y = ((mask_bh * 3) / 4).max(span / 2).max(64);
 
     let mut x0 = min_x.saturating_sub(pad_x);
     let mut y0 = min_y.saturating_sub(pad_y);
@@ -147,6 +149,57 @@ pub(super) fn resample_mask_bilinear(
                     + mask_r8[r1 + x0] as f32 * (wx0 * wy)
                     + mask_r8[r1 + x1] as f32 * (wx * wy);
                 *dst = (v * inv_255).clamp(0.0, 1.0);
+            }
+        });
+    out
+}
+
+pub(super) fn resize_rgb_area_or_bilinear(
+    src: &[[f32; 3]],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<[f32; 3]> {
+    if src_w == dst_w && src_h == dst_h {
+        return src.to_vec();
+    }
+    if src_w <= dst_w && src_h <= dst_h {
+        return resize_rgb_bilinear(src, src_w, src_h, dst_w, dst_h);
+    }
+    let mut out = vec![[0.0f32; 3]; dst_w * dst_h];
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    out.par_chunks_exact_mut(dst_w)
+        .enumerate()
+        .for_each(|(dy, dst_row)| {
+            let fy0 = dy as f32 * scale_y;
+            let fy1 = (dy + 1) as f32 * scale_y;
+            let y0 = (fy0.floor() as usize).min(src_h - 1);
+            let y1 = (fy1.ceil() as usize).clamp(y0 + 1, src_h);
+            for (dx, slot) in dst_row.iter_mut().enumerate() {
+                let fx0 = dx as f32 * scale_x;
+                let fx1 = (dx + 1) as f32 * scale_x;
+                let x0 = (fx0.floor() as usize).min(src_w - 1);
+                let x1 = (fx1.ceil() as usize).clamp(x0 + 1, src_w);
+                let mut sum = [0.0f32; 3];
+                let mut w_sum = 0.0f32;
+                for sy in y0..y1 {
+                    let wy = (((sy + 1) as f32).min(fy1) - (sy as f32).max(fy0)).max(0.0);
+                    let srow = &src[sy * src_w..];
+                    for (sx, &px) in srow.iter().enumerate().take(x1).skip(x0) {
+                        let wx = (((sx + 1) as f32).min(fx1) - (sx as f32).max(fx0)).max(0.0);
+                        let wt = wx * wy;
+                        sum[0] += px[0] * wt;
+                        sum[1] += px[1] * wt;
+                        sum[2] += px[2] * wt;
+                        w_sum += wt;
+                    }
+                }
+                if w_sum > 1e-6 {
+                    let inv = 1.0 / w_sum;
+                    *slot = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+                }
             }
         });
     out

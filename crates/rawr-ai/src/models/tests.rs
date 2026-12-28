@@ -59,7 +59,7 @@ fn generative_fill_catalog_install_resolve_and_delete() {
         None
     );
 
-    // Populate all ONNX pack files and verify installation + resolution + deletion.
+    // Populate all ONNX pack files and verify safety model is required when `onnx` is enabled.
     let onnx_spec =
         ModelManager::generative_fill_spec(GenerativeFillModelId::OnnxRealisticVisionV51);
     let onnx_dir = mgr.generative_fill_dir(GenerativeFillModelId::OnnxRealisticVisionV51);
@@ -68,6 +68,15 @@ fn generative_fill_catalog_install_resolve_and_delete() {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, b"synthetic-onnx-pack-file").unwrap();
     }
+    if cfg!(feature = "onnx") {
+        assert!(
+            !mgr.is_generative_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51),
+            "pack must not report installed when mandatory NSFW safety model is missing"
+        );
+    }
+    let safety_path = mgr.generative_fill_safety_path();
+    fs::create_dir_all(safety_path.parent().unwrap()).unwrap();
+    fs::write(&safety_path, b"synthetic-nsfw-safety-model").unwrap();
     assert!(mgr.is_generative_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51));
     assert!(
         mgr.installed_generative_fill_size_bytes(GenerativeFillModelId::OnnxRealisticVisionV51)
@@ -93,5 +102,9 @@ fn generative_fill_catalog_install_resolve_and_delete() {
     mgr.delete_generative_fill_model(GenerativeFillModelId::OnnxRealisticVisionV51)
         .unwrap();
     assert!(!mgr.is_generative_fill_installed(GenerativeFillModelId::OnnxRealisticVisionV51));
+    assert!(
+        !safety_path.exists(),
+        "shared NSFW safety model should be removed when no generative fill pack remains installed"
+    );
     let _ = fs::remove_dir_all(&root);
 }

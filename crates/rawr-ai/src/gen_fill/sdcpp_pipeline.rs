@@ -1,7 +1,8 @@
 //! Optional `stable-diffusion.cpp` (`sd-cli`) GGUF FLUX.1 Fill subprocess pipeline.
 
 use super::roi::{
-    choose_model_dimensions, resize_mask_f32_bilinear, resize_rgb_bicubic, resize_rgb_bilinear,
+    choose_model_dimensions, resize_mask_f32_bilinear, resize_rgb_area_or_bilinear,
+    resize_rgb_bicubic,
 };
 use super::{GenerativeFillProgress, RoiVariantsResult};
 use crate::host_spec::GenerativeFillAutoProfile;
@@ -62,7 +63,7 @@ pub(super) fn resolve_sdcpp_variation_outputs(
 /// Option B (Optional HQ): Invokes the opt-in `stable-diffusion.cpp` (`sd-cli`) binary on
 /// quantized FLUX.1 Fill GGUF weights stored inside `models_dir`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn run_sdcpp_flux_fill_pipeline(
+pub(crate) fn run_sdcpp_flux_fill_pipeline(
     roi_rgb: &[[f32; 3]],
     roi_mask: &[f32],
     roi_w: usize,
@@ -72,6 +73,8 @@ pub(super) fn run_sdcpp_flux_fill_pipeline(
     num_variations: usize,
     base_seed: u64,
     steps: u32,
+    strength: f32,
+    lora_dir: Option<&Path>,
     models: &ModelManager,
     model_id: GenerativeFillModelId,
     model_name: &str,
@@ -96,7 +99,7 @@ pub(super) fn run_sdcpp_flux_fill_pipeline(
                     on_progress: &mut dyn FnMut(GenerativeFillProgress)|
      -> RoiVariantsResult {
         let (model_w, model_h) = choose_model_dimensions(roi_w, roi_h, target_edge);
-        let resized_rgb = resize_rgb_bilinear(roi_rgb, roi_w, roi_h, model_w, model_h);
+        let resized_rgb = resize_rgb_area_or_bilinear(roi_rgb, roi_w, roi_h, model_w, model_h);
         let resized_mask = resize_mask_f32_bilinear(roi_mask, roi_w, roi_h, model_w, model_h);
 
         let tmp_dir = std::env::temp_dir().join(format!(
@@ -149,8 +152,11 @@ pub(super) fn run_sdcpp_flux_fill_pipeline(
             .arg("--t5xxl")
             .arg(&t5xxl_path)
             .arg("--vae")
-            .arg(&vae_path)
-            .arg("--init-img")
+            .arg(&vae_path);
+        if let Some(dir) = lora_dir {
+            cmd.arg("--lora-model-dir").arg(dir);
+        }
+        cmd.arg("--init-img")
             .arg(&init_png)
             .arg("--mask")
             .arg(&mask_png)
@@ -161,7 +167,7 @@ pub(super) fn run_sdcpp_flux_fill_pipeline(
             .arg("--guidance")
             .arg("30.0")
             .arg("--strength")
-            .arg("1.0")
+            .arg(format!("{:.2}", strength.clamp(0.15, 1.0)))
             .arg("--sampling-method")
             .arg("euler")
             .arg("--steps")
@@ -252,17 +258,25 @@ pub(super) fn run_sdcpp_flux_fill_pipeline(
         Ok((roi_results, label))
     };
 
+    // When a forward-applied LoRA is active alongside FLUX.1 Fill Q4 + T5 + VAE:
+    // 1. Offloading inactive weights prevents VRAM spilling during VAE encode (0.3s vs 19s on 16 GB).
+    // 2. Disabling `--vae-tiling` prevents tile-boundary GroupNorm distortion across masked black
+    //    regions during FLUX.1 Fill conditioning encode (which otherwise triggers purple/dark blob
+    //    hallucinations). Because `--offload-to-cpu` unloads the diffusion transformer before VAE
+    //    encode/decode, full-frame 1024px VAE only needs ~1.2 GB VRAM.
+    let initial_offload = host_profile.hq_offload_to_cpu || lora_dir.is_some();
+    let initial_vae_tiling = host_profile.hq_vae_tiling && lora_dir.is_none();
     match run_once(
         host_profile.hq_max_edge,
-        host_profile.hq_offload_to_cpu,
-        host_profile.hq_vae_tiling,
+        initial_offload,
+        initial_vae_tiling,
         on_progress,
     ) {
         Ok(res) => Ok(res),
         Err(AiError::Cancelled) => Err(AiError::Cancelled),
-        Err(err) if !host_profile.hq_offload_to_cpu => {
+        Err(err) if !initial_offload || !initial_vae_tiling => {
             tracing::warn!(
-                "FLUX.1 Fill full-GPU run failed ({err}); retrying automatically in low-VRAM offload mode"
+                "FLUX.1 Fill primary run failed ({err}); retrying automatically in low-VRAM tiled offload mode"
             );
             run_once(768, true, true, on_progress)
         }

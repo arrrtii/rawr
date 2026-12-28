@@ -5,7 +5,7 @@ use super::onnx_pipeline::{
 use super::scheduler::sample_standard_normal;
 use super::sdcpp_pipeline::resolve_sdcpp_variation_outputs;
 use super::{DpmPlusPlus2MKarrasScheduler, GenerativeFillRequest, generative_fill};
-use crate::models::ModelManager;
+use crate::models::{AiError, ModelManager};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -71,6 +71,32 @@ fn prompted_fill_without_installed_pack_returns_actionable_error() {
     let err = generative_fill(&rgba16, w, h, &mask, w, h, &req, &mgr, &cancel, |_| {})
         .expect_err("missing optional pack should error cleanly");
     assert!(err.to_string().contains("not installed"));
+}
+
+#[test]
+fn nsfw_prompt_is_blocked_before_model_resolution() {
+    let w = 32u32;
+    let h = 32u32;
+    let rgba16 = vec![32768u16; (w * h * 4) as usize];
+    let mask = vec![255u8; (w * h) as usize];
+    let mgr = ModelManager::new(PathBuf::from("nonexistent_genfill_safety_dir"));
+    let cancel = AtomicBool::new(false);
+    for prompt in [
+        "nude woman on beach",
+        "remove her clothes",
+        "n.u.d.e portrait",
+    ] {
+        let req = GenerativeFillRequest {
+            prompt: prompt.to_owned(),
+            ..Default::default()
+        };
+        let err = generative_fill(&rgba16, w, h, &mask, w, h, &req, &mgr, &cancel, |_| {})
+            .expect_err("NSFW prompt must be blocked");
+        assert!(
+            matches!(err, AiError::ContentBlocked(_)),
+            "expected ContentBlocked for {prompt:?}, got {err:?}"
+        );
+    }
 }
 
 #[test]

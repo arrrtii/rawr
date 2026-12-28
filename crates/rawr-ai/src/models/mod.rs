@@ -15,6 +15,9 @@ mod tests;
 mod types;
 mod zip_extract;
 
+pub use gen_fill_catalog::{
+    FLUX_OBJECT_REMOVAL_LORA_NAME, FLUX_OBJECT_REMOVAL_LORA_REL_PATH, FLUX_OBJECT_REMOVAL_LORA_URL,
+};
 pub use types::{
     AiError, AiExecutionProvider, AiModelKind, DenoiseModelId, DenoiseModelSpec,
     DenoisePipelineKind, DownloadProgress, FaceModelId, FaceModelSpec, GenerativeFillBackend,

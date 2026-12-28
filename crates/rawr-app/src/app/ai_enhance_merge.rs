@@ -71,6 +71,22 @@ fn prepare_full_res_pre_develop_removal_source(
     Ok((linear_source, pre_develop_srgb))
 }
 
+/// Computes an aspect-matched mask resolution up to `1536` px on the longest edge so
+/// object-removal brushstrokes remain crisp on 24MP–60MP camera RAWs while staying fast.
+fn compute_remove_mask_dimensions(img_w: u32, img_h: u32) -> (u32, u32) {
+    const MAX_MASK_EDGE: u32 = 1536;
+    let w = img_w.max(1);
+    let h = img_h.max(1);
+    let longest = w.max(h);
+    if longest <= MAX_MASK_EDGE {
+        return (w, h);
+    }
+    let scale = MAX_MASK_EDGE as f64 / longest as f64;
+    let mw = ((w as f64 * scale).round() as u32).clamp(1, MAX_MASK_EDGE);
+    let mh = ((h as f64 * scale).round() as u32).clamp(1, MAX_MASK_EDGE);
+    (mw, mh)
+}
+
 impl RawrApp {
     fn refuse_ai_generation_on_proxy(&mut self) -> bool {
         if self.raw_original_is_proxy {
@@ -102,23 +118,33 @@ impl RawrApp {
             .flatten();
         let sidecar = self.sidecar.clone();
         let geometry = self.recipe.geometry.clone();
+        let model_manager = self.develop_state.model_manager.clone();
+        let remove_mode = if self.develop_state.remove_use_generative_ai
+            && model_manager.is_flux_fill_remove_ready()
+        {
+            rawr_ai::ObjectRemoveMode::Generative
+        } else {
+            rawr_ai::ObjectRemoveMode::Fast
+        };
+        let cancel_flag = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let ai_cache_dir = self.ai_cache_dir.clone();
         self.pending_ai = Some(PendingAiJob {
             session_id: self.photo_session_id,
             target_path: target_path.clone(),
             label: tr("AI Object Removal (Inpainting)...").to_owned(),
-            cancel_flag: None,
+            cancel_flag: Some(Arc::clone(&cancel_flag)),
             rx,
         });
         self.develop_state.ai_busy_label = self.pending_ai.as_ref().map(|j| j.label.clone());
-        self.develop_state.ai_can_cancel = false;
-        let model_manager = self.develop_state.model_manager.clone();
+        self.develop_state.ai_can_cancel = true;
         let worker_guard = ActiveWorkerGuard::acquire(&self.active_photo_workers);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _worker_guard = worker_guard;
-            let res: Result<AiJobResult, String> = (|| {
+            let progress_tx = tx.clone();
+            let progress_ctx = ctx.clone();
+            let res: Result<Option<AiJobResult>, String> = (|| {
                 let (linear_source, pre_develop_srgb) =
                     prepare_full_res_pre_develop_removal_source(
                         target_path.as_deref(),
@@ -127,18 +153,31 @@ impl RawrApp {
                         &ai_cache_dir,
                     )?;
                 let (w, h) = (linear_source.width, linear_source.height);
+                // Aspect-matched high-resolution mask (up to 1536px long edge) so brushstrokes
+                // on 24MP–60MP RAW photos stay crisp instead of chunky 256x256 blocks.
+                let (mask_w, mask_h) = compute_remove_mask_dimensions(w, h);
                 let mask_r8 = rasterize_remove_strokes_in_source_space_r8(
-                    &strokes, 256, 256, w, h, &geometry,
+                    &strokes, mask_w, mask_h, w, h, &geometry,
                 );
-                let inpainted = rawr_ai::inpaint_object_removal(
+                let inpainted = match rawr_ai::inpaint_object_removal_with_options(
                     &pre_develop_srgb,
                     w,
                     h,
                     &mask_r8,
-                    256,
-                    256,
+                    mask_w,
+                    mask_h,
+                    remove_mode,
                     &model_manager,
-                );
+                    &cancel_flag,
+                    |stage| {
+                        let _ = progress_tx.send(AiJobMsg::Progress(stage));
+                        progress_ctx.request_repaint();
+                    },
+                ) {
+                    Ok(res) => res,
+                    Err(AiError::Cancelled) => return Ok(None),
+                    Err(err) => return Err(err.to_string()),
+                };
                 let decoded = merge_inpainted_srgb_into_pre_develop_decoded(
                     &linear_source,
                     &pre_develop_srgb,
@@ -150,12 +189,22 @@ impl RawrApp {
                     "remove",
                     &decoded,
                 )?;
-                Ok(AiJobResult::Inpainted {
+                Ok(Some(AiJobResult::Inpainted {
                     image: Arc::new(decoded),
                     cache_file,
-                })
+                }))
             })();
-            let _ = tx.send(AiJobMsg::Done(res));
+            match res {
+                Ok(Some(done)) => {
+                    let _ = tx.send(AiJobMsg::Done(Ok(done)));
+                }
+                Ok(None) => {
+                    let _ = tx.send(AiJobMsg::Cancelled);
+                }
+                Err(err) => {
+                    let _ = tx.send(AiJobMsg::Done(Err(err)));
+                }
+            }
             ctx.request_repaint();
         });
     }

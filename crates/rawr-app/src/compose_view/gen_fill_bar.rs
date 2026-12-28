@@ -153,8 +153,8 @@ impl ComposeWorkspaceState {
                 );
             } else if !selected_installed && !prompt_empty {
                 let dl_lbl = match effective_model {
-                    GenerativeFillModelId::OnnxRealisticVisionV51 => tr("Download ONNX (~2 GB)"),
-                    GenerativeFillModelId::SdCppFlux1FillQ4 => tr("Download FLUX HQ (~9.8 GB)"),
+                    GenerativeFillModelId::OnnxRealisticVisionV51 => tr("Download ONNX (~2.2 GB)"),
+                    GenerativeFillModelId::SdCppFlux1FillQ4 => tr("Download FLUX HQ (~10 GB)"),
                 };
                 let dl_btn =
                     egui::Button::new(RichText::new(dl_lbl).size(10.0).color(Color32::WHITE))
