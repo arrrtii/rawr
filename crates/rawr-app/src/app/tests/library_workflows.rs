@@ -528,9 +528,32 @@ fn studio_workflow_smart_previews_auto_stack_keywords_focus_cull_and_duplicates(
             std::thread::sleep(Duration::from_millis(15));
         }
         assert!(app.decoded.is_some());
-        // Restore p1 on disk and re-sync folder for subsequent culling & duplicate checks
+        // Restore p1 on disk and re-sync folder for subsequent culling & duplicate checks.
+        // Drain any watcher-triggered rescan spawned after removing/restoring p1 so a
+        // concurrent background scan cannot race with `sync_folder` via `DbError::StaleScan`.
         sharp.save(&p1).unwrap();
-        app.catalog.sync_folder(folder).unwrap();
+        for _ in 0..80 {
+            app.poll(&ctx);
+            if app.pending_fs_rescan.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let mut synced = false;
+        for _ in 0..10 {
+            match app.catalog.sync_folder(folder) {
+                Ok(_) => {
+                    synced = true;
+                    break;
+                }
+                Err(rawr_catalog::DbError::StaleScan) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    app.poll(&ctx);
+                }
+                Err(err) => panic!("sync_folder failed unexpectedly: {err}"),
+            }
+        }
+        assert!(synced, "sync_folder did not settle after StaleScan retries");
         app.refresh();
         app.set_mode(WorkspaceMode::Library, &ctx);
 
