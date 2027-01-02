@@ -5,7 +5,7 @@
 
 <p align="center">
   <strong>A free, open-source RAW photo editor for Windows, macOS, and Linux.</strong><br>
-  Open a folder, develop your photos, and retouch in layers. No subscription or cloud upload required.
+  Organize a shoot, develop RAW photos, sculpt light and atmosphere, stack night skies, and retouch in layers—with no subscription or cloud upload required.
 </p>
 
 <p align="center">
@@ -15,103 +15,108 @@
   <a href="CONTRIBUTING.md#building-from-source">Build from source</a>
 </p>
 
-![RAWr Develop showing autumn aspens below Mount Moran, with edit history, a color histogram, tone controls, and a filmstrip](assets/screenshots/develop.jpg)
+![RAWr Develop showing golden autumn aspens below the Teton Range, with Presets, Snapshots, History, a live RGB Histogram, Basic controls, and the bottom filmstrip](assets/screenshots/develop.jpg)
 
 ## Download
 
 | Platform | Latest release | Installation |
 | --- | --- | --- |
 | Windows (x86-64) | [Windows ZIP](https://github.com/arrrtii/rawr/releases/latest/download/rawr-windows-x86_64.zip) | Extract the entire archive and run `rawr.exe`. |
-| macOS (Apple Silicon) | [Mac DMG](https://github.com/arrrtii/rawr/releases/latest/download/rawr-macos-arm64.dmg) · [Mac ZIP](https://github.com/arrrtii/rawr/releases/latest/download/rawr-macos-arm64.zip) | Open the disk image or extract the ZIP, then drag **RAWr** to **Applications**. |
+| macOS (Apple Silicon) | [Mac DMG](https://github.com/arrrtii/rawr/releases/latest/download/rawr-macos-arm64.dmg) · [Mac ZIP](https://github.com/arrrtii/rawr/releases/latest/download/rawr-macos-arm64.zip) | Signed and Apple notarized. Open the disk image or extract the ZIP, then drag **RAWr** to **Applications**. |
 | Linux (x86-64) | [Linux tar.gz](https://github.com/arrrtii/rawr/releases/latest/download/rawr-linux-x86_64.tar.gz) | Extract the archive and run `./rawr` inside the extracted folder. |
 
 [All releases](https://github.com/arrrtii/rawr/releases) · [SHA-256 checksums](https://github.com/arrrtii/rawr/releases/latest/download/SHA256SUMS.txt) · [Changelog](CHANGELOG.md)
 
-If you see display glitches, launch RAWr with `--safe-mode`.
+If you ever see display glitches, launch RAWr with `--safe-mode`.
 
 ### Updates
 
-RAWr checks the public GitHub release feed in the background once a day. It sends no photos, catalog contents or face data. Use **File → Settings → Check for updates** on Windows and Linux or **Help → Check for Updates** on macOS to check manually or turn automatic checks off. A manual check also shows a release you previously skipped.
-
-When a newer stable release is available, review its notes and choose **Later**, **Skip this version** or **Install update**. RAWr checks the package size and SHA-256 digest against GitHub's release metadata before installing. On Windows and Linux, choose a parent folder for a new portable copy. Open the new folder, close the previous copy, launch RAWr there and update any shortcuts. On macOS, open the verified disk image and drag the app to Applications.
+RAWr can check GitHub once a day for new stable releases without sending any photos or personal data. Open **File → Settings → Check for updates** on Windows and Linux or **Help → Check for Updates** on macOS to check manually or turn automatic checks off. When an update is ready, read what changed right inside RAWr and choose **Later**, **Skip this version**, or **Install update**.
 
 ## Quick tour
 
-RAWr follows your system language and falls back to English. To change it, click the language code in **Quick Start** or open **File → Settings → Language**. Choose from **50 locales**, including Russian, Ukrainian, Japanese, Korean, and both Simplified and Traditional Chinese. RAWr remembers your choice and switches immediately. Choose **System default** to follow your device again.
+RAWr follows your system language and includes **50 languages**, including German, French, Spanish, Polish, Ukrainian, Russian, Japanese, Korean, and Simplified and Traditional Chinese. Switch anytime from **Quick Start** or **File → Settings → Language**.
 
-On your first launch, **Quick Start** lets you open a photo or folder, import from a card, or try a sample RAW. Press `Esc` to skip it. Reopen it from **More → Quick Start** on Windows and Linux or **Help → Quick Start** on macOS.
+On your first launch, **Quick Start** lets you open a photo or folder, import from a memory card, try a sample RAW, or download optional on-device AI models for RAW denoising, subject and sky masks, portrait retouching, and depth selection. You can close Quick Start and keep editing while models download in the background.
 
-Choose **AI Models** to review optional downloads and their estimated sizes. The recommended selection covers RAW denoise, subject masks, and sky masks. Change the selection and click **Download selected** to start. You can close Quick Start and keep editing while the files download. Installed models are skipped on retry.
+### Organize shoots and cull bursts in Library
 
-### Pick your favorites in Library
+Open any folder directly with **File → Open Folder**—no catalog import required. Hold `Space` over any thumbnail for an instant preview, press `P` to pick or `1`–`5` to rate, and undo recent rating or flag changes right from the toolbar. Save favorite search combinations as **Saved filters**, jump back and forward without losing your scroll position, and customize panel layouts with saved workspaces.
 
-Select several portraits and open **Photo tools → Follow Subject** beside **Cull bursts**. Choose an eye to compare focus at 100% as the subject moves. The [studio workflow guide](docs/STUDIO_WORKFLOWS.md) also covers Person Sync, Match Look, Perfect Group Photo, Remove from Other Frames and Delivery Check.
+When you have a burst of similar shots, open **Cull bursts** to compare frames together and review suggested rejects (nothing is ever deleted). Open **Photo tools** for **Follow Subject** (track an eye or face at 100% across frames), **Perfect Group Photo** (pick the best expression for each person), **Smart RAW Fusion** (merge up to 32 exposures into a cleaner photo), **Time Brush** (paint smooth motion or a clearer background from nearby frames), **Sensor Dust Removal**, **Person Sync**, **Match Look**, and **Shoot Timeline**. See the [studio workflow guide](docs/STUDIO_WORKFLOWS.md) for walkthroughs.
 
-Choose **File → Open Folder** to browse a shoot without importing it into a catalog. Press `P` to flag a pick or `1`–`5` to rate a photo. When several frames look alike, use **Compare** (`C`) for two shots or **Survey** (`N`) for a group.
+![RAWr Library showing a Grand Teton shoot with photo stacks, star ratings, pick flags, Saved filters, Cull bursts, Photo tools, and the Quick Develop and Metadata inspector](assets/screenshots/library.jpg)
 
-![Library with 12 Grand Teton thumbnails, star ratings, pick flags, two photo stacks, and the metadata inspector](assets/screenshots/library.jpg)
+### Develop with Before / After and History Branches
 
-### Compare edits in Develop
+Press `D` to open a photo in **Develop**. Shape exposure, tone curves, color grading, and black-and-white mixes in real time, then press `Y` and drag the divider to compare your edit against the original.
 
-Select a photo and press `D`. To try the black-and-white edit below, press `V` and adjust **Contrast** and **Highlights**. Press `Y` and drag the divider across the peaks to compare the edit with the original.
+Pin your favorite adjustment groups, filter to modified controls only, or preview any section without its edits. Open **History Branches** to explore different looks from any earlier editing step, compare branches side-by-side, copy selected adjustments between them, and preview selective undo before applying. You can also inspect which edits influence any pixel with **Pixel Inspector**, check over-smoothed skin or bright eyes with **Natural Retouching Guard**, or let **Personal Editing Profiles** learn from your past edits to suggest a starting point for new shots.
 
-![Develop split view comparing pink sunrise light on the Teton Range with a black-and-white edit](assets/screenshots/before-after.jpg)
+![RAWr Develop split comparison showing pink sunrise light on the Grand Teton on the left and a high-contrast black-and-white edit on the right](assets/screenshots/before-after.jpg)
 
-Save a snapshot to revisit this version, or press `Ctrl+E` (`Cmd+E` on macOS) to export a copy.
+### Sculpt light and atmosphere in 3D
 
-### Refine hair and fur in Develop
+**3D Relighting** lets you place up to six virtual lights directly on a photo—starting from **Window**, **Softbox**, **Rim**, or **Golden Hour**—and drag their position and direction handles while adjusting intensity, warmth, distance, and softness. Use **Map existing light** to sample areas lit by different light sources and balance mixed lighting with editable masks.
 
-Choose **Masks → AI Subject** or **AI Background**. New masks recover edge detail automatically. RAWr follows light and dark strands back to the subject, including whiskers beyond the usual edge radius. To refine a previously saved mask, select it and raise **Recover Detail** under **Components**. Adjust **Edge Radius** to include more of the boundary. Use **Contrast** for a firmer edge, **Shift Edge** to move the boundary, and **Decontaminate** to reduce color spill.
+![RAWr 3D Relighting showing two interactive virtual lights placed over a snow-capped mountain peak in twilight clouds, with live light controls on the right](assets/screenshots/relight.jpg)
 
-For stray hairs or whiskers, select **Refine Edge Brush** and paint loosely across the strands. **Clear Strokes** removes those brush hints. **Reset** in this component restores the original mask.
+**Depth-Aware Atmosphere** adds morning fog, atmospheric perspective, sunset glow, soft light diffusion, or volumetric light rays at the exact distance you choose—keeping foreground subjects crisp and creating editable Develop masks you can refine further.
 
-For complex edges, choose **AI Matting**. Download ViTMatte Small when prompted (about 104 MB). The model runs locally on overlapping tiles up to a combined 4,096 pixels on the long side. You can pan and zoom during processing. Changing the edit discards the pending result. RAWr saves the matte in its native sidecar. XMP carries the controls and brush hints. Run matting again after recomputing the subject on a different photo.
+![RAWr Depth-Aware Atmosphere adding warm golden mist and light rays behind foreground pine trees along Cottonwood Creek, with interactive Fog Start and Sun handles](assets/screenshots/atmosphere.jpg)
 
-If the mask covers a gap between hairs, choose **− Exclude** above **AI Matting**. Set **Brush Radius** to cover the gap and click on the visible background between strands. Add a second point for a different shade or click a point again to remove it. Choose **AI Matting** to apply. The circle limits the search for matching background pixels. Hair inside it can retain partial coverage.
+### Select hair, depth, and objects with precision
 
-With an existing matte, these corrections stay local. Use **Clear** beside the point count and run **AI Matting** again to recompute the full image without those points. Refine Edge Brush strokes also request a full pass.
+- **Hair, fur, and delicate edges** — AI Subject and AI Background masks recover fine strands and whiskers automatically. Brush across tricky edges with **Refine Edge Brush**, reduce color spill, and mark small gaps between hairs to reveal the background cleanly.
+- **Depth selections** — Choose **Masks → AI Depth** and click anywhere to select everything at a similar distance. Drag the pin forward or back through the scene and adjust the depth range and falloff.
+- **Edit Object (`Shift+E`)** — Click an object to select and adjust it directly, or replace its color using a swatch, another part of the photo, or a reference image.
+- **Linked masks, Color Anchors, and AI Mask Inspector** — Reuse one selection across multiple adjustment layers, protect important colors such as skin tones or product colors while grading, and inspect masks against different backgrounds to fix trouble spots quickly.
 
-### Select a distance in Develop
+### Process night skies in the Astro workspace
 
-Choose **Masks → AI Depth** and click a peak to select areas at a similar distance. Drag the pin toward the foreground to see the selection move. **Depth Range** widens or narrows the selection around the sampled depth. **Falloff** softens the transition. Press `O` to hide the overlay while you adjust the image.
+Select your night-sky exposures and click [**Astro**](docs/ASTRO.md) beside **Compose** to process **Milky Way** nightscapes, **Deep Sky** nebulae and galaxies, or **Star Trails**. Review individual frames, exclude soft or cloudy shots, align stars, and blend a sharp stationary foreground with an aligned night sky.
 
-To move the pin later, select the mask and choose **Depth Point** under **Components**. **Reset** in that component restores the original depth gradient and keeps the local adjustments.
+Edit stars, nebulae, and sky background independently, reduce light pollution, paint over delicate galaxy arms and dust lanes to protect them while smoothing the background, track comets, assemble sky mosaics, or measure star brightness—then save your setup to pick up later or export a linear master or finished image.
 
-### Build a title card in Compose
+![RAWr Astro workspace showing a Deep Sky stack of the Orion Nebula with frame inspection scores on the left and Stacking, Sky, and Star Separation controls on the right](assets/screenshots/astro.jpg)
 
-In **Compose**, choose **+ Add → Text** once for the title and again for the subtitle. Press `T` and click on the photo to position the selected text layer. Choose **Export PSD** to keep the layers or **Export Flat** for a JPEG, PNG, or TIFF.
+### Retouch and design in Compose
 
-![Compose showing a Grand Teton National Park title over reflected peaks, with two text layers above Color Balance, Vibrance, and Curves](assets/screenshots/compose.jpg)
+Switch to **Compose** for full non-destructive layer editing. Stack adjustment layers, text, shapes, healing and clone brushes, frequency separation, and blend modes—or link a layer mask directly to a Develop selection so it updates automatically when you refine the mask. Press `I` for the **Magnifying Eyedropper**, arrange the toolbar in your preferred order, and export either a flat image or a layered PSD.
 
-**Your originals stay intact.** RAWr saves Develop edits beside each photo in `.rawr.json` and writes compatible settings to `.xmp`. Compose saves layers in `.rawrcomp`. Keep these sidecar files with your photos when moving or backing up a shoot.
+![RAWr Compose showing a Grand Teton National Park title over reflected mountain peaks at sunset, with text and adjustment layers in the right inspector](assets/screenshots/compose.jpg)
+
+### Deliver faster with Multi-Crop, Client Review, and Portable Shoot
+
+- **Intelligent Multi-Crop** — Export landscape, portrait, square, and custom aspect ratios in a single batch. RAWr frames your subject automatically, and you can move a shared focal point or fine-tune individual crops right inside the Export dialog.
+- **Delivery Check** — Review potential soft focus, closed eyes, clipped highlights, color drift, duplicates, and unfinished edits before exporting a shoot.
+- **Client Review** — Export an offline proofing gallery where clients can favorite images, leave pinpoint comments, request changes, and approve finals—then import their feedback back into RAWr and send focused revision rounds.
+- **Portable Shoot** — Take Smart Previews, edits, masks, ratings, and Compose layers to another computer, then review and merge returned edits back onto your originals.
+
+![RAWr Export dialog with Intelligent Multi-Crop active, displaying linked 16:9, 4:5, 1:1, and 9:16 crop frames around the Teton peaks](assets/screenshots/multi-crop.jpg)
+
+**Your originals stay untouched.** RAWr saves Develop edits beside each photo in `.rawr.json` (plus compatible `.xmp` settings) and Compose layers in `.rawrcomp`. Keep these sidecar files alongside your photos when moving or backing up a shoot.
 
 ## More tools
 
 | Task | What you can do |
 | --- | --- |
-| Organize a shoot | Import from a memory card, stack bursts by capture time, and build Smart Collections from ratings and keywords. Group faces in **People** or sync a GPX track in **Map**. |
-| Refine light and color | Shape contrast with tone curves, isolate a hue with Point Color, or grade shadows, midtones, and highlights separately. Save alternate edits as virtual copies. |
-| Try a different look | Press `Shift+E` in Develop to select an object and replace its color. Use Depth-Aware Atmosphere to place fog behind it. Compare versions in History Branches. |
-| Correct lens and perspective issues | Apply lens profiles to correct distortion and vignetting. Use Guided Upright to straighten converging lines. |
-| Use local AI | Select a subject or sky, retouch a portrait, denoise a RAW file, or double the resolution. Processing runs on your computer. You can download optional models on demand. |
-| Combine photos | Merge bracketed exposures for HDR, stitch a panorama, or use focus stacking to keep a close-up sharp from front to back. |
-| Work with a burst | In **Photo tools**, choose Smart RAW Fusion to save a cleaner 16-bit Linear DNG, or Time Brush to paint motion into part of a photo. |
-| Process a night sky | Select exposures in Library, then click [**Astro**](docs/ASTRO.md) beside **Compose** to stack nightscapes and deep-sky exposures, build star trails, and edit stars and background separately. |
-| Correct sensor dust | Select different scenes from the same camera. Review recurring spots in Sensor Dust Removal before applying corrections. |
-| Retouch in layers | Use healing and clone brushes, frequency separation, blend modes, adjustment layers, and content-aware fill. |
-| Prepare for delivery | Soft proof with ICC profiles, check for out-of-gamut colors, and queue exports while you keep editing. Create prints, PDF photo books, slideshows, and web galleries. |
-| Work across computers | Choose **File → Portable Shoot** to take Smart Previews with you and review returned edits against the originals. |
-| Collect approvals | Choose **File → Client Review** to export an offline gallery. Import the client's feedback file and make a collection of approved photos. |
+| Organize a large archive | Import from memory cards, auto-stack bursts by capture time, build Smart Collections, group faces in **People**, and sync GPS tracks in **Map**. |
+| Correct lens and perspective issues | Apply camera and lens profiles for distortion and vignetting, or straighten converging architectural lines with Guided Upright. |
+| Combine exposures | Merge bracketed shots for HDR, stitch panoramas, or use focus stacking for front-to-back sharpness. |
+| Work with local AI | Denoise RAW files, double image resolution, retouch portraits, or fill distractions—everything runs locally on your computer with optional on-demand downloads. |
+| Proof, print, and present | Soft proof with ICC profiles, highlight out-of-gamut colors, queue exports in the background, and create prints, PDF photo books, slideshows, and web galleries. |
+| Sync edits cleanly | Compare existing edits with proposed changes before syncing across a selection, and undo the latest sync without losing newer adjustments. |
 
-Install `ffmpeg` and `ffprobe` to play and grade video or export slideshows as MP4. USB camera tethering uses `gphoto2`.
+Install `ffmpeg` and `ffprobe` to play and color-grade video or export MP4 slideshows. USB camera tethering uses `gphoto2`.
 
 ## Formats and shortcuts
 
 | File type | Supported formats |
 | --- | --- |
-| Camera RAW | DNG, Canon CR2/CR3/CRW, Nikon NEF/NRW, Sony ARW, Fujifilm RAF, Olympus ORF, Panasonic RW2, Pentax PEF, Leica RWL, Hasselblad 3FR/FFF, Phase One IIQ, Samsung SRW, Sigma X3F. [All recognized RAW extensions](crates/rawr-decode/src/lib.rs#L33-L37) |
-| Standard photos | JPEG, PNG, TIFF, WebP |
-| Export | JPEG, Ultra HDR JPEG, PNG, WebP, 8-bit and 16-bit TIFF, HDR TIFF, AVIF, 10-bit HDR AVIF, linear DNG, 16-bit PSD, layered PSD |
+| Camera RAW | DNG, Canon CR2/CR3/CRW, Nikon NEF/NRW, Sony ARW, Fujifilm RAF, Olympus ORF, Panasonic RW2, Pentax PEF, Leica RWL, Hasselblad 3FR/FFF, Phase One IIQ, Samsung SRW, Sigma X3F. [All recognized RAW extensions](crates/rawr-decode/src/lib.rs#L52-L56) |
+| Standard & astro photos | JPEG, PNG, TIFF, WebP, FITS |
+| Export | JPEG, Ultra HDR JPEG, PNG, WebP, 8-bit and 16-bit TIFF, HDR TIFF, AVIF, 10-bit HDR AVIF, Linear DNG, FITS, 16-bit PSD, layered PSD |
 | Presets and profiles | `.xmp`, `.lrtemplate`, `.zip` preset packs, `.dcp` camera profiles, `.lcp` lens profiles, `.cube` LUTs |
 
 <details>
@@ -123,19 +128,22 @@ Press `?` in RAWr for the full list. Use `Cmd` in place of `Ctrl` on macOS.
 | --- | --- |
 | `Ctrl+O` / `Ctrl+Shift+O` | Open a photo / folder |
 | `G` / `D` / `C` / `N` | Library grid / Develop / Compare / Survey |
+| `Space` (hold in Library) | Quick preview over any thumbnail |
+| `Alt+Left` / `Alt+Right` | Navigate back / forward in Library |
 | `1`–`5` / `0` | Rate a photo / clear its rating |
 | `P` / `X` / `U` | Pick / reject / clear flag |
 | `B` | Add to or remove from Quick Collection |
 | `R` / `Q` / `W` | Crop and straighten / heal and clone / white balance eyedropper |
 | `K` / `M` / `Shift+M` | Brush / linear gradient / radial gradient mask |
 | `Shift+E` | Edit Object in Develop |
+| `I` | Toggle photo info (Develop) / Magnifying Eyedropper (Compose) |
 | `V` / `Y` / `\` | Toggle black and white / split comparison / full before and after |
 | `S` / `Shift+S` | Toggle soft proofing / gamut warning |
-| `I` / `J` / `O` | Toggle photo info / clipping warnings / mask overlay |
+| `J` / `O` | Toggle clipping warnings / mask overlay |
 | `F5`–`F8` | Toggle the top bar, filmstrip, left panel, or right panel |
 | `Tab` / `Shift+Tab` | Toggle side panels / all panels |
 | `L` | Cycle through Lights Out modes |
-| `Ctrl+E` | Export from Library or Develop |
+| `Ctrl+E` | Export from Library, Develop, or Astro |
 
 </details>
 
@@ -147,4 +155,4 @@ See the [contributing guide](CONTRIBUTING.md) for build instructions, the Rust w
 
 Copyright © 2026 Artur (@arrrtii). RAWr is licensed under the [GNU GPL v3.0 or later](LICENSE). Keep the [copyright and attribution notice](NOTICE) when redistributing RAWr and distribute derivative works under the same license.
 
-Camera and lens calibration data © Lensfun contributors (CC BY-SA 3.0). The photographs in the screenshots come from the [National Park Service’s Grand Teton collection](https://www.nps.gov/grte/learn/photosmultimedia/photogallery.htm).
+Camera and lens calibration data © Lensfun contributors (CC BY-SA 3.0). Landscape photographs in the screenshots are public-domain images from the [National Park Service’s Grand Teton collection](https://www.nps.gov/grte/learn/photosmultimedia/photogallery.htm); the Orion Nebula photograph in the Astro screenshot is a public-domain mosaic from the [NASA/ESA Hubble Space Telescope](https://science.nasa.gov/mission/hubble/).
