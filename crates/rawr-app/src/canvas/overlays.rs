@@ -44,6 +44,11 @@ impl Canvas {
                 tr("- Click exact color to sample - Esc done").to_owned(),
                 tr("Done"),
             ),
+            Tool::ColorAnchorPicker => (
+                tr("Color Anchors").to_owned(),
+                tr("- Click a color to protect - Esc done").to_owned(),
+                tr("Done"),
+            ),
             Tool::LensBlurFocusPicker => (
                 tr("Lens Blur Focus").to_owned(),
                 tr("- Click subject to set focal plane - Esc done").to_owned(),
@@ -93,9 +98,29 @@ impl Canvas {
                 tr("Drag out from the center").to_owned(),
                 tr("Done  Esc"),
             ),
+            Tool::MaskDepth(_) => (
+                tr("Depth Point").to_owned(),
+                tr("Click or drag on the photo").to_owned(),
+                tr("Done  Esc"),
+            ),
+            Tool::Relight(_) => (
+                tr("3D Relighting").to_owned(),
+                tr("Drag a light or its direction handle").to_owned(),
+                tr("Done  Esc"),
+            ),
+            Tool::MatteBackground { .. } => (
+                tr("Background Color").to_owned(),
+                tr("- Click exact color to sample - Esc done").to_owned(),
+                tr("Done  Esc"),
+            ),
             Tool::MaskBrush { .. } => (
                 tr("Brush").to_owned(),
                 tr("Drag to paint the mask").to_owned(),
+                tr("Done  Esc"),
+            ),
+            Tool::RefineEdge { .. } => (
+                tr("Refine Edge Brush").to_owned(),
+                tr("Refine hair and fur").to_owned(),
                 tr("Done  Esc"),
             ),
             Tool::SpotHeal { is_heal, .. } => (
@@ -105,13 +130,7 @@ impl Canvas {
             ),
             Tool::PanZoom => return,
         };
-        ui.painter().rect(
-            rect,
-            17,
-            theme::BG_SURFACE,
-            Stroke::new(1., Color32::from_white_alpha(42)),
-            StrokeKind::Inside,
-        );
+        paint_glass_pill(ui.painter(), rect, theme::BORDER_HAIRLINE);
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(vec2(9., 3.)))
@@ -228,6 +247,37 @@ impl Canvas {
             .and_then(|i| recipe.masks.get(i))
             .and_then(|m| m.sub_masks.get(sub));
         match (tool, component) {
+            (Tool::ColorAnchorPicker, _) => {
+                let aspect = image.0.width() / image.0.height().max(1.);
+                for (idx, a) in recipe.color_anchors.iter().enumerate() {
+                    if let Some(uv) =
+                        rawr_gpu::anchor_preview_uv(&recipe.geometry, aspect, a.source_uv)
+                    {
+                        let center = image.point(uv);
+                        if a.radius > 0. && a.enabled {
+                            circle(center, image.0.height() * a.radius * 0.01);
+                        }
+                        p.circle_filled(center, 9., Color32::from_black_alpha(180));
+                        p.circle_stroke(center, 9., bright);
+                        p.text(
+                            center,
+                            Align2::CENTER_CENTER,
+                            (idx + 1).to_string(),
+                            FontId::proportional(11.),
+                            if a.enabled {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_MUTED
+                            },
+                        );
+                    }
+                }
+            }
+            (Tool::Relight(index), _) => {
+                if let Some(scene) = &recipe.relight {
+                    super::relight::paint_lights(p, image, scene, index);
+                }
+            }
             (Tool::Crop, _) => {
                 let crop = image.crop(recipe.geometry.crop_rect);
                 let full = image.0;
@@ -443,6 +493,36 @@ impl Canvas {
                     circle(pos, r);
                 }
             }
+            (Tool::MatteBackground { radius, .. }, Some(component)) => {
+                if let Some(edges) = component.subject_edges() {
+                    for sample in edges
+                        .settings
+                        .background_samples
+                        .iter()
+                        .take(rawr_core::MAX_MATTE_SAMPLES)
+                        .filter(|s| s.valid())
+                    {
+                        let pos = image.point(sample.point);
+                        p.circle_stroke(pos, sample.radius * image.0.height(), dark);
+                        p.circle(pos, 6., Color32::from_rgb(27, 105, 163), bright);
+                        p.line_segment([pos - Vec2::X * 3., pos + Vec2::X * 3.], bright);
+                    }
+                }
+                if let Some(pos) = pointer.filter(|pt| image.0.contains(*pt)) {
+                    circle(pos, (radius * image.0.height()).max(3.));
+                }
+            }
+            (Tool::MaskDepth(_), Some(component)) => {
+                if let Some(depth) = component.depth_selection() {
+                    let center = image.point(depth.point);
+                    circle(center, 8.0);
+                    for axis in [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y] {
+                        let tick = [center + axis * 5., center + axis * 11.];
+                        p.line_segment(tick, dark);
+                        p.line_segment(tick, bright);
+                    }
+                }
+            }
             (Tool::MaskLinear(_), Some(SubMask::LinearGradient { start, end, .. })) => {
                 let a = image.point(*start);
                 let b = image.point(*end);
@@ -475,6 +555,9 @@ impl Canvas {
             }
             (
                 Tool::MaskBrush {
+                    radius, feather, ..
+                }
+                | Tool::RefineEdge {
                     radius, feather, ..
                 },
                 _,
@@ -518,69 +601,113 @@ fn draw_dashed_segment(p: &Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, strok
     }
 }
 
-pub(super) fn paint_photo_info(painter: &Painter, rect: Rect, meta: &PhotoMetadata) {
-    let shutter = meta
+const HUD_HEIGHT: f32 = 28.;
+const BOTTOM_INSET: f32 = 12.;
+
+impl Canvas {
+    /// Stack transient badges above the HUD only when it is actually visible.
+    pub fn bottom_badge_y(&self, rect: Rect) -> f32 {
+        let bottom = rect.bottom() - BOTTOM_INSET;
+        if self.hud && self.tool == Tool::PanZoom {
+            bottom - HUD_HEIGHT - 6.
+        } else {
+            bottom
+        }
+    }
+}
+
+fn paint_glass_pill(p: &Painter, rect: Rect, border: Color32) {
+    p.rect(
+        rect,
+        rect.height() / 2.,
+        Color32::from_rgba_unmultiplied(18, 19, 22, 224),
+        Stroke::new(1., border),
+        StrokeKind::Inside,
+    );
+}
+
+pub(super) fn paint_photo_info(p: &Painter, rect: Rect, meta: &PhotoMetadata, zoom: f32) {
+    let font = FontId::proportional(11.5);
+    let readout = p.layout_no_wrap(
+        format!("{:.0}%", zoom * 100.),
+        font.clone(),
+        theme::ACCENT_COPPER,
+    );
+    let available = rect.width() - 2. * BOTTOM_INSET - 24. - readout.size().x;
+    if available < 0. || rect.height() < HUD_HEIGHT + BOTTOM_INSET {
+        return;
+    }
+
+    // Reserve the zoom and exposure before eliding a long filename.
+    let mut fields = Vec::new();
+    if let Some(value) = meta.aperture {
+        fields.push(format!("f/{value:.1}"));
+    }
+    if let Some(shutter) = meta
         .shutter_speed
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let exposure = match (shutter, meta.aperture) {
-        (Some(shutter), Some(aperture)) => {
-            tr_format!("{0} at f / {1}", shutter, format_args!("{:.1}", aperture))
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(shutter.to_owned());
+    }
+    if let Some(iso) = meta.iso {
+        fields.push(format!("ISO {iso}"));
+    }
+    let show_name = !meta.display_name.is_empty() && available >= 40.;
+    let details = loop {
+        let mut text = String::new();
+        if show_name {
+            text.push_str("  ·  ");
         }
-        (Some(shutter), None) => shutter.to_owned(),
-        (None, Some(aperture)) => format!("f / {aperture:.1}"),
-        (None, None) => meta.display_name.clone(),
+        for field in &fields {
+            text.push_str(field);
+            text.push_str("  ·  ");
+        }
+        let galley = p.layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER);
+        if galley.size().x <= available - if show_name { 28. } else { 0. } || fields.is_empty() {
+            break galley;
+        }
+        fields.pop();
     };
-    let details = match (meta.iso, meta.focal_length_mm) {
-        (Some(iso), Some(fl)) => format!("ISO {iso}   {fl:.0} mm"),
-        (Some(iso), None) => format!("ISO {iso}"),
-        (None, Some(fl)) => format!("{fl:.0} mm"),
-        (None, None) => String::new(),
-    };
-    let dimensions = format!("{} x {}", meta.width, meta.height);
-    let mut pos = rect.left_top() + vec2(14.0, 12.0);
-    for (line, size, gray) in [
-        (exposure, 17.0, 242),
-        (details, 12.5, 226),
-        (dimensions, 12.5, 214),
+    let mut name = egui::text::LayoutJob::simple_singleline(
+        if show_name {
+            meta.display_name.clone()
+        } else {
+            String::new()
+        },
+        font,
+        theme::TEXT_PRIMARY,
+    );
+    name.wrap = egui::text::TextWrapping::truncate_at_width(available - details.size().x);
+    let name = p.layout_job(name);
+    let width = name.size().x + details.size().x + readout.size().x + 24.;
+    let pill = Align2::CENTER_BOTTOM.anchor_size(
+        rect.center_bottom() - vec2(0., BOTTOM_INSET),
+        vec2(width, HUD_HEIGHT),
+    );
+    paint_glass_pill(p, pill, theme::BORDER_HAIRLINE);
+    let mut x = pill.left() + 12.;
+    for (galley, ink) in [
+        (name, theme::TEXT_PRIMARY),
+        (details, Color32::from_rgb(193, 196, 203)),
+        (readout, theme::ACCENT_COPPER),
     ] {
-        if line.is_empty() {
-            continue;
-        }
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            line,
-            FontId::proportional(size),
-            Color32::PLACEHOLDER,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 28.0).max(0.0));
-        let galley = painter.layout_job(job);
-        let height = galley.size().y;
-        painter.galley(
-            pos + vec2(1.0, 1.0),
-            galley.clone(),
-            Color32::from_black_alpha(190),
-        );
-        painter.galley(pos, galley, Color32::from_gray(gray));
-        pos.y += height + 2.0;
+        let pos = pos2(x, pill.center().y - galley.size().y * 0.5);
+        x += galley.size().x;
+        p.galley(pos, galley, ink);
     }
 }
 
-pub(super) fn badge(p: &Painter, anchor: Pos2, align: Align2, text: &str) {
-    paint_pill_badge(p, anchor, align, text, Color32::TRANSPARENT);
-}
-
-pub fn paint_pill_badge(p: &Painter, anchor: Pos2, align: Align2, text: &str, border: Color32) {
+pub fn paint_pill_badge(p: &Painter, anchor: Pos2, align: Align2, text: &str) -> Rect {
     let galley = p.layout(
         text.into(),
         FontId::proportional(11.5),
-        Color32::WHITE,
-        (p.clip_rect().width() - 48.).max(40.),
+        theme::TEXT_PRIMARY,
+        (p.clip_rect().width() - 48.).max(1.),
     );
-    let rect = align.anchor_size(anchor, galley.size() + vec2(18., 10.));
-    p.rect_filled(rect, 6, Color32::from_black_alpha(190));
-    if border != Color32::TRANSPARENT {
-        p.rect_stroke(rect, 6, Stroke::new(1.0, border), StrokeKind::Inside);
-    }
-    p.galley(rect.min + vec2(9., 5.), galley, Color32::WHITE);
+    let rect = align.anchor_size(anchor, galley.size() + vec2(24., 10.));
+    paint_glass_pill(p, rect, theme::ACCENT_COPPER);
+    p.galley(rect.min + vec2(12., 5.), galley, theme::TEXT_PRIMARY);
+    rect
 }

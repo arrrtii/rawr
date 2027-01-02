@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 impl RawrApp {
     pub(super) fn poll(&mut self, ctx: &Context) {
+        self.poll_brush_save(ctx);
         if self.pending_relocation.is_some() {
             self.poll_relocation(ctx);
             return;
@@ -252,12 +253,14 @@ impl RawrApp {
                 Ok(outcome) => bulk_edit_done = Some((sid, outcome)),
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending_bulk_edit = None;
+                    self.batch_history.poll();
                 }
                 Err(mpsc::TryRecvError::Empty) => (),
             }
         }
         if let Some((sid, outcome)) = bulk_edit_done {
             self.pending_bulk_edit = None;
+            self.batch_history.poll();
             if sid == self.scope_session_id {
                 let _ = self.catalog.take_fs_dirty();
                 if let Some(sel) = self.selected.clone()

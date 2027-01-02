@@ -61,7 +61,11 @@ pub fn build_smart_preview(
     }
 
     let max_edge = max_long_edge.clamp(512, 2560);
-    let src = load_source_image(original_path)?;
+    let src = if rawr_decode::is_fits_file(original_path) {
+        rawr_decode::decode_fits_preview(original_path, max_edge).map_err(|e| e.to_string())?
+    } else {
+        load_source_image(original_path)?
+    };
 
     let resized = if src.width() > max_edge || src.height() > max_edge {
         src.resize(max_edge, max_edge, FilterType::Lanczos3)

@@ -28,6 +28,21 @@ impl RawrApp {
     ) where
         F: FnOnce(&CatalogService) -> BulkEditOutcome + Send + 'static,
     {
+        let canonical_targets: HashSet<PathBuf> = background_targets
+            .iter()
+            .map(|p| canonicalize_media_identity(p))
+            .collect();
+        self.spawn_prepared_bulk_edit(canonical_targets, total, work);
+    }
+
+    pub(super) fn spawn_prepared_bulk_edit<F>(
+        &mut self,
+        canonical_targets: HashSet<PathBuf>,
+        total: usize,
+        work: F,
+    ) where
+        F: FnOnce(&CatalogService) -> BulkEditOutcome + Send + 'static,
+    {
         if !self.can_start_bulk_edit() {
             return;
         }
@@ -35,10 +50,6 @@ impl RawrApp {
         let scope_sid = self.scope_session_id;
         let ctx_bg = self.last_ctx.clone();
         let worker_guard = ActiveWorkerGuard::acquire(&self.active_photo_workers);
-        let canonical_targets: HashSet<PathBuf> = background_targets
-            .iter()
-            .map(|p| canonicalize_media_identity(p))
-            .collect();
         let (tx, rx) = mpsc::channel();
         self.pending_bulk_edit = Some(PendingBulkEdit {
             scope_session_id: scope_sid,
@@ -46,21 +57,32 @@ impl RawrApp {
             rx,
         });
         self.status_banner = Some(tr_format!("Updating {0} photos...", total));
-        std::thread::spawn(move || {
-            let _guard = worker_guard;
-            let outcome = match CatalogService::new(&cache_root) {
-                Ok(svc) => work(&svc),
-                Err(e) => BulkEditOutcome {
-                    summary: tr_format!("Failed to update {0} photos.", total),
-                    first_error: Some(tr_format!("Could not open catalog for bulk update: {0}", e)),
-                    modified_paths: Vec::new(),
-                },
-            };
-            let _ = tx.send(outcome);
-            if let Some(ctx) = ctx_bg {
-                ctx.request_repaint();
-            }
-        });
+        if let Err(e) = std::thread::Builder::new()
+            .name("rawr-bulk-edit".into())
+            .spawn(move || {
+                let _guard = worker_guard;
+                let outcome = match CatalogService::new(&cache_root) {
+                    Ok(svc) => work(&svc),
+                    Err(e) => BulkEditOutcome {
+                        summary: tr_format!("Failed to update {0} photos.", total),
+                        first_error: Some(tr_format!(
+                            "Could not open catalog for bulk update: {0}",
+                            e
+                        )),
+                        modified_paths: Vec::new(),
+                    },
+                };
+                let _ = tx.send(outcome);
+                if let Some(ctx) = ctx_bg {
+                    ctx.request_repaint();
+                }
+            })
+        {
+            self.pending_bulk_edit = None;
+            self.batch_history.poll();
+            self.status_banner = None;
+            self.error = Some(e.to_string());
+        }
     }
 
     pub(super) fn apply_quick_develop(&mut self, op: QuickDevelopOp) {
@@ -214,16 +236,32 @@ impl RawrApp {
         if path.is_none() || path == self.selected.as_deref() {
             if self.selected.is_some() || self.decoded.is_some() {
                 let keywords_before = self.sidecar.curation.keywords.clone();
+                let before = super::batch_history::Marks::from(&self.sidecar.curation);
                 update(&mut self.sidecar.curation);
                 let keywords_changed = self.sidecar.curation.keywords != keywords_before;
+                self.sidecar_dirty = true;
                 let res = self.try_persist();
+                if res.is_ok()
+                    && let Some(path) = self.selected.clone()
+                {
+                    self.batch_history
+                        .record(path, before, (&self.sidecar.curation).into());
+                }
                 self.refresh_after_curation_change(keywords_changed);
                 return res;
             }
             Ok(())
         } else if let Some(path) = path {
-            match self.update_non_active_curation_guarded(path, update) {
+            let mut change = None;
+            match self.update_non_active_curation_guarded(path, |c| {
+                let before = super::batch_history::Marks::from(&*c);
+                update(c);
+                change = Some((before, super::batch_history::Marks::from(&*c)));
+            }) {
                 Ok(()) => {
+                    if let Some((before, after)) = change {
+                        self.batch_history.record(path.to_owned(), before, after);
+                    }
                     self.refresh();
                     Ok(())
                 }
@@ -246,66 +284,107 @@ impl RawrApp {
             let _ = self.curate(None, update);
             return;
         }
-        if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
-            if !self.can_start_bulk_edit() {
-                return;
-            }
-            let mut targets = targets;
-            let total = targets.len();
-            let mut active_saved = 0usize;
-            let mut active_error = None;
-            if let Some(sel) = self.selected.clone()
-                && targets.iter().any(|p| p == &sel)
-            {
-                update(&mut self.sidecar.curation);
-                match self.try_persist() {
-                    Ok(()) => {
-                        active_saved = 1;
-                    }
-                    Err(e) => {
-                        active_error = Some(e);
+        self.curate_targets(targets, update);
+    }
+
+    pub(super) fn curate_targets(
+        &mut self,
+        targets: Vec<PathBuf>,
+        update: impl Fn(&mut PhotoCuration) + Send + Sync + 'static,
+    ) {
+        use super::batch_history::{Change, Marks};
+        let mut changes = Vec::new();
+        let mut targets = targets;
+        let total = targets.len();
+        let offload = total > BULK_EDIT_ASYNC_THRESHOLD;
+        if offload && !self.can_start_bulk_edit() {
+            return;
+        }
+        let mut active_saved = 0;
+        let mut active_error = None;
+        if let Some(sel) = self.selected.clone()
+            && targets.contains(&sel)
+        {
+            let before = Marks::from(&self.sidecar.curation);
+            update(&mut self.sidecar.curation);
+            let after = Marks::from(&self.sidecar.curation);
+            self.sidecar_dirty = true;
+            match self.try_persist() {
+                Ok(()) => {
+                    active_saved = 1;
+                    if before != after {
+                        changes.push((sel.clone(), Change::Marks { before, after }));
                     }
                 }
-                targets.retain(|p| p != &sel);
+                Err(e) => active_error = Some(e),
             }
+            targets.retain(|p| p != &sel);
+        }
+        if offload {
+            let tx = self.batch_history.start();
             let bg_targets = targets.clone();
             self.spawn_bulk_edit(&bg_targets, total, move |svc| {
-                let mut count = active_saved;
                 let mut first_error = active_error;
-                let mut modified_paths = Vec::with_capacity(targets.len());
+                let mut modified_paths = Vec::new();
                 for path in targets {
-                    match svc.update_curation_quick(&path, &update) {
-                        Ok(_) => {
-                            count += 1;
-                            modified_paths.push(path);
+                    let mut mark = None;
+                    let result = svc.update_curation_quick_staged(&path, |c| {
+                        let before = Marks::from(&*c);
+                        update(c);
+                        let after = Marks::from(&*c);
+                        if before != after {
+                            mark = Some(Change::Marks { before, after });
                         }
-                        Err(e) => {
-                            if first_error.is_none() {
-                                first_error = Some(tr_format!(
-                                    "Could not save curation for {0} - {1}",
-                                    path.display(),
-                                    e
-                                ));
-                            }
+                    });
+                    if let Err(e) = result {
+                        first_error.get_or_insert_with(|| {
+                            tr_format!("Could not save curation for {0} - {1}", path.display(), e)
+                        });
+                        if !e.json_committed() {
+                            continue;
                         }
                     }
+                    if let Some(change) = mark {
+                        changes.push((path.clone(), change));
+                    }
+                    modified_paths.push(path);
                 }
+                let _ = tx.send((false, changes));
                 BulkEditOutcome {
-                    summary: tr_format!("Updated curation for {0} photo(s).", count),
+                    summary: tr_format!(
+                        "Updated curation for {0} photo(s).",
+                        active_saved + modified_paths.len()
+                    ),
                     first_error,
                     modified_paths,
                 }
             });
             return;
         }
-        for path in &targets {
-            if self.selected.as_deref() == Some(path.as_path()) {
-                update(&mut self.sidecar.curation);
-                let _ = self.try_persist();
-            } else if let Err(e) = self.update_non_active_curation_guarded(path, &update) {
-                self.error = Some(e);
+        if let Some(e) = active_error {
+            self.error = Some(e);
+        }
+        for path in targets {
+            let mut mark = None;
+            let result = self.update_non_active_curation_guarded_staged(&path, |c| {
+                let before = Marks::from(&*c);
+                update(c);
+                let after = Marks::from(&*c);
+                if before != after {
+                    mark = Some(Change::Marks { before, after });
+                }
+            });
+            if let Err(e) = result {
+                self.error = Some(e.to_string());
+                if !e.json_committed() {
+                    continue;
+                }
+            }
+            if let Some(change) = mark {
+                changes.push((path, change));
             }
         }
+        self.batch_history.push(changes);
         self.refresh();
     }
 
@@ -351,6 +430,7 @@ impl RawrApp {
                         tr("Paste Settings").to_owned(),
                     );
                     self.sidecar.active_recipe_mut().clone_from(&self.recipe);
+                    self.sidecar_dirty = true;
                     self.gpu_dirty = true;
                     match self.try_persist() {
                         Ok(()) => {
@@ -450,88 +530,19 @@ impl RawrApp {
         }
     }
 
-    fn apply_sync_with_mask(&mut self, mask: &CopySyncMask) {
-        let targets: Vec<PathBuf> =
-            if self.mode == WorkspaceMode::Library && self.selected_paths.len() > 1 {
-                self.ordered_selected_paths()
-                    .into_iter()
-                    .filter(|p| Some(p) != self.selected.as_ref())
-                    .collect()
-            } else {
-                self.all
-                    .iter()
-                    .filter(|e| Some(&e.path) != self.selected.as_ref())
-                    .map(|e| e.path.clone())
-                    .collect()
-            };
-        if targets.is_empty() {
-            return;
+    pub(super) fn sync_targets(&self) -> Vec<PathBuf> {
+        if self.mode == WorkspaceMode::Library && self.selected_paths.len() > 1 {
+            self.ordered_selected_paths()
+                .into_iter()
+                .filter(|p| Some(p) != self.selected.as_ref())
+                .collect()
+        } else {
+            self.all
+                .iter()
+                .filter(|e| Some(&e.path) != self.selected.as_ref())
+                .map(|e| e.path.clone())
+                .collect()
         }
-        if targets.len() > BULK_EDIT_ASYNC_THRESHOLD {
-            if !self.can_start_bulk_edit() {
-                return;
-            }
-            let source_recipe = self.recipe.clone();
-            let mask = *mask;
-            let total = targets.len();
-            let bg_targets = targets.clone();
-            self.spawn_bulk_edit(&bg_targets, total, move |svc| {
-                let mut count = 0usize;
-                let mut first_error = None;
-                let mut modified_paths = Vec::with_capacity(targets.len());
-                for path in targets {
-                    let loaded = load_sidecar_checked(&path);
-                    if let Some(sc_err) = loaded.rawr_json_error {
-                        if first_error.is_none() {
-                            first_error = Some(tr_format!(
-                                "Could not sync {0} - {1}",
-                                path.display(),
-                                sc_err
-                            ));
-                        }
-                        continue;
-                    }
-                    let mut doc = loaded.doc;
-                    doc.active_recipe_mut()
-                        .apply_selective(&source_recipe, &mask);
-                    match svc.persist_sidecar(&path, &doc) {
-                        Ok(()) => {
-                            count += 1;
-                            modified_paths.push(path);
-                        }
-                        Err(e) => {
-                            if first_error.is_none() {
-                                first_error =
-                                    Some(tr_format!("Could not sync {0} - {1}", path.display(), e));
-                            }
-                        }
-                    }
-                }
-                BulkEditOutcome {
-                    summary: tr_format!("Synced develop settings to {0} photo(s).", count),
-                    first_error,
-                    modified_paths,
-                }
-            });
-            return;
-        }
-        let mut count = 0usize;
-        let source_recipe = self.recipe.clone();
-        for path in &targets {
-            if let Err(e) = self.edit_non_active_sidecar_guarded(path, |doc| {
-                doc.active_recipe_mut()
-                    .apply_selective(&source_recipe, mask);
-            }) {
-                self.error = Some(tr_format!("Could not sync {0} - {1}", path.display(), e));
-            } else {
-                count += 1;
-            }
-        }
-        self.refresh();
-        self.status_banner = Some(tr_format!(
-            "Synced develop settings to {0} photo(s).",
-            count
-        ));
     }
 
     pub(super) fn handle_copy_paste_action(&mut self, action: CopyPasteAction) {
@@ -549,7 +560,7 @@ impl RawrApp {
             }
             CopyPasteAction::Sync(mask) => {
                 self.clipboard_mask = mask;
-                self.apply_sync_with_mask(&mask);
+                self.sync_folder_targets(self.sync_targets());
             }
         }
     }
@@ -576,78 +587,6 @@ impl RawrApp {
         self.sync_folder_targets(targets);
     }
 
-    pub(super) fn sync_folder_targets(&mut self, mut targets: Vec<PathBuf>) {
-        if let Some(sel) = self.selected.clone() {
-            targets.retain(|p| p != &sel);
-        }
-        let count = targets.len();
-        if count == 0 {
-            return;
-        }
-        let mask = self.clipboard_mask;
-        if count > BULK_EDIT_ASYNC_THRESHOLD {
-            if !self.can_start_bulk_edit() {
-                return;
-            }
-            let source_recipe = self.recipe.clone();
-            let bg_targets = targets.clone();
-            self.spawn_bulk_edit(&bg_targets, count, move |svc| {
-                let mut synced = 0usize;
-                let mut first_error = None;
-                let mut modified_paths = Vec::with_capacity(targets.len());
-                for path in targets {
-                    let loaded = load_sidecar_checked(&path);
-                    if let Some(sc_err) = loaded.rawr_json_error {
-                        if first_error.is_none() {
-                            first_error = Some(tr_format!(
-                                "Could not sync {0} - {1}",
-                                path.display(),
-                                sc_err
-                            ));
-                        }
-                        continue;
-                    }
-                    let mut doc = loaded.doc;
-                    doc.active_recipe_mut()
-                        .apply_selective(&source_recipe, &mask);
-                    match svc.persist_sidecar(&path, &doc) {
-                        Ok(()) => {
-                            synced += 1;
-                            modified_paths.push(path);
-                        }
-                        Err(e) => {
-                            if first_error.is_none() {
-                                first_error =
-                                    Some(tr_format!("Could not sync {0} - {1}", path.display(), e));
-                            }
-                        }
-                    }
-                }
-                BulkEditOutcome {
-                    summary: tr_format!("Synced settings to {0} photo(s).", synced),
-                    first_error,
-                    modified_paths,
-                }
-            });
-            return;
-        }
-        let source_recipe = self.recipe.clone();
-        for path in &targets {
-            if let Err(e) = self.edit_non_active_sidecar_guarded(path, |doc| {
-                doc.active_recipe_mut()
-                    .apply_selective(&source_recipe, &mask);
-            }) {
-                let name = path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                self.error = Some(tr_format!("Could not sync {0} - {1}", name, e));
-            }
-        }
-        self.refresh();
-        self.status_banner = Some(tr_format!("Synced settings to {0} photo(s).", count));
-    }
-
     pub(super) fn trash(&mut self, path: PathBuf, ctx: &Context) {
         if !confirm(
             tr("Move to Trash"),
@@ -656,6 +595,9 @@ impl RawrApp {
                 path.display()
             ),
         ) {
+            return;
+        }
+        if self.selected.as_ref() == Some(&path) && self.flush_pending_brush_save().is_err() {
             return;
         }
         if let Err(e) = move_to_trash(&path) {
@@ -701,6 +643,14 @@ impl RawrApp {
                 targets.len()
             ),
         ) {
+            return;
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|path| targets.contains(path))
+            && self.flush_pending_brush_save().is_err()
+        {
             return;
         }
         let mut trashed = 0usize;

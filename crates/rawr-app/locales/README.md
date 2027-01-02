@@ -1,7 +1,8 @@
 # RAWr interface translations
 
-RAWr embeds the catalogs at build time and parses each one on first use. The language
-code beside RAWr and in Quick Start opens a list of languages in their own scripts.
+RAWr embeds the catalogs at build time and parses each one on first use. Open
+**File → Settings → Language** (or click the language code in **Quick Start**)
+to pick from a list of languages in their own scripts.
 **System default** follows the operating system's preferred languages. English is
 the fallback for unsupported languages and missing messages.
 
@@ -32,5 +33,8 @@ regenerate the subsets. The originals are variable TTFs from the
 | `notosanskr/NotoSansKR[wght].ttf` | `NotoSansKR.ttf` |
 
 From the repository root, run `python crates/rawr-app/locales/subset_fonts.py <input-directory>`.
+The script also builds `TopBarBold.ttc` from the RAWr wordmark and the translated
+top bar and Library action labels. Rebuild it when a label adds a new character.
+The localized layout test checks that the bold faces cover every translation.
 Keep the copyright and license notices in `assets/fonts/OFL.txt` and `NOTICE`
 in sync with the sources. Rerun the catalog tests after regeneration.

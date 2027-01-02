@@ -520,6 +520,14 @@ fn build_help_menu(main_menu: &AnyObject, target: &AnyObject) -> Option<Retained
         add_command_item(
             h_menu,
             target,
+            "Check for Updates…",
+            MacMenuCommand::CheckUpdates,
+            "",
+            None,
+        );
+        add_command_item(
+            h_menu,
+            target,
             "Quick Start",
             MacMenuCommand::ShowQuickStart,
             "",

@@ -1,9 +1,10 @@
 //! Virtualized DAM Library Grid, multi-selection action ribbon, and Spray-Can Painter bar.
 
+use super::chrome::{pill, primary_button};
 use super::grid_card::{GRID_HEADER_H, paint_grid_title, render_dam_grid_card};
 use super::{
     COLOR_PICKED, COLOR_REJECTED, COLOR_STAR_ON, LibraryAction, LibraryViewState, PainterMode,
-    ThumbnailTextureStore, selection_changed,
+    ThumbnailTextureStore,
 };
 use crate::i18n::tr;
 use crate::theme;
@@ -33,13 +34,14 @@ pub fn render_dam_grid(
     cache: &ThumbnailCache,
     has_clipboard: bool,
 ) -> LibraryAction {
+    view_state.peek = None;
     let mut action = LibraryAction::default();
     let ctx = ui.ctx().clone();
 
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(theme::BG_CANVAS)
+                .fill(theme::appearance(ui).canvas())
                 .inner_margin(Margin::same(12)),
         )
         .show(ui, |ui| {
@@ -50,6 +52,9 @@ pub fn render_dam_grid(
                         .size(11.0)
                         .color(theme::TEXT_MUTED),
                 );
+                if ui.available_width() < 560.0 {
+                    ui.spacing_mut().slider_width = 100.0;
+                }
                 ui.add(
                     egui::Slider::new(thumb_size, 140.0..=320.0)
                         .show_value(false)
@@ -68,7 +73,7 @@ pub fn render_dam_grid(
                         )
                         .size(10.5)
                         .color(theme::TEXT_MUTED),
-                    ).truncate());
+                    ).wrap());
                 });
             });
             ui.add_space(6.0);
@@ -88,25 +93,25 @@ pub fn render_dam_grid(
                     .any(|e| selected_paths.contains(&e.path) && e.stack_id.is_some());
 
                 egui::Frame::new()
-                    .fill(theme::ACCENT_INDIGO.gamma_multiply(0.16))
+                    .fill(theme::ACCENT_COPPER_SOFT)
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 6))
-                    .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.65)))
+                    .stroke(Stroke::new(1.0, theme::ACCENT_COPPER.gamma_multiply(0.65)))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.spacing_mut().button_padding.x = 4.0;
 
                             egui::Frame::new()
-                                .fill(theme::ACCENT_INDIGO)
+                                .fill(theme::ACCENT_COPPER)
                                 .corner_radius(CornerRadius::same(10))
                                 .inner_margin(Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
                                     ui.label(
                                         RichText::new(tr_format!("{0} selected", selected_paths.len()))
-                                            .size(11.0)
-                                            .strong()
-                                            .color(Color32::WHITE),
+                                            .font(crate::i18n::top_bar_font(ui, 11.0))
+                                            .color(theme::TEXT_ON_COPPER),
                                     );
                                 });
 
@@ -236,10 +241,7 @@ pub fn render_dam_grid(
                         ui.horizontal_wrapped(|ui| {
                             if ui
                                 .add(
-                                    egui::Button::new(
-                                        RichText::new(tr("  Import Photos...  ")).color(Color32::WHITE),
-                                    )
-                                    .fill(theme::ACCENT_INDIGO),
+                                    primary_button(ui, tr("  Import Photos...  "), 12.0),
                                 )
                                 .clicked()
                             {
@@ -271,17 +273,22 @@ pub fn render_dam_grid(
             let num_rows = entries.len().div_ceil(cols);
 
             let mut grid = ScrollArea::vertical();
-            if selection_changed(ui, "dam_grid_selection", active_path)
-                && let Some(i) = entries
-                    .iter()
-                    .position(|e| Some(e.path.as_path()) == active_path)
+            let active_changed = view_state.grid_active_path.as_deref() != active_path;
+            if active_changed {
+                view_state.grid_active_path = active_path.map(Path::to_owned);
+            }
+            if let Some(offset) = view_state.restore_scroll.take() {
+                grid = grid.vertical_scroll_offset(offset);
+            } else if active_changed
+                && let Some(path) = active_path
+                && let Some(i) = entries.iter().position(|e| e.path == path)
             {
                 let top = (i / cols) as f32 * (card_h + gap);
                 grid = grid.vertical_scroll_offset(
                     (top - (ui.available_height() - card_h) * 0.5).max(0.0),
                 );
             }
-            grid.id_salt("rawr_dam_grid_scroll")
+            let output = grid.id_salt("rawr_dam_grid_scroll")
                 .auto_shrink([false, false])
                 .show_rows(ui, card_h, num_rows, |ui, row_range| {
                     ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
@@ -320,17 +327,21 @@ pub fn render_dam_grid(
                                     })
                                     .response
                                     .rect;
+                                if ui.rect_contains_pointer(card) && ui.input(|i|i.key_down(egui::Key::Space)) && !ctx.egui_wants_keyboard_input() {
+                                    view_state.peek=Some(entry.path.clone());
+                                }
                                 paint_grid_title(
                                     ui.painter(),
                                     card,
                                     start + offset + 1,
                                     entry,
-                                    is_primary || is_multi,
+                                    is_primary,
                                 );
                             }
                         });
                     }
                 });
+            view_state.grid_scroll = output.state.clamped_offset().y;
         });
 
     action
@@ -338,10 +349,10 @@ pub fn render_dam_grid(
 
 fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
     egui::Frame::new()
-        .fill(theme::ACCENT_INDIGO.gamma_multiply(0.14))
+        .fill(theme::ACCENT_COPPER_SOFT)
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 5))
-        .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.70)))
+        .stroke(Stroke::new(1.0, theme::ACCENT_COPPER.gamma_multiply(0.70)))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -351,35 +362,12 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                     RichText::new(tr("PAINT:"))
                         .size(10.5)
                         .strong()
-                        .color(theme::ACCENT_INDIGO_HOVER),
+                        .color(theme::ACCENT_COPPER_HOVER),
                 );
 
                 for mode in PainterMode::ACTIVE {
                     let selected = view_state.painter_mode == mode;
-                    let btn = egui::Button::new(
-                        RichText::new(tr(mode.label()))
-                            .size(11.0)
-                            .strong()
-                            .color(if selected {
-                                Color32::WHITE
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
-                    )
-                    .small()
-                    .fill(if selected {
-                        theme::ACCENT_INDIGO
-                    } else {
-                        theme::BG_SURFACE
-                    })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if selected {
-                            theme::ACCENT_INDIGO_HOVER
-                        } else {
-                            theme::BORDER_HAIRLINE
-                        },
-                    ));
+                    let btn = pill(tr(mode.label()), selected).small();
                     if ui.add(btn).clicked() {
                         view_state.painter_mode = mode;
                     }
@@ -397,19 +385,14 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                                 format!("{star}*")
                             };
                             let selected = view_state.painter_rating == star;
-                            let btn = egui::Button::new(RichText::new(label).size(11.0).color(
-                                if selected {
-                                    Color32::WHITE
-                                } else {
-                                    COLOR_STAR_ON
-                                },
-                            ))
-                            .small()
-                            .fill(if selected {
-                                theme::ACCENT_INDIGO
+                            let btn = if selected {
+                                pill(&label, true).small()
                             } else {
-                                theme::BG_SURFACE
-                            });
+                                egui::Button::new(
+                                    RichText::new(label).size(11.0).color(COLOR_STAR_ON),
+                                )
+                                .small()
+                            };
                             if ui.add(btn).clicked() {
                                 view_state.painter_rating = star;
                             }
@@ -422,19 +405,12 @@ fn render_painter_strip(ui: &mut egui::Ui, view_state: &mut LibraryViewState) {
                             (PickFlag::Rejected, tr("Reject"), COLOR_REJECTED),
                         ] {
                             let selected = view_state.painter_flag == flag;
-                            let btn = egui::Button::new(
-                                RichText::new(label).size(11.0).strong().color(if selected {
-                                    Color32::WHITE
-                                } else {
-                                    tint
-                                }),
-                            )
-                            .small()
-                            .fill(if selected {
-                                theme::ACCENT_INDIGO
+                            let btn = if selected {
+                                pill(label, true).small()
                             } else {
-                                theme::BG_SURFACE
-                            });
+                                egui::Button::new(RichText::new(label).size(11.0).color(tint))
+                                    .small()
+                            };
                             if ui.add(btn).clicked() {
                                 view_state.painter_flag = flag;
                             }

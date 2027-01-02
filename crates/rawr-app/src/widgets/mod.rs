@@ -5,6 +5,7 @@
 
 mod color_wheel;
 mod curation;
+pub(crate) mod eyedropper;
 mod histogram;
 mod slider;
 #[cfg(test)]
@@ -79,17 +80,17 @@ pub fn paint_disclosure_triangle(
 /// Clean section header inside the Develop inspector.
 pub fn section_header(ui: &mut Ui, title: &str) {
     egui::Frame::new()
-        .fill(theme::BG_SECTION_HEADER)
+        .fill(theme::BG_CARD)
+        .corner_radius(egui::CornerRadius::same(5))
         .inner_margin(egui::Margin::symmetric(6, 3))
         .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                egui::RichText::new(title.to_uppercase())
-                    .size(10.5)
-                    .strong()
-                    .color(theme::TEXT_MUTED),
-            );
+            let title = egui::RichText::new(title)
+                .size(11.5)
+                .strong()
+                .color(theme::TEXT_PRIMARY);
+            ui.add(egui::Label::new(title).halign(egui::Align::Min).truncate());
         });
 }
 

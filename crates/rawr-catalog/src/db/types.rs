@@ -140,7 +140,8 @@ pub struct ExifFacets {
 }
 
 /// Active Library filter predicate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CatalogFilter {
     pub min_rating: u8,
     pub flag: Option<PickFlag>,
@@ -177,7 +178,7 @@ impl Default for CatalogFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SortField {
     #[default]
     FileName,

@@ -22,11 +22,12 @@ pub use people_parts::{
 };
 pub use portrait::{
     DetectedPerson, detect_face_blemish_spots, detect_portrait_people, generate_under_eyes_mask,
+    portrait_descriptor,
 };
 pub use rawr_core::{ObjectPromptPoint, PeopleMaskPart};
 pub use recompute::{
-    mask_coverage_fraction, recompute_ai_mask_from_source, recompute_stale_ai_masks_for_recipe,
-    union_generated_masks,
+    mask_coverage_fraction, recompute_ai_mask_from_source, recompute_ai_masks_from_sources,
+    recompute_stale_ai_masks_for_recipe, union_generated_masks,
 };
 
 fn normalize_box_uv(box_uv: [f32; 4]) -> [f32; 4] {

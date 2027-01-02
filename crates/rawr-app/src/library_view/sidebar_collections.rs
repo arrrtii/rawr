@@ -1,15 +1,11 @@
 //! Studio DAM sidebar collection sections: Albums, Smart Collections, People,
 //! Publish Services, and Hierarchical Keywords.
 
-use super::sidebar::{sidebar_header, sidebar_scope_row};
-use super::{
-    COLOR_LOCK_AMBER, COLOR_REJECTED, LibraryAction, LibrarySidebarState, LibraryViewState,
-};
+use super::sidebar::{scope_row, sidebar_header, sidebar_scope_row};
+use super::{COLOR_REJECTED, LibraryAction, LibrarySidebarState, LibraryViewState};
 use crate::i18n::tr;
 use crate::theme;
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
-};
+use egui::RichText;
 use rawr_catalog::{
     Album, CatalogScope, KeywordNode, PersonRecord, PublishServiceRecord, SmartCollection,
 };
@@ -378,94 +374,14 @@ fn sidebar_publish_service_row(
     svc: &PublishServiceRecord,
     active: bool,
 ) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 24.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let bg = if active {
-            Color32::from_gray(68)
-        } else if response.hovered() {
-            theme::BG_SURFACE
-        } else {
-            Color32::TRANSPARENT
-        };
-        let stroke = if active {
-            Stroke::new(1.0, theme::BORDER_SUBTLE)
-        } else {
-            Stroke::NONE
-        };
-        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-            painter.rect(rect, CornerRadius::same(2), bg, stroke, StrokeKind::Inside);
-        }
-
-        // Right-aligned total count pill
-        let count_str = svc.total_count.to_string();
-        let pill_w = (count_str.len() as f32 * 6.5 + 12.0).max(24.0);
-        let pill_rect = Rect::from_min_max(
-            Pos2::new(rect.right() - pill_w - 5.0, rect.top() + 4.0),
-            Pos2::new(rect.right() - 5.0, rect.bottom() - 4.0),
-        );
-        painter.rect_filled(
-            pill_rect,
-            CornerRadius::same(2),
-            if active {
-                theme::BG_SELECTED_ROW
-            } else {
-                theme::BG_CONTROL
-            },
-        );
-        painter.text(
-            pill_rect.center(),
-            Align2::CENTER_CENTER,
-            &count_str,
-            FontId::monospace(10.0),
-            if active {
-                theme::TEXT_ON_SELECTED
-            } else {
-                theme::TEXT_MUTED
-            },
-        );
-
-        let mut text_right = pill_rect.left() - 6.0;
-
-        // Compact amber pending badge ("{pending}!") when pending_count > 0
-        if svc.pending_count > 0 {
-            let pending_str = format!("{}!", svc.pending_count);
-            let pending_w = (pending_str.len() as f32 * 6.2 + 10.0).max(22.0);
-            let pending_rect = Rect::from_min_max(
-                Pos2::new(text_right - pending_w, rect.top() + 4.0),
-                Pos2::new(text_right, rect.bottom() - 4.0),
-            );
-            painter.rect_filled(pending_rect, CornerRadius::same(2), COLOR_LOCK_AMBER);
-            painter.text(
-                pending_rect.center(),
-                Align2::CENTER_CENTER,
-                &pending_str,
-                FontId::monospace(9.5),
-                Color32::WHITE,
-            );
-            text_right = pending_rect.left() - 6.0;
-        }
-
-        // Truncated left service name
-        let text_max_w = (text_right - rect.left() - 8.0).max(24.0);
-        let text_color = if active {
-            Color32::WHITE
-        } else {
-            theme::TEXT_PRIMARY
-        };
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            svc.name.clone(),
-            FontId::proportional(11.8),
-            text_color,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(text_max_w);
-        let galley = painter.layout_job(job);
-        let text_y = rect.center().y - galley.size().y * 0.5;
-        painter.galley(Pos2::new(rect.left() + 8.0, text_y), galley, text_color);
-    }
-
+    let response = scope_row(
+        ui,
+        &svc.name,
+        active,
+        Some(svc.total_count),
+        svc.pending_count,
+        None,
+    );
     response.on_hover_text(tr_format!(
         "{0}\nTarget: {1}\nPending: {2} / Total: {3}",
         svc.name,

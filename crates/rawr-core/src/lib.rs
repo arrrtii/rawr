@@ -2,19 +2,23 @@
 //! curation sidecar documents, presets, sensor CFA descriptors, and coalescing history.
 
 pub mod catalog_types;
+mod color_anchors;
 pub mod compose;
 pub mod masks;
 pub mod optics_meta;
 pub mod presets;
 pub mod recipe;
+pub mod relight;
 pub mod retouch;
 
 pub use catalog_types::*;
+pub use color_anchors::{ColorAnchor, MAX_COLOR_ANCHORS};
 pub use compose::*;
 pub use masks::*;
 pub use optics_meta::*;
 pub use presets::*;
 pub use recipe::*;
+pub use relight::*;
 pub use retouch::*;
 
 use serde::{Deserialize, Serialize};
@@ -349,6 +353,9 @@ pub fn describe_recipe_change(prev: &EditRecipe, next: &EditRecipe) -> String {
     if next.point_colors != prev.point_colors {
         changes.push("Point Color".to_owned());
     }
+    if next.color_anchors != prev.color_anchors {
+        changes.push("Color Anchors".to_owned());
+    }
     if next.color_grading != prev.color_grading {
         changes.push("Color Grading".to_owned());
     }
@@ -357,6 +364,9 @@ pub fn describe_recipe_change(prev: &EditRecipe, next: &EditRecipe) -> String {
     }
     if next.optics != prev.optics {
         changes.push("Lens Corrections".to_owned());
+    }
+    if next.relight != prev.relight {
+        changes.push("3D Relighting".to_owned());
     }
     if next.lens_blur != prev.lens_blur {
         if next.lens_blur.enabled != prev.lens_blur.enabled {

@@ -3,33 +3,64 @@
 
 mod ai_enhance_merge;
 mod ai_masks;
+mod ai_matting;
 mod ai_models;
+mod ai_relight;
 mod ai_retouch;
+mod astro;
+pub(crate) use astro::run_batch as run_astro_batch;
+mod atmosphere;
 mod batch_denoise;
+mod batch_history;
+mod brush_save;
+mod bursts;
+mod client_review;
+mod color_anchors;
 mod color_proof;
 mod compose_actions;
 mod compose_ai;
+mod cross_frame;
 mod decode_gpu;
 mod develop_actions;
 mod develop_presets_optics;
+mod edit_commit;
 mod export_actions;
+mod follow_subject;
+mod history_branches;
 mod library_actions;
 mod library_batch;
 mod library_tools;
+mod light_mapping;
+mod live_masks;
 mod modules_actions;
 mod modules_tether_map;
+mod navigation;
+mod object_edit;
+mod personal_style;
+mod pixel_review;
 mod poll;
 mod poll_ai;
 mod poll_jobs;
 mod poll_media;
+mod portable_shoot;
 mod publish_gallery;
 mod relocation;
+mod sensor_dust;
 mod session;
+mod shoot_tools;
+mod smart_fusion;
+mod studio;
+mod sync_review;
+mod time_brush;
 mod types;
 mod ui_develop_view;
 mod ui_frame;
 mod ui_shortcuts_menus;
 mod ui_topbar_menus;
+mod updates;
+#[cfg(not(target_os = "macos"))]
+mod window_frame;
+mod workflow_panels;
 
 #[cfg(test)]
 mod tests;
@@ -98,6 +129,25 @@ pub struct RawrApp {
     config_dir: Option<PathBuf>,
     data_dir: PathBuf,
     prefs: AppPreferences,
+    updater: updates::Updater,
+    studio: studio::Studio,
+    navigation: navigation::Navigation,
+    bursts: bursts::Bursts,
+    cross_frame: Option<cross_frame::Session>,
+    light_mapping: light_mapping::LightMapping,
+    personal_style: personal_style::PersonalStyle,
+    time_brush: time_brush::TimeBrush,
+    smart_fusion: smart_fusion::SmartFusion,
+    astro: astro::Astro,
+    portable_shoot: portable_shoot::PortableShoot,
+    client_review: client_review::ClientReview,
+    history_branches: history_branches::HistoryBranches,
+    sensor_dust: sensor_dust::SensorDust,
+    follow_subject: follow_subject::FollowSubject,
+    atmosphere: atmosphere::Atmosphere,
+    object_edit: object_edit::ObjectEdit,
+    pixel_review: Option<pixel_review::Review>,
+    batch_history: batch_history::BatchHistory,
     prefs_load_error: Option<String>,
     presets_dir: PathBuf,
     profiles_dir: PathBuf,
@@ -130,7 +180,7 @@ pub struct RawrApp {
     decoded: Option<Arc<DecodedImage>>,
     raw_original_decoded: Option<Arc<DecodedImage>>,
     raw_original_is_proxy: bool,
-    lens_blur_depth: Option<(u32, u32, Vec<u8>)>,
+    lens_blur_depth: Option<(rawr_core::GeometrySettings, rawr_core::RelightDepth)>,
     photo_session_id: u64,
     scope_session_id: u64,
     catalog_dirty: bool,
@@ -147,6 +197,7 @@ pub struct RawrApp {
     /// written uncommitted `.rawrai` generation file is cleaned up instead of leaked.
     stale_ai_receivers: Vec<(Option<PathBuf>, mpsc::Receiver<types::AiJobMsg>)>,
     active_object_prompt_mask_id: Option<String>,
+    queued_object_prompt: Option<rawr_ai::ObjectPromptInput>,
     pending_people_scan: Option<(
         u64,
         Option<PathBuf>,
@@ -187,6 +238,8 @@ pub struct RawrApp {
     model_download_error: Option<String>,
     sidecar: SidecarDocument,
     sidecar_dirty: bool,
+    pending_brush_save: Option<brush_save::PendingBrushSave>,
+    brush_writer: Option<brush_save::BrushWriter>,
     sidecar_load_error: Option<String>,
     pending_photo_switch: Option<Option<PathBuf>>,
     pending_selection_paths: Option<HashSet<PathBuf>>,
@@ -212,6 +265,8 @@ pub struct RawrApp {
     last_viewport_rect: Option<Rect>,
     import_dialog: ImportDialogState,
     copy_paste_dialog: CopyPasteDialogState,
+    sync_review: Option<sync_review::Review>,
+    shoot_review: Option<shoot_tools::Review>,
     batch_rename_dialog: BatchRenameDialogState,
     smart_collection_dialog: SmartCollectionDialogState,
     auto_stack_dialog: AutoStackDialogState,
@@ -269,7 +324,8 @@ pub struct RawrApp {
     gamut_warning: bool,
     display_icc: DisplayIccState,
     speed_edit: SpeedEditState,
-    tat_sample_cache: Option<(u32, u32, Vec<u16>)>,
+    tat_sample_cache: Option<rawr_gpu::ColorSampleTile>,
+    pending_anchor: Option<color_anchors::Pending>,
     tat_drag_rgb: Option<[f32; 3]>,
     gpu_dirty: bool,
     gpu_lut: Option<String>,
@@ -357,6 +413,7 @@ impl RawrApp {
         let initial =
             initial.or_else(|| crate::macos_open::take_pending_paths().into_iter().next());
         app.start_session(prefs, &cc.egui_ctx, initial);
+        app.updater.schedule(&cc.egui_ctx);
         Ok(app)
     }
 
@@ -398,6 +455,25 @@ impl RawrApp {
             config_dir: None,
             data_dir,
             prefs: AppPreferences::default(),
+            updater: updates::Updater::default(),
+            studio: studio::Studio::default(),
+            navigation: Default::default(),
+            bursts: Default::default(),
+            cross_frame: None,
+            light_mapping: Default::default(),
+            personal_style: Default::default(),
+            time_brush: Default::default(),
+            smart_fusion: Default::default(),
+            astro: Default::default(),
+            portable_shoot: Default::default(),
+            client_review: Default::default(),
+            history_branches: Default::default(),
+            sensor_dust: Default::default(),
+            follow_subject: Default::default(),
+            atmosphere: Default::default(),
+            object_edit: Default::default(),
+            pixel_review: None,
+            batch_history: Default::default(),
             prefs_load_error: None,
             presets_dir,
             profiles_dir,
@@ -444,6 +520,7 @@ impl RawrApp {
             pending_ai_commit: None,
             stale_ai_receivers: Vec::new(),
             active_object_prompt_mask_id: None,
+            queued_object_prompt: None,
             pending_people_scan: None,
             pending_auto_update_ai_masks: false,
             pending_batch_denoise: None,
@@ -480,6 +557,8 @@ impl RawrApp {
             model_download_error: None,
             sidecar: SidecarDocument::default(),
             sidecar_dirty: false,
+            pending_brush_save: None,
+            brush_writer: None,
             sidecar_load_error: None,
             pending_photo_switch: None,
             pending_selection_paths: None,
@@ -505,6 +584,8 @@ impl RawrApp {
             last_viewport_rect: None,
             import_dialog,
             copy_paste_dialog: CopyPasteDialogState::new(),
+            sync_review: None,
+            shoot_review: None,
             batch_rename_dialog: BatchRenameDialogState::new(),
             smart_collection_dialog: SmartCollectionDialogState::new(),
             auto_stack_dialog: AutoStackDialogState::new(),
@@ -562,6 +643,7 @@ impl RawrApp {
             display_icc: DisplayIccState::StandardSrgb,
             speed_edit: SpeedEditState::default(),
             tat_sample_cache: None,
+            pending_anchor: None,
             tat_drag_rgb: None,
             gpu_dirty: false,
             gpu_lut: None,
@@ -581,6 +663,14 @@ impl RawrApp {
 
 impl Drop for RawrApp {
     fn drop(&mut self) {
+        if self.pending_brush_save.is_some()
+            && let Err(error) = self.persist_sidecar_if_dirty()
+        {
+            tracing::error!(%error, "Could not finish saving brush edits on shutdown");
+        }
+        if let Some(writer) = self.brush_writer.take() {
+            writer.shutdown();
+        }
         if let Some(mut win) = self.edr_window.take() {
             win.close();
         }
@@ -599,9 +689,20 @@ impl eframe::App for RawrApp {
     }
 
     fn on_exit(&mut self) {
+        if !self.drain_branch_save() {
+            tracing::error!("Could not save editing branches on exit");
+        }
+        self.updater = Default::default();
+        self.astro = Default::default();
+        self.shoot_review = None;
+        self.sync_review = None;
+        self.bursts = Default::default();
+        self.personal_style.cancel();
         self.cancel_relocation();
         self.import_dialog.cancel_ingest();
-        let _ = self.persist_sidecar_if_dirty();
+        if let Err(error) = self.persist_sidecar_if_dirty() {
+            tracing::error!(%error, "Could not save edits on exit");
+        }
         let _ = self.autosave_compose_if_dirty();
         self.cancel_active_photo_async_jobs();
         if let Some(job) = self.pending_batch_denoise.take() {

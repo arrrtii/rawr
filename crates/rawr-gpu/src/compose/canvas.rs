@@ -120,6 +120,7 @@ pub(super) fn collect_layer_retouch_strokes(
                         }
                     });
                 mapped.selection_mask = Some(ComposeLayerMask {
+                    develop_id: None,
                     width: lw as u32,
                     height: lh as u32,
                     inverted: false,

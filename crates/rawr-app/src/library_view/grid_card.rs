@@ -2,8 +2,8 @@
 
 use super::grid::ordered_selection_paths;
 use super::{
-    COLOR_PICKED, COLOR_REJECTED, COLOR_STAR_ON, LibraryAction, UV_FULL, aspect_fit_rect,
-    draw_corner_badge, format_file_size,
+    COLOR_PICKED, COLOR_REJECTED, COLOR_STAR_ON, LibraryAction, aspect_fit_rect, draw_corner_badge,
+    format_file_size,
 };
 use crate::i18n::tr;
 use crate::theme;
@@ -16,7 +16,7 @@ use rawr_core::{ColorLabel, PickFlag};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-const COLOR_EDITED: Color32 = Color32::from_rgb(129, 140, 248);
+const COLOR_EDITED: Color32 = theme::ACCENT_COPPER;
 const COLOR_QUICK_COLLECTION: Color32 = Color32::from_rgb(245, 245, 250);
 const COLOR_BADGE_SP: Color32 = Color32::from_rgb(52, 211, 153);
 const COLOR_BADGE_VID: Color32 = Color32::from_rgb(251, 191, 36);
@@ -32,11 +32,11 @@ pub(super) fn paint_grid_title(
     rect: Rect,
     index: usize,
     entry: &CatalogEntry,
-    selected: bool,
+    is_primary: bool,
 ) {
     let center = rect.left_top() + Vec2::new(7.0, GRID_HEADER_H * 0.5);
-    let ink = if selected {
-        theme::TEXT_ON_SELECTED
+    let ink = if is_primary {
+        theme::ACCENT_COPPER_TEXT
     } else {
         theme::TEXT_PRIMARY
     };
@@ -45,11 +45,7 @@ pub(super) fn paint_grid_title(
         Align2::LEFT_CENTER,
         index.to_string(),
         FontId::monospace(10.0),
-        if selected {
-            ink
-        } else {
-            Color32::from_gray(180)
-        },
+        if is_primary { ink } else { theme::TEXT_MUTED },
     );
     let mut right = rect.right() - 7.0;
     if entry.color_label != ColorLabel::None {
@@ -57,7 +53,7 @@ pub(super) fn paint_grid_title(
         let swatch = Rect::from_center_size(Pos2::new(right - 4.0, center.y), Vec2::splat(8.0));
         painter.rect(
             swatch,
-            0,
+            3,
             Color32::from_rgb(r, g, b),
             Stroke::new(1.0, theme::BORDER_HAIRLINE),
             StrokeKind::Outside,
@@ -105,26 +101,28 @@ pub(super) fn render_dam_grid_card(
     let multi_active = selected_paths.len() > 1;
 
     let bg = if is_primary {
-        Color32::from_gray(184)
-    } else if is_multi {
-        Color32::from_gray(138)
-    } else if response.hovered() {
-        theme::BG_SURFACE_HOVER
+        Color32::from_rgb(38, 33, 29)
+    } else if is_multi || response.hovered() {
+        theme::BG_CARD_ELEVATED
     } else {
-        theme::BORDER_SUBTLE
+        theme::BG_CARD
     };
     let border = if painter_active && response.hovered() {
         Stroke::new(2.0, Color32::WHITE)
+    } else if is_primary {
+        Stroke::new(2.0, theme::appearance(ui).accent())
+    } else if is_multi {
+        Stroke::new(1.5, theme::appearance(ui).accent().gamma_multiply(0.65))
     } else {
         Stroke::new(1.0, theme::BORDER_HAIRLINE)
     };
-    painter.rect(rect, 0, bg, border, StrokeKind::Inside);
+    painter.rect(rect, CornerRadius::same(6), bg, border, StrokeKind::Inside);
 
     let thumb_rect = Rect::from_min_size(
         rect.left_top() + Vec2::new(6.0, GRID_HEADER_H),
         Vec2::new(card_size.x - 12.0, thumb_h),
     );
-    painter.rect_filled(thumb_rect, 0, Color32::from_gray(20));
+    painter.rect_filled(thumb_rect, CornerRadius::same(4), theme::BG_DEEP);
 
     let tint = if entry.flag == PickFlag::Rejected {
         Color32::from_rgba_unmultiplied(255, 255, 255, 115)
@@ -134,7 +132,10 @@ pub(super) fn render_dam_grid_card(
 
     if let Some(handle) = tex {
         let fit = aspect_fit_rect(thumb_rect.shrink(2.0), handle.resolution_vec2());
-        painter.image(handle.id(), fit, UV_FULL, tint);
+        egui::Image::new(handle)
+            .corner_radius(3)
+            .tint(tint)
+            .paint_at(ui, fit);
     } else {
         painter.text(
             thumb_rect.center(),
@@ -148,7 +149,7 @@ pub(super) fn render_dam_grid_card(
     if painter_active && response.hovered() {
         painter.rect_stroke(
             thumb_rect,
-            0,
+            CornerRadius::same(4),
             Stroke::new(2.0, Color32::WHITE),
             StrokeKind::Inside,
         );
@@ -264,7 +265,6 @@ pub(super) fn render_dam_grid_card(
 
     // Keep the entire rating hit area below the image well.
     let stars_y = thumb_rect.bottom() + 6.0;
-    let light = is_primary || is_multi;
     for i in 0..5 {
         let lit = i < entry.rating;
         let center = Pos2::new(rect.left() + 14.0 + 12.0 * f32::from(i), stars_y + 7.0);
@@ -272,11 +272,10 @@ pub(super) fn render_dam_grid_card(
             painter,
             center,
             5.0,
-            match (light, lit) {
-                (true, true) => theme::TEXT_ON_SELECTED,
-                (true, false) => Color32::from_gray(95),
-                (false, true) => COLOR_STAR_ON,
-                (false, false) => Color32::from_gray(114),
+            if lit {
+                COLOR_STAR_ON
+            } else {
+                theme::TEXT_MUTED
             },
             lit,
         );
@@ -287,11 +286,7 @@ pub(super) fn render_dam_grid_card(
         Align2::RIGHT_TOP,
         format_file_size(entry.file_size),
         FontId::monospace(9.5),
-        if light {
-            theme::TEXT_ON_SELECTED
-        } else {
-            theme::TEXT_MUTED
-        },
+        theme::TEXT_MUTED,
     );
 
     // Click & double-click interactions
@@ -568,7 +563,7 @@ fn stack_pill_bounds(top_left: Pos2, text: &str) -> Rect {
 
 fn draw_stack_pill(painter: &egui::Painter, rect: Rect, text: &str, is_cover: bool, hovered: bool) {
     let fill = if hovered {
-        theme::ACCENT_INDIGO.gamma_multiply(0.85)
+        theme::ACCENT_COPPER
     } else if is_cover {
         Color32::from_black_alpha(195)
     } else {
@@ -577,7 +572,7 @@ fn draw_stack_pill(painter: &egui::Painter, rect: Rect, text: &str, is_cover: bo
     let stroke_col = if hovered {
         Color32::WHITE
     } else if is_cover {
-        theme::ACCENT_INDIGO_HOVER
+        theme::ACCENT_COPPER_HOVER
     } else {
         theme::TEXT_MUTED
     };
@@ -593,7 +588,9 @@ fn draw_stack_pill(painter: &egui::Painter, rect: Rect, text: &str, is_cover: bo
         Align2::CENTER_CENTER,
         text,
         FontId::monospace(10.0),
-        if is_cover || hovered {
+        if hovered {
+            theme::TEXT_ON_COPPER
+        } else if is_cover {
             Color32::WHITE
         } else {
             theme::TEXT_PRIMARY
@@ -620,14 +617,14 @@ fn draw_card_tag_pill(painter: &egui::Painter, rect: Rect, text: &str, color: Co
 
 fn draw_selection_check(painter: &egui::Painter, center: Pos2, is_primary: bool) {
     let fill = if is_primary {
-        theme::TEXT_ON_SELECTED
+        theme::ACCENT_COPPER
     } else {
         theme::BG_SELECTED_ROW
     };
     let ink = if is_primary {
-        Color32::WHITE
+        theme::TEXT_ON_COPPER
     } else {
-        theme::TEXT_ON_SELECTED
+        theme::ACCENT_COPPER_TEXT
     };
     painter.circle_filled(center, 7.5, fill);
     painter.circle_stroke(center, 7.5, Stroke::new(1.0, theme::BG_CANVAS));

@@ -17,6 +17,45 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 #[test]
+fn compose_detectors_use_the_document_base_without_a_decoded_photo() {
+    use crate::compose_view::ComposeAiMaskKind;
+    test_app("compose_mask_base", |app, _| {
+        let ctx = Context::default();
+        let mut pixels = [40, 110, 220, 255].repeat(96 * 64);
+        for y in 18..55 {
+            for x in 34..62 {
+                let i = (y * 96 + x) * 4;
+                pixels[i..i + 4].copy_from_slice(&[212, 158, 123, 255]);
+            }
+        }
+        app.compose.set_base_rgba8(96, 64, pixels, None, 1);
+        assert!(app.decoded.is_none());
+        for kind in [
+            ComposeAiMaskKind::Subject,
+            ComposeAiMaskKind::Sky,
+            ComposeAiMaskKind::Depth,
+            ComposeAiMaskKind::PeopleFace,
+        ] {
+            app.compose.selection = None;
+            app.start_compose_ai_selection(kind, &ctx);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.compose_ai_rx.is_some() {
+                assert!(Instant::now() < deadline, "{kind:?} timed out");
+                app.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mask =
+                app.compose.selection.as_ref().unwrap_or_else(|| {
+                    panic!("no {kind:?} selection, {:?}", app.compose.status_note)
+                });
+            assert_eq!((mask.width, mask.height), (96, 64));
+            assert_eq!(mask.alpha_r8.len(), 96 * 64);
+            assert!(mask.alpha_r8.iter().any(|&a| a > 0), "{kind:?}");
+        }
+    });
+}
+
+#[test]
 fn compose_workspace_switch_ai_sky_mask_and_multilayer_psd_roundtrip() {
     use crate::macos_menu::MacMenuCommand;
 

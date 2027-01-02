@@ -79,18 +79,78 @@ fn sidebar_header_actions_and_history_are_independent() {
             })
             .unwrap_or_else(|| panic!("missing {label}"))
     };
-    assert_eq!(center("Presets").y - center("Navigator").y, 24.0 + 148.0);
+    let cards: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.fill == theme::BG_CARD && r.corner_radius == CornerRadius::same(6) =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards.len(), 5);
+    for pair in cards.windows(2) {
+        assert_eq!(pair[0].left(), 6.);
+        assert_eq!(pair[0].x_range(), pair[1].x_range());
+        assert_eq!(pair[1].top() - pair[0].bottom(), 6.);
+    }
+    let navigator = cards[0];
+    assert_eq!(navigator.height(), 2. + 24. + 12. + 148.);
+    assert_eq!(
+        center("Presets").y - center("Navigator").y,
+        navigator.height() + 6.
+    );
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+        if r.fill == theme::ACCENT_COPPER_SOFT && r.rect.contains(center("FIT"))
+            && r.corner_radius == CornerRadius::same(3)))
+    );
+    let preview = center("No Preview");
+    assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+        if r.fill == theme::BG_DEEP && r.rect.contains(preview)
+            && r.rect.width() == navigator.width() - 14. && r.corner_radius == CornerRadius::same(4))));
     assert_eq!(center("Exposure").y - center("Contrast").y, ROW_HEIGHT);
     assert!(center("+0.20").x > center("Exposure").x);
+    let current = center("Exposure");
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+        if r.fill == theme::ACCENT_COPPER && r.rect.width() == 2.5
+            && (r.rect.center().y - current.y).abs() <= 1.))
+    );
+    for label in ["Exposure", "+0.20"] {
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == label && t.fallback_color == theme::ACCENT_COPPER_TEXT))
+        );
+    }
     assert_eq!(
         frame(Some(center("FILL"))).1.set_zoom,
         Some(NavigatorZoom::Fill)
     );
+    let pan = frame(Some(preview)).1.pan_to_normalized.unwrap();
+    assert!((pan - Vec2::splat(0.5)).length() < 0.01);
     assert_eq!(frame(Some(center("-15"))).1.jump_to_history, Some(2));
     assert_eq!(frame(Some(center("Exposure"))).1.jump_to_history, None);
     assert_eq!(frame(Some(center("Import"))).1.jump_to_history, Some(0));
     assert!(!frame(Some(center("Paste"))).1.paste_settings);
     assert!(frame(Some(center("Copy..."))).1.open_copy_settings);
+    let snapshot = cards[2].right_center() - Vec2::new(18., 0.);
+    assert_eq!(
+        frame(Some(snapshot)).1.create_snapshot_name.as_deref(),
+        Some("Snapshot 1")
+    );
 }
 
 #[test]

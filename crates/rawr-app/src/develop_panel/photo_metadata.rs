@@ -6,7 +6,7 @@ use super::toolbar::quiet_button;
 use crate::i18n::tr;
 use crate::theme;
 use crate::widgets;
-use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rawr_core::{PhotoMetadata, SidecarDocument};
 
 pub(super) fn render_photo_status(
@@ -33,11 +33,12 @@ pub(super) fn render_photo_status(
         painter.rect_filled(icon.shrink(2.0), 0, theme::TEXT_PRIMARY);
     }
     let status = row.with_max_x(row.right() - 154.0);
-    painter.with_clip_rect(status).text(
-        status.left_center() + Vec2::new(20.0, 0.0),
+    widgets::paint_label(
+        painter,
+        status.with_min_x(status.left() + 20.0),
         egui::Align2::LEFT_CENTER,
         name,
-        egui::FontId::proportional(10.5),
+        10.5,
         theme::TEXT_MUTED,
     );
     if ui
@@ -103,7 +104,7 @@ pub(super) fn render_photo_status(
 pub(super) fn render_exif_card(ui: &mut Ui, meta: &PhotoMetadata) {
     let (row, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
-    ui.painter().rect_filled(row, 0, theme::BG_PANEL);
+    ui.painter().rect_filled(row, 0, theme::BG_CARD);
     let values = [
         meta.iso.map(|v| format!("ISO {v}")),
         meta.focal_length_mm.map(|v| format!("{v:.0} mm")),
@@ -120,18 +121,14 @@ pub(super) fn render_exif_card(ui: &mut Ui, meta: &PhotoMetadata) {
     let cell_w = row.width() / 4.0;
     for (index, value) in values.iter().enumerate() {
         let center = row.left_center() + Vec2::new((index as f32 + 0.5) * cell_w, 0.0);
-        ui.painter()
-            .with_clip_rect(Rect::from_center_size(
-                center,
-                Vec2::new(cell_w, row.height()),
-            ))
-            .text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                value.as_deref().unwrap_or("--"),
-                egui::FontId::proportional(10.5),
-                Color32::from_gray(158),
-            );
+        widgets::paint_label(
+            ui.painter(),
+            Rect::from_center_size(center, Vec2::new(cell_w - 2.0, row.height())),
+            egui::Align2::CENTER_CENTER,
+            value.as_deref().unwrap_or("--"),
+            10.5,
+            theme::TEXT_MUTED,
+        );
     }
     response.on_hover_text(
         tr_format!(

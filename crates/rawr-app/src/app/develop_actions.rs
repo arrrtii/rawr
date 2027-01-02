@@ -136,36 +136,59 @@ impl RawrApp {
             &self.recipe.optics,
         );
         let tab = self.develop_state.active_tab;
+        let tool = self.canvas.tool;
         self.develop_state.object_prompt_summary = self.canvas.object_prompt_summary();
-        let out = egui::Panel::right("develop")
-            .default_size(362.)
-            .size_range(336.0..=480.)
-            .resizable(true)
-            .frame(egui::Frame::new().fill(theme::BG_PANEL).inner_margin(12))
-            .show(ui, |ui| {
-                ui.spacing_mut().button_padding = vec2(6., 4.);
-                ui.spacing_mut().item_spacing = vec2(6., 5.);
-                develop_panel::render_develop_inspector(
-                    ui,
-                    &mut self.develop_state,
-                    &mut self.recipe,
-                    &mut self.sidecar,
-                    Some(&img.metadata),
-                    &hist,
-                    &mut self.overlays,
-                    &mut self.canvas.tool,
-                    has_lut,
-                    has_dcp,
-                    &self.lens_db,
-                    &optics_info,
-                    self.clipboard.is_some(),
-                )
-            })
-            .inner;
+        let draw = |ui: &mut Ui| {
+            ui.spacing_mut().button_padding = vec2(6., 4.);
+            ui.spacing_mut().item_spacing = vec2(6., 5.);
+            develop_panel::render_develop_inspector(
+                ui,
+                &mut self.develop_state,
+                &mut self.recipe,
+                &mut self.sidecar,
+                Some(&img.metadata),
+                &hist,
+                &mut self.overlays,
+                &mut self.canvas.tool,
+                has_lut,
+                has_dcp,
+                &self.lens_db,
+                &optics_info,
+                self.clipboard.is_some(),
+            )
+        };
+        let out = if self.studio.settings.floating {
+            let Some(out) = egui::Window::new(tr("Adjustments"))
+                .id(egui::Id::unique("floating_develop"))
+                .default_size(vec2(362., 620.))
+                .min_width(336.)
+                .show(ui.ctx(), draw)
+                .and_then(|w| w.inner)
+            else {
+                return;
+            };
+            out
+        } else {
+            egui::Panel::right("develop")
+                .default_size(362.)
+                .size_range(336.0..=480.)
+                .resizable(true)
+                .frame(egui::Frame::new().fill(theme::BG_PANEL))
+                .show(ui, draw)
+                .inner
+        };
+
         self.canvas.object_point_negative = self.develop_state.object_point_negative;
         if tab != self.develop_state.active_tab {
-            self.canvas.tool = ActiveCanvasTool::PanZoom;
-            self.overlays.selected_mask_overlay = None;
+            // Tool shortcuts can select a new tool and its owning tab in one click.
+            if self.canvas.tool == tool {
+                self.canvas.tool = ActiveCanvasTool::PanZoom;
+            }
+            if self.develop_state.active_tab != DevelopTab::Masks {
+                self.overlays.selected_mask_overlay = None;
+                self.overlays.mask_backdrop = None;
+                self.gpu_dirty = true;
+            }
         }
         let ctx = ui.ctx().clone();
         self.panel_action(out, &ctx);
@@ -173,9 +196,20 @@ impl RawrApp {
 
     pub(super) fn panel_action(&mut self, a: DevelopPanelOutput, ctx: &Context) {
         self.last_ctx = Some(ctx.clone());
+        self.handle_mask_inspection(&a, ctx);
         self.gpu_dirty |= a.changed || a.overlays_changed;
         if a.committed {
-            self.commit();
+            if a.mask_commit.is_some()
+                || self.recipe.masks.iter().any(|m| {
+                    m.sub_masks
+                        .iter()
+                        .any(|s| s.subject_edges().is_some_and(|e| e.matte.is_some()))
+                })
+            {
+                self.commit_interactive_mask(ctx, a.mask_commit);
+            } else {
+                self.commit();
+            }
         }
         if a.curation_changed {
             let keywords_changed = self.selected.as_deref().is_some_and(|sel| {
@@ -316,6 +350,9 @@ impl RawrApp {
         if a.reload_shaders_requested {
             self.reload();
         }
+        if let Some((mask, sub)) = a.run_matting {
+            self.start_matting(mask, sub, ctx);
+        }
         if let Some(target) = a.generate_ai_mask {
             self.start_ai_mask(target, ctx);
         }
@@ -375,6 +412,21 @@ impl RawrApp {
         if a.generate_lens_blur_depth {
             self.start_lens_blur_depth(ctx);
         }
+        if let Some(action) = a.relight {
+            self.start_relight(action, ctx);
+        }
+        if a.map_existing_light {
+            self.start_light_mapping(ctx);
+        }
+        if a.open_history_branches {
+            self.open_history_branches(ctx);
+        }
+        if a.open_atmosphere {
+            self.open_atmosphere(ctx);
+        }
+        if let Some(replace) = a.edit_object {
+            self.open_object_edit(ctx, replace);
+        }
         if a.run_auto_upright {
             self.run_auto_upright();
         }
@@ -428,11 +480,13 @@ impl RawrApp {
                 self.handle_canvas_action(action, ctx);
             } else {
                 self.active_object_prompt_mask_id = None;
+                self.queued_object_prompt = None;
             }
         }
         if a.clear_object_prompt {
             self.canvas.clear_object_prompt();
             self.active_object_prompt_mask_id = None;
+            self.queued_object_prompt = None;
         }
         if let Some(enable) = a.toggle_ai_denoise_layer {
             if enable {
@@ -590,7 +644,7 @@ impl RawrApp {
                     MaskToolKind::Radial => "Radial Gradient",
                 };
                 self.recipe.masks.push(LocalMask {
-                    id: format!("mask_{}", idx + 1),
+                    id: LocalMask::fresh_id(),
                     name: format!("{base_name} {}", idx + 1),
                     enabled: true,
                     inverted: false,

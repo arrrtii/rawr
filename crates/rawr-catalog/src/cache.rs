@@ -8,7 +8,7 @@
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use rawr_decode::{extract_embedded_preview, is_raw_file};
+use rawr_decode::{decode_fits_preview, extract_embedded_preview, is_fits_file, is_raw_file};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,6 +67,8 @@ impl ThumbnailCache {
         // Cache miss: extract embedded EXIF preview for RAWs (<15 ms), or open standard image.
         let src = if is_raw_file(path) {
             extract_embedded_preview(path)?
+        } else if is_fits_file(path) {
+            decode_fits_preview(path, max_edge).ok()?
         } else {
             image::open(path).ok()?
         };
@@ -213,6 +215,47 @@ fn prune_thumb_cache(dir: &Path, max_bytes: u64, max_files: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fits_catalog_thumbnail_and_smart_preview_use_same_upright_color() {
+        let root = std::env::temp_dir().join(format!(
+            "rawr_fits_preview_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("field.fits");
+        let mut bytes = vec![];
+        let mut rgb = vec![[0.6, 0.1, 0.1]; 1024 * 512];
+        rgb[1024 * 256..].fill([0.1, 0.1, 0.6]);
+        rawr_decode::write_fits_linear(
+            &mut bytes,
+            1024,
+            512,
+            &rgb,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        std::fs::write(&source, &bytes).unwrap();
+        let cache = ThumbnailCache::new(&root);
+        for _ in 0..2 {
+            let thumb = cache.get_or_generate(&source, 128).unwrap();
+            assert_eq!((thumb.width, thumb.height), (128, 64));
+            let last = thumb.rgba.len() - 4;
+            assert!(thumb.rgba[0] > thumb.rgba[2]);
+            assert!(thumb.rgba[last + 2] > thumb.rgba[last]);
+        }
+        let proxy = crate::build_smart_preview(&root, &source, 512).unwrap();
+        let image = image::open(proxy).unwrap().to_rgb8();
+        assert_eq!(image.dimensions(), (512, 256));
+        assert!(image.get_pixel(10, 10)[0] > image.get_pixel(10, 10)[2]);
+        assert!(image.get_pixel(10, 220)[0] < image.get_pixel(10, 220)[2]);
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn cache_key_is_deterministic_fnv1a_and_atomic_write_caches_jpeg() {

@@ -31,12 +31,12 @@ impl ComposeTool {
     /// All 19 studio tools in canonical tool-rail order.
     pub const ALL: [Self; 19] = [
         Self::MoveTransform,
+        Self::Crop,
+        Self::Liquify,
         Self::Marquee,
         Self::LassoSelect,
         Self::PolyLasso,
         Self::MagicWand,
-        Self::Crop,
-        Self::Liquify,
         Self::PaintBrush,
         Self::Eraser,
         Self::Gradient,
@@ -51,28 +51,19 @@ impl ComposeTool {
         Self::Eyedropper,
     ];
 
-    /// Crisp 2-letter ASCII badge drawn in the left tool rail.
-    pub fn badge(self) -> &'static str {
+    /// Short names for the rail. Keep the more detailed descriptions in tooltips.
+    pub(super) fn rail_label(self) -> &'static str {
         match self {
-            Self::MoveTransform => "MV",
-            Self::Marquee => "MQ",
-            Self::LassoSelect => "LS",
-            Self::PolyLasso => "PL",
-            Self::MagicWand => "MW",
-            Self::Crop => "CR",
-            Self::Liquify => "LQ",
-            Self::PaintBrush => "BR",
-            Self::Eraser => "ER",
-            Self::Gradient => "GR",
-            Self::PaintBucket => "BK",
-            Self::CloneStamp => "CL",
-            Self::HealBrush => "HL",
-            Self::DodgeBurn => "DB",
-            Self::PatchMove => "PT",
-            Self::PenPath => "PN",
-            Self::Text => "TX",
-            Self::Shape => "SH",
-            Self::Eyedropper => "EY",
+            Self::MoveTransform => "Move",
+            Self::MagicWand => "Magic Wand",
+            Self::Crop => "Crop",
+            Self::Liquify => "Liquify",
+            Self::PaintBrush => "Brush",
+            Self::Gradient => "Gradient",
+            Self::DodgeBurn => "Retouch",
+            Self::PenPath => "Pen Path",
+            Self::Shape => "Shape",
+            _ => self.label(),
         }
     }
 
@@ -254,6 +245,7 @@ pub struct ComposeGenerativeFillRequest {
 /// Cross-module actions emitted by [`ComposeWorkspaceState::show`] for `app.rs`.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ComposeViewOutput {
+    pub(crate) request_live_mask: Option<super::LiveMaskRequest>,
     pub request_ai_mask_for_layer: Option<(String, ComposeAiMaskKind)>,
     pub request_ai_sky_replacement: Option<BuiltinSkyPreset>,
     pub save_rawrcomp: bool,
@@ -275,7 +267,8 @@ pub struct ComposeViewOutput {
 impl ComposeViewOutput {
     /// Returns `true` when no cross-module action was triggered this frame.
     pub fn is_empty(&self) -> bool {
-        self.request_ai_mask_for_layer.is_none()
+        self.request_live_mask.is_none()
+            && self.request_ai_mask_for_layer.is_none()
             && self.request_ai_sky_replacement.is_none()
             && !self.save_rawrcomp
             && !self.export_multilayer_psd

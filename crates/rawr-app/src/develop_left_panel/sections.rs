@@ -1,5 +1,6 @@
 use super::{
-    DevelopLeftOutput, empty_row, list_row, section_header, section_title, table_row, text_action,
+    DevelopLeftOutput, empty_row, list_body, list_row, section_header, section_title, table_row,
+    text_action,
 };
 use crate::develop_panel::DevelopPanelState;
 use crate::i18n::tr;
@@ -26,7 +27,7 @@ pub(super) fn render_snapshots_section(
         section.set_open(true);
     }
     let mut enter = false;
-    section.show_body_unindented(ui, |ui| {
+    list_body(ui, &mut section, |ui| {
         egui::Frame::new()
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
@@ -73,7 +74,7 @@ pub(super) fn render_history_section(
         &section_title(tr("History"), history_labels.len()),
         true,
     );
-    section.show_body_unindented(ui, |ui| {
+    list_body(ui, &mut section, |ui| {
         if history_labels.is_empty() {
             empty_row(ui, tr("No edit history yet."));
         }
@@ -135,7 +136,7 @@ pub(super) fn render_virtual_copies_section(
         out.create_virtual_copy = true;
         section.set_open(true);
     }
-    section.show_body_unindented(ui, |ui| {
+    list_body(ui, &mut section, |ui| {
         let master_active = sidecar.active_copy_id.is_none();
         let master_id = ui.make_persistent_id("left_master");
         if list_row(ui, master_id, tr("Master (Original)"), master_active).clicked()

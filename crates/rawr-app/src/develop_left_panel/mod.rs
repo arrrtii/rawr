@@ -12,13 +12,13 @@ mod sections;
 #[cfg(test)]
 mod tests;
 
-use crate::develop_panel::DevelopPanelState;
+use crate::develop_panel::{DevelopPanelState, cards};
 use crate::i18n::tr;
 use crate::{theme, widgets};
 use egui::collapsing_header::CollapsingState;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Response, RichText, ScrollArea,
-    Sense, Stroke, TextureHandle, Ui, Vec2,
+    Sense, TextureHandle, Ui, Vec2,
 };
 use rawr_core::{EditRecipe, Preset, SidecarDocument};
 
@@ -76,30 +76,44 @@ pub fn render_develop_left_panel(
         .size_range(216.0..=340.0)
         .resizable(true)
         .show_separator_line(false)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BG_PANEL)
-                .inner_margin(Margin::ZERO)
-                .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-        )
+        .frame(egui::Frame::new().fill(theme::BG_PANEL))
         .show(ui, |ui| {
             render_footer(ui, has_clipboard, &mut out);
             ScrollArea::vertical()
                 .id_salt("rawr_dev_left_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    navigator::render_navigator_section(
-                        ui,
-                        active_thumb,
-                        canvas_zoom,
-                        canvas_pan_norm,
-                        &mut out,
-                    );
-                    presets::render_presets_section(ui, state, &mut out);
-                    sections::render_snapshots_section(ui, state, sidecar, &mut out);
-                    sections::render_history_section(ui, history_labels, history_cursor, &mut out);
-                    sections::render_virtual_copies_section(ui, sidecar, &mut out);
+                    egui::Frame::new()
+                        .inner_margin(Margin::same(cards::RAIL_PAD))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            cards::card(ui, |ui| {
+                                navigator::render_navigator_section(
+                                    ui,
+                                    active_thumb,
+                                    canvas_zoom,
+                                    canvas_pan_norm,
+                                    &mut out,
+                                )
+                            });
+                            cards::card(ui, |ui| {
+                                presets::render_presets_section(ui, state, &mut out)
+                            });
+                            cards::card(ui, |ui| {
+                                sections::render_snapshots_section(ui, state, sidecar, &mut out)
+                            });
+                            cards::card(ui, |ui| {
+                                sections::render_history_section(
+                                    ui,
+                                    history_labels,
+                                    history_cursor,
+                                    &mut out,
+                                )
+                            });
+                            cards::card(ui, |ui| {
+                                sections::render_virtual_copies_section(ui, sidecar, &mut out)
+                            });
+                        });
                 });
         });
 
@@ -107,47 +121,23 @@ pub fn render_develop_left_panel(
 }
 
 pub(super) const ROW_HEIGHT: f32 = 19.0;
-pub(super) const ROW_HOVER: Color32 = Color32::from_gray(56);
-const HAIRLINE: Stroke = Stroke {
-    width: 1.0,
-    color: theme::BORDER_HAIRLINE,
-};
 
 fn render_footer(ui: &mut Ui, has_clipboard: bool, out: &mut DevelopLeftOutput) {
     egui::Panel::bottom("rawr_dev_left_footer")
-        .exact_size(34.0)
+        .exact_size(cards::FOOTER_HEIGHT)
         .show_separator_line(false)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BG_SECTION_HEADER)
-                .inner_margin(Margin::symmetric(8, 5)),
-        )
+        .frame(egui::Frame::new())
         .show(ui, |ui| {
-            let rect = ui.max_rect().expand2(Vec2::new(8.0, 5.0));
-            ui.painter()
-                .hline(rect.x_range(), rect.top() + 0.5, HAIRLINE);
-            ui.horizontal(|ui| {
+            cards::footer(ui, |ui| {
                 let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
-                let button = |label, enabled| {
-                    let color = if enabled {
-                        theme::TEXT_PRIMARY
-                    } else {
-                        theme::TEXT_MUTED
-                    };
-                    egui::Button::new(RichText::new(label).size(11.5).color(color))
-                        .min_size(Vec2::new(width, 24.0))
-                        .fill(theme::BG_CONTROL)
-                        .corner_radius(CornerRadius::same(2))
-                        .stroke(HAIRLINE)
-                };
-                out.open_copy_settings = ui
-                    .add(button(tr("Copy..."), true))
-                    .on_hover_text(tr("Copy Develop Settings... (Ctrl+Shift+C)"))
-                    .clicked();
-                out.paste_settings = ui
-                    .add_enabled(has_clipboard, button(tr("Paste"), has_clipboard))
-                    .on_hover_text(tr("Paste Develop Settings (Ctrl+Shift+V)"))
-                    .clicked();
+                out.open_copy_settings =
+                    cards::footer_button(ui, width, tr("Copy..."), true, false)
+                        .on_hover_text(tr("Copy Develop Settings... (Ctrl+Shift+C)"))
+                        .clicked();
+                out.paste_settings =
+                    cards::footer_button(ui, width, tr("Paste"), has_clipboard, false)
+                        .on_hover_text(tr("Paste Develop Settings (Ctrl+Shift+V)"))
+                        .clicked();
             });
         });
 }
@@ -161,15 +151,6 @@ pub(super) fn section_header<const N: usize>(
 ) -> (CollapsingState, [Rect; N]) {
     const ACTION_WIDTH: f32 = 25.0;
     let (_, bar) = ui.allocate_space(Vec2::new(ui.available_width(), 24.0));
-    let painter = ui.painter();
-    painter.rect_filled(bar, CornerRadius::ZERO, theme::BG_SECTION_HEADER);
-    painter.hline(bar.x_range(), bar.top() + 0.5, HAIRLINE);
-    painter.hline(
-        bar.x_range(),
-        bar.top() + 1.5,
-        Stroke::new(1.0, theme::BORDER_SUBTLE.gamma_multiply(0.45)),
-    );
-    painter.hline(bar.x_range(), bar.bottom() - 0.5, HAIRLINE);
 
     let start = bar.right() - 5.0 - N as f32 * ACTION_WIDTH;
     let actions = std::array::from_fn(|i| {
@@ -184,7 +165,18 @@ pub(super) fn section_header<const N: usize>(
     }
     let id = ui.make_persistent_id(salt);
     let state = disclosure(ui, id, toggle, title, default_open, 11.5);
+    if state.is_open() {
+        cards::divider(ui, bar);
+    }
     (state, actions)
+}
+
+pub(super) fn list_body(ui: &mut Ui, section: &mut CollapsingState, body: impl FnOnce(&mut Ui)) {
+    section.show_body_unindented(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(0, 3))
+            .show(ui, body);
+    });
 }
 
 pub(super) fn disclosure(
@@ -196,32 +188,8 @@ pub(super) fn disclosure(
     size: f32,
 ) -> CollapsingState {
     let mut state = CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
-    let response = ui.interact(rect, id, Sense::click());
-    if response.clicked() {
+    if cards::disclosure(ui, id, rect, title, state.is_open(), size) {
         state.toggle(ui);
-    }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
-    let painter = ui.painter().with_clip_rect(rect);
-    widgets::paint_disclosure_triangle(
-        &painter,
-        rect.left_center() + Vec2::new(11.0, 0.0),
-        7.0,
-        state.is_open(),
-        if response.hovered() || response.has_focus() {
-            Color32::WHITE
-        } else {
-            theme::TEXT_MUTED
-        },
-    );
-    if widgets::paint_label(
-        &painter,
-        rect.with_min_x(rect.left() + 21.),
-        Align2::LEFT_CENTER,
-        title,
-        size,
-        theme::TEXT_PRIMARY,
-    ) {
-        response.on_hover_text(title);
     }
     state
 }
@@ -234,14 +202,25 @@ pub(super) fn text_action(
     size: f32,
     active: bool,
 ) -> Response {
-    let response = ui.interact(rect, id.with(label), Sense::click());
+    let response = ui
+        .interact(rect, id.with(label), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let hovered = response.hovered() || response.has_focus();
-    if hovered {
-        ui.painter()
-            .rect_filled(rect.shrink(2.0), CornerRadius::same(2), ROW_HOVER);
+    if active || hovered {
+        ui.painter().rect_filled(
+            rect.shrink2(Vec2::new(1.0, 2.0)),
+            CornerRadius::same(3),
+            if active {
+                theme::ACCENT_COPPER_SOFT
+            } else {
+                theme::BG_SURFACE_HOVER
+            },
+        );
     }
-    let color = if active || hovered {
+    let color = if active {
+        theme::ACCENT_COPPER
+    } else if hovered {
         Color32::WHITE
     } else {
         theme::TEXT_MUTED
@@ -270,11 +249,12 @@ pub(super) fn text_action(
 
 pub(super) fn empty_row(ui: &mut Ui, text: &str) {
     let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
-    ui.painter().text(
-        row.left_center() + Vec2::new(10.0, 0.0),
+    widgets::paint_label(
+        ui.painter(),
+        row.shrink2(Vec2::new(10.0, 0.0)),
         Align2::LEFT_CENTER,
         text,
-        FontId::proportional(10.5),
+        10.5,
         theme::TEXT_MUTED,
     );
 }
@@ -291,6 +271,29 @@ pub(super) fn list_row(ui: &mut Ui, id: egui::Id, label: &str, active: bool) -> 
     table_row(ui, id, label, None, active, false)
 }
 
+pub(super) fn row_rect(ui: &mut Ui) -> Rect {
+    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
+    row.shrink2(Vec2::new(3.0, 0.0))
+}
+
+pub(super) fn paint_row(ui: &Ui, response: &Response, active: bool, idle: Color32) -> Color32 {
+    let painter = ui.painter();
+    let rect = response.rect;
+    if active {
+        painter.rect_filled(rect, CornerRadius::same(4), theme::ACCENT_COPPER_SOFT);
+        let bar = rect
+            .with_max_x(rect.left() + 2.5)
+            .shrink2(Vec2::new(0.0, 2.0));
+        painter.rect_filled(bar, CornerRadius::same(1), theme::ACCENT_COPPER);
+        theme::ACCENT_COPPER_TEXT
+    } else if response.hovered() || response.has_focus() {
+        painter.rect_filled(rect, CornerRadius::same(4), theme::BG_SURFACE_HOVER);
+        theme::TEXT_PRIMARY
+    } else {
+        idle
+    }
+}
+
 pub(super) fn table_row(
     ui: &mut Ui,
     id: egui::Id,
@@ -299,36 +302,20 @@ pub(super) fn table_row(
     active: bool,
     undone: bool,
 ) -> Response {
-    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
+    let rect = row_rect(ui);
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), active, label)
     });
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        let fill = if active {
-            theme::BG_SELECTED_ROW
-        } else if response.hovered() || response.has_focus() {
-            ROW_HOVER
-        } else {
-            theme::BG_PANEL
-        };
-        let color = if active {
-            theme::TEXT_ON_SELECTED
-        } else if undone {
+        let idle = if undone {
             Color32::from_gray(112)
         } else {
             theme::TEXT_PRIMARY
         };
-        painter.rect_filled(rect, CornerRadius::ZERO, fill);
-        if !active {
-            painter.hline(
-                rect.x_range(),
-                rect.bottom() - 0.5,
-                Stroke::new(1.0, Color32::from_gray(50)),
-            );
-        }
-        let mut text_rect = rect.shrink2(Vec2::new(10.0, 0.0));
+        let color = paint_row(ui, &response, active, idle);
+        let mut text_rect = rect.shrink2(Vec2::new(8.0, 0.0));
         if let Some(value) = value {
             let value_rect = painter.with_clip_rect(text_rect).text(
                 text_rect.right_center(),
@@ -339,13 +326,11 @@ pub(super) fn table_row(
             );
             text_rect.max.x = value_rect.left() - 8.0;
         }
-        painter.with_clip_rect(text_rect).text(
-            text_rect.left_center(),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(11.0),
-            color,
-        );
+        if widgets::paint_label(painter, text_rect, Align2::LEFT_CENTER, label, 11.0, color)
+            && value.is_none()
+        {
+            return response.on_hover_text(label);
+        }
     }
     response
 }

@@ -44,6 +44,18 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
                 action: "Survey View (Multi-Photo Compare)",
             },
             ShortcutRow {
+                keys: "Shift+E",
+                action: "Edit Object",
+            },
+            ShortcutRow {
+                keys: "Shift+I",
+                action: "Pixel Inspector",
+            },
+            ShortcutRow {
+                keys: "Shift+Y",
+                action: "Adaptive Before / After",
+            },
+            ShortcutRow {
                 keys: "Y",
                 action: "Before / After Split Toggle",
             },
@@ -102,6 +114,22 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
         title: "CULLING & RATING",
         rows: &[
             ShortcutRow {
+                keys: "Alt+Left / Right",
+                action: "Library history back / forward",
+            },
+            ShortcutRow {
+                keys: "Hold Space",
+                action: "Preview hovered Library photo",
+            },
+            ShortcutRow {
+                keys: "P",
+                action: "Pick and advance in burst review",
+            },
+            ShortcutRow {
+                keys: "Ctrl+Wheel",
+                action: "Resize filmstrip thumbnails",
+            },
+            ShortcutRow {
                 keys: "P",
                 action: "Flag as Pick",
             },
@@ -134,6 +162,22 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
     ShortcutGroup {
         title: DEVELOP_GROUP,
         rows: &[
+            ShortcutRow {
+                keys: "Space+Drag",
+                action: "Pan without leaving the current tool",
+            },
+            ShortcutRow {
+                keys: "Alt+Reset",
+                action: "Hold to preview a section reset",
+            },
+            ShortcutRow {
+                keys: "Shift+Drag",
+                action: "Fine adjustment on a slider label",
+            },
+            ShortcutRow {
+                keys: "Right click",
+                action: "Copy, paste, reset or pin a slider",
+            },
             ShortcutRow {
                 keys: "R",
                 action: "Crop & Straighten Tool",
@@ -248,6 +292,14 @@ const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
     ShortcutGroup {
         title: "COMPOSE STUDIO",
         rows: &[
+            ShortcutRow {
+                keys: "Hold tool key",
+                action: "Temporarily switch tools",
+            },
+            ShortcutRow {
+                keys: "Drag tool",
+                action: "Reorder tools in the rail",
+            },
             ShortcutRow {
                 keys: "V",
                 action: "Move / Transform",

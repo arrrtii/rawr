@@ -875,3 +875,69 @@ fn close_top_modal_blocks_closing_active_web_gallery_export() {
         );
     });
 }
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn file_settings_submenu_exposes_language_and_lightroom_preferences() {
+    test_app("file_settings_submenu", |app, _folder| {
+        let ctx = Context::default();
+        crate::theme::apply_darkroom_theme(&ctx);
+        let run_menu = |app: &mut RawrApp, click: Option<Pos2>| {
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 600.0))),
+                ..Default::default()
+            };
+            if let Some(pos) = click {
+                input.events.push(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    input.events.push(Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    app.settings_menu(ui, &ctx);
+                });
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+
+        let shapes = run_menu(app, None);
+        let text_center = |needle: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("expected Settings item containing {needle:?}"))
+        };
+
+        let _ = text_center("Language (System default)");
+        let auto_adv_pos = text_center("Auto-Advance");
+        let solo_pos = text_center("Solo Mode");
+        let _ = text_center("Include Subfolders");
+        let _ = text_center("Crop Guide:");
+        let _ = text_center("Fast Viewport Proxy");
+        let _ = text_center("GPU Backend:");
+        let _ = text_center("Display Bit Depth:");
+        let _ = text_center("AI Processing");
+        let _ = text_center("Load Lens Profile Folder...");
+        let _ = text_center("Reset Preferences");
+
+        assert!(!app.auto_advance);
+        run_menu(app, Some(auto_adv_pos));
+        assert!(app.auto_advance);
+
+        assert!(!app.develop_state.solo_mode);
+        run_menu(app, Some(solo_pos));
+        assert!(app.develop_state.solo_mode);
+    });
+}

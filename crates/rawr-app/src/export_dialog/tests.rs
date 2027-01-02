@@ -992,6 +992,7 @@ fn start_export_batch_with_settings_uses_snapshotted_settings_after_mutation() {
         vec![dummy_job("SNAP_0002.ARW")],
         snapshotted.clone(),
         snapshotted_compose,
+        None,
         Arc::clone(&lens_db),
         ctx.clone(),
     );
@@ -1016,7 +1017,7 @@ fn start_export_batch_with_settings_uses_snapshotted_settings_after_mutation() {
     assert!(!second.4);
 
     // Empty job batch on idle state marks progress finished without starting a worker.
-    dlg.start_export_batch_with_settings(Vec::new(), snapshotted, false, lens_db, ctx);
+    dlg.start_export_batch_with_settings(Vec::new(), snapshotted, false, None, lens_db, ctx);
     assert!(!dlg.is_running());
     assert!(dlg.progress_snapshot().finished);
 }

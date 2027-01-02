@@ -25,6 +25,7 @@ pub enum AiError {
 #[serde(rename_all = "snake_case")]
 pub enum AiModelKind {
     SubjectSegmentation,
+    SubjectMatting,
     SkySegmentation,
     DepthEstimation,
     NeuralDenoise,
@@ -37,8 +38,9 @@ pub enum AiModelKind {
 
 impl AiModelKind {
     /// All known model kinds in canonical UI order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::SubjectSegmentation,
+        Self::SubjectMatting,
         Self::SkySegmentation,
         Self::DepthEstimation,
         Self::NeuralDenoise,
@@ -52,6 +54,7 @@ impl AiModelKind {
     /// Short human-readable label for UI display.
     pub fn label(self) -> &'static str {
         match self {
+            Self::SubjectMatting => "AI Matting",
             Self::SubjectSegmentation => "Subject Segmentation",
             Self::SkySegmentation => "Sky Segmentation",
             Self::DepthEstimation => "Depth Estimation",
@@ -109,6 +112,7 @@ impl ModelTier {
 pub enum InputNormalization {
     /// `(x - 0.5) / 1.0` -> `[-0.5, 0.5]` (e.g. RMBG-1.4).
     ZeroCentered,
+    SignedUnit,
     /// `(x - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]` (ImageNet standard).
     ImageNet,
     /// `[0.0, 1.0]` unit sRGB range (e.g. SCUNet-PSNR, NAFNet-SIDD).
@@ -119,6 +123,7 @@ impl InputNormalization {
     /// Returns per-channel `(mean, std)` normalization parameters.
     pub fn mean_std(self) -> ([f32; 3], [f32; 3]) {
         match self {
+            Self::SignedUnit => ([0.5; 3], [0.5; 3]),
             Self::ZeroCentered => ([0.5, 0.5, 0.5], [1.0, 1.0, 1.0]),
             Self::ImageNet => ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
             Self::UnitRange => ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),

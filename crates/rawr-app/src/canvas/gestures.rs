@@ -1,12 +1,12 @@
 use super::Canvas;
 use super::types::{
-    CanvasAction, Gesture, ImageRect, MAX_BRUSH_DABS, MAX_OBJECT_STROKE_VERTS, MAX_RED_EYES,
-    MAX_REMOVE_STROKES, MAX_UPRIGHT_GUIDES, PointerFrame, mask_index,
+    CanvasAction, Gesture, ImageRect, MAX_OBJECT_STROKE_VERTS, MAX_RED_EYES, MAX_REMOVE_STROKES,
+    MAX_UPRIGHT_GUIDES, PointerFrame, mask_index,
 };
 use crate::develop_panel::{ActiveCanvasTool as Tool, MAX_SPOTS};
 use crate::widgets::SliderResult;
 use egui::{PointerButton, Pos2, Rect, Ui};
-use rawr_core::{BrushDab, EditRecipe, RedEyePatch, SpotPatch, SubMask, UprightGuide};
+use rawr_core::{EditRecipe, RedEyePatch, SpotPatch, SubMask, UprightGuide};
 use rawr_gpu::CompareMode;
 
 impl Canvas {
@@ -18,6 +18,12 @@ impl Canvas {
         sub: usize,
         edit: &mut SliderResult,
     ) {
+        if self.handle_light_drag(ui, frame, recipe, edit)
+            || self.handle_depth_point(ui, frame, recipe, sub, edit)
+            || self.handle_mask_brush(ui, frame, recipe, sub, edit)
+        {
+            return;
+        }
         let rect = frame.rect;
         let image = frame.image;
         let ppp = frame.ppp;
@@ -46,6 +52,11 @@ impl Canvas {
                 .or_else(|| response.interact_pointer_pos())
         {
             self.gesture = match self.tool {
+                _ if ui.input(|i| i.key_down(egui::Key::Space))
+                    && !ui.ctx().egui_wants_keyboard_input() =>
+                {
+                    Some(Gesture::Pan)
+                }
                 Tool::PanZoom
                     if self.compare == CompareMode::Split && (pos.x - split_x).abs() < 12. =>
                 {
@@ -66,6 +77,13 @@ impl Canvas {
                     if clicked && image.0.contains(pos) {
                         self.pending_action =
                             Some(CanvasAction::PickPointColor { uv: image.uv(pos) });
+                    }
+                    None
+                }
+                Tool::ColorAnchorPicker => {
+                    if clicked && image.0.contains(pos) {
+                        self.pending_action =
+                            Some(CanvasAction::PickColorAnchor { uv: image.uv(pos) });
                     }
                     None
                 }
@@ -90,6 +108,39 @@ impl Canvas {
                     } else {
                         None
                     }
+                }
+                Tool::MatteBackground { mask_idx, radius } => {
+                    if clicked
+                        && frame.on_photo(pos)
+                        && let Some(SubMask::Raster { subject_edges, .. }) = recipe
+                            .masks
+                            .get_mut(mask_idx)
+                            .and_then(|mask| mask.sub_masks.get_mut(sub))
+                            .filter(|s| s.supports_subject_edges())
+                    {
+                        let edges = subject_edges.get_or_insert_with(|| {
+                            let mut edges = Box::<rawr_core::SubjectEdges>::default();
+                            edges.settings.recovery = 0.;
+                            edges
+                        });
+                        let samples = &mut edges.settings.background_samples;
+                        if let Some(i) = samples
+                            .iter()
+                            .position(|s| s.valid() && image.point(s.point).distance(pos) <= 7.)
+                        {
+                            samples.remove(i);
+                        } else if samples.len() < rawr_core::MAX_MATTE_SAMPLES {
+                            samples.push(rawr_core::MatteBackgroundSample {
+                                point: image.uv(pos),
+                                radius: radius.clamp(0.005, 0.2),
+                            });
+                        } else {
+                            return;
+                        }
+                        edit.changed = true;
+                        edit.committed = true;
+                    }
+                    None
                 }
                 Tool::RedEye { radius } => {
                     if clicked && image.0.contains(pos) && recipe.red_eyes.len() < MAX_RED_EYES {
@@ -194,7 +245,9 @@ impl Canvas {
                         hit
                     }
                 }
-                _ if image.0.contains(pos) => Some(Gesture::Draw(image.uv(pos))),
+                Tool::MaskLinear(_) | Tool::MaskRadial(_) if image.0.contains(pos) => {
+                    Some(Gesture::Draw(image.uv(pos)))
+                }
                 _ => None,
             };
         }
@@ -261,15 +314,7 @@ impl Canvas {
                     }
                 }
                 Gesture::Draw(anchor) => {
-                    edit.changed = draw_mask(
-                        recipe,
-                        self.tool,
-                        sub,
-                        anchor,
-                        uv,
-                        image,
-                        response.drag_started() || clicked,
-                    );
+                    edit.changed = draw_gradient(recipe, self.tool, sub, anchor, uv);
                 }
                 Gesture::UprightGuide { start, .. } => {
                     self.gesture = Some(Gesture::UprightGuide { start, current: uv });
@@ -451,14 +496,12 @@ pub(super) fn hit_spot(recipe: &EditRecipe, image: ImageRect, pos: Pos2) -> Opti
         })
 }
 
-pub(super) fn draw_mask(
+fn draw_gradient(
     recipe: &mut EditRecipe,
     tool: Tool,
     sub: usize,
     anchor: [f32; 2],
     uv: [f32; 2],
-    image: ImageRect,
-    first: bool,
 ) -> bool {
     let Some(component) = mask_index(tool)
         .and_then(|i| recipe.masks.get_mut(i))
@@ -486,47 +529,6 @@ pub(super) fn draw_mask(
                 (uv[0] - anchor[0]).abs().max(0.002),
                 (uv[1] - anchor[1]).abs().max(0.002),
             ];
-        }
-        (
-            Tool::MaskBrush {
-                radius,
-                feather,
-                flow,
-                ..
-            },
-            SubMask::Brush { dabs, .. },
-        ) => {
-            if dabs.len() >= MAX_BRUSH_DABS {
-                return false;
-            }
-            let dab = |pos| BrushDab {
-                pos,
-                radius,
-                feather,
-                flow,
-            };
-            if first || dabs.is_empty() {
-                dabs.push(dab(anchor));
-            }
-            if dabs.len() >= MAX_BRUSH_DABS {
-                return first;
-            }
-            if let Some(last) = dabs.last() {
-                let start = image.point(last.pos);
-                let delta = image.point(uv) - start;
-                let spacing = (radius * image.0.height() * 0.32).max(0.5);
-                let count = (delta.length() / spacing).floor() as usize;
-                if count == 0 {
-                    return first;
-                }
-                let step = delta.normalized() * spacing;
-                for i in 1..=count {
-                    if dabs.len() >= MAX_BRUSH_DABS {
-                        break;
-                    }
-                    dabs.push(dab(image.uv(start + step * i as f32)));
-                }
-            }
         }
         _ => return false,
     }

@@ -123,40 +123,94 @@ fn language_changes_preserve_edits_and_survive_restart() {
         theme::apply_darkroom_theme(&ctx);
         crate::i18n::install_fonts(&ctx, "en");
         app.recipe.exposure = 1.25;
-        let mut frame = |events| {
-            let mut output = ctx.run_ui(
-                RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(860., 560.))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| app.top_bar(ui),
-            );
-            output.textures_delta.clear();
-            output.shapes
-        };
-        for label in ["EN", "Deutsch"] {
-            frame(vec![]);
-            let pos = frame(vec![])
-                .into_iter()
-                .find_map(|s| match s.shape {
-                    Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.pos + t.galley.rect.center().to_vec2())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("missing language control {label}"));
-            for pressed in [true, false] {
-                frame(vec![
-                    Event::PointerMoved(pos),
-                    Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: Modifiers::NONE,
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(860., 560.))),
+                        events,
+                        ..Default::default()
                     },
-                ]);
+                    |ui| app.top_bar(ui),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            let find_label = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+                shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing menu control {label}"))
+            };
+            let mut click_or_hover = |label: &str, click: bool| {
+                frame(vec![]);
+                let shapes = frame(vec![]);
+                let pos = find_label(&shapes, label);
+                frame(vec![Event::PointerMoved(pos)]);
+                if click {
+                    for pressed in [true, false] {
+                        frame(vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                pressed,
+                                button: egui::PointerButton::Primary,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ]);
+                    }
+                }
+            };
+            click_or_hover("File", true);
+            click_or_hover("Settings", false);
+            click_or_hover("Language (System default)", false);
+            click_or_hover("Deutsch", true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            app.quick_start.show_guide();
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(860., 560.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.frame(ui),
+                );
+                output.textures_delta.clear();
+                output.shapes
+            };
+            for label in ["EN", "Deutsch"] {
+                frame(vec![]);
+                let pos = frame(vec![])
+                    .into_iter()
+                    .find_map(|s| match s.shape {
+                        Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.rect.center().to_vec2())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing language control {label}"));
+                for pressed in [true, false] {
+                    frame(vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]);
+                }
             }
+            app.quick_start.open = false;
         }
         assert_eq!(tr("Language"), "Sprache");
         assert_eq!(AppPreferences::load(folder).language.as_deref(), Some("de"));

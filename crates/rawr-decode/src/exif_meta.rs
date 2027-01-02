@@ -29,6 +29,9 @@ pub struct QuickExif {
 /// ORF, RW2, etc.) and falls back to `rawler` metadata-only parsing for RAW formats (such as
 /// CR3/RAF) if key fields like `camera_model` or `capture_date` are still missing.
 pub fn extract_quick_exif(path: &Path) -> QuickExif {
+    if crate::is_fits_file(path) {
+        return crate::fits::quick_exif(path);
+    }
     let mut quick = QuickExif::default();
 
     if let Ok(file) = File::open(path) {

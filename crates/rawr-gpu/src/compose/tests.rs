@@ -658,6 +658,7 @@ fn compose_clipping_group_isolates_against_base_layer_not_opaque_canvas() {
             ..Default::default()
         },
         mask: Some(ComposeLayerMask {
+            develop_id: None,
             width: w,
             height: h,
             inverted: false,

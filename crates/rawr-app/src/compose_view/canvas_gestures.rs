@@ -14,6 +14,7 @@ impl ComposeWorkspaceState {
         ctx: &egui::Context,
         response: &egui::Response,
         img_rect: Rect,
+        canvas_avail: Rect,
         gpu: Option<(&rawr_gpu::wgpu::Device, &rawr_gpu::wgpu::Queue)>,
     ) {
         let alt_down = ctx.input(|i| i.modifiers.alt);
@@ -24,7 +25,6 @@ impl ComposeWorkspaceState {
         let dragged = response.dragged_by(egui::PointerButton::Primary);
         let drag_stopped = response.drag_stopped_by(egui::PointerButton::Primary);
         let pointer_pos = response.interact_pointer_pos();
-        let pointer_uv_disp = pointer_pos.map(|p| Self::screen_to_uv(p, img_rect));
         let pointer_uv = pointer_pos.map(|p| self.pointer_screen_to_base_uv(p, img_rect));
         let pointer_uv_raw =
             pointer_pos.map(|p| self.pointer_screen_to_base_uv_unclamped(p, img_rect));
@@ -533,33 +533,7 @@ impl ComposeWorkspaceState {
             }
 
             ComposeTool::Eyedropper => {
-                if (primary_clicked || dragged)
-                    && let (Some(disp_uv), Some(base_uv)) = (pointer_uv_disp, pointer_uv)
-                {
-                    self.ensure_composited(gpu);
-                    let (cw, ch) = self.composite_dims();
-                    let sampled = if !self.show_before_raw
-                        && self.last_composite_rgba8.len() == (cw as usize * ch as usize * 4)
-                    {
-                        sample_rgba8_nearest(&self.last_composite_rgba8, cw, ch, disp_uv)
-                    } else {
-                        sample_rgba8_nearest(
-                            &self.base_rgba8,
-                            self.base_width,
-                            self.base_height,
-                            base_uv,
-                        )
-                    };
-                    if let Some(rgba) = sampled {
-                        self.fg_color = rgba;
-                        self.status_note = Some(tr_format!(
-                            "Sampled RGB({0},{1},{2})",
-                            f32_to_u8(rgba[0]),
-                            f32_to_u8(rgba[1]),
-                            f32_to_u8(rgba[2])
-                        ));
-                    }
-                }
+                self.handle_eyedropper(response, img_rect, canvas_avail);
             }
         }
     }

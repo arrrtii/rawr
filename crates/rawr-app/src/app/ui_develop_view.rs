@@ -17,17 +17,18 @@ use std::time::{Duration, Instant};
 impl RawrApp {
     pub(super) fn develop(&mut self, ui: &mut Ui) {
         let previous_hover = self.develop_state.hover_preview_preset.take();
+        let bypass = self.develop_state.bypass.take();
         if self.show_right_panel {
             self.inspector(ui);
         }
         if self.show_left_panel {
             self.develop_left(ui);
         }
-        self.render_side_panel_toggles(ui);
-        self.gpu_dirty |= previous_hover != self.develop_state.hover_preview_preset;
+        self.gpu_dirty |= bypass != self.develop_state.bypass
+            || previous_hover != self.develop_state.hover_preview_preset;
         let panel = egui::CentralPanel::default().frame(
             egui::Frame::new()
-                .fill(theme::BG_CANVAS)
+                .fill(theme::appearance(ui).canvas())
                 .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
         );
         panel.show(ui, |ui| {
@@ -282,8 +283,13 @@ impl RawrApp {
                     )
                 })
                 .inner;
-            if let Some(action) = self.canvas.take_action() {
+            if let Some(action) = self.next_canvas_action() {
                 self.handle_canvas_action(action, &ctx);
+            } else if let Some((pos, uv)) = self.canvas.eyedropper_hover
+                && !self.any_modal_open()
+                && !egui::Popup::is_any_open(&ctx)
+            {
+                self.sample_photo(uv, Some((&ctx, pos)));
             }
             if self.viewport_proxy_mode == ViewportProxyMode::AutoProxy
                 && self.canvas.zoom() >= 0.95
@@ -292,33 +298,43 @@ impl RawrApp {
             }
             self.gpu_dirty |= edit.changed && self.canvas.tool != ActiveCanvasTool::Crop;
             if edit.committed {
-                self.commit();
+                match self.canvas.tool {
+                    ActiveCanvasTool::MaskBrush { .. } => self.commit_interactive_mask(&ctx, None),
+                    ActiveCanvasTool::RefineEdge { .. } => {
+                        self.commit_interactive_mask(&ctx, Some(tr("Refine Edge Brush")))
+                    }
+                    ActiveCanvasTool::MatteBackground { .. } => {
+                        self.commit_interactive_mask(&ctx, Some(tr("Background Color")))
+                    }
+                    ActiveCanvasTool::MaskDepth(_) => {
+                        self.commit_interactive_mask(&ctx, Some(tr("Depth Point")))
+                    }
+                    ActiveCanvasTool::Relight(_) => {
+                        self.commit_interactive_mask(&ctx, Some(tr("3D Relighting")))
+                    }
+                    _ => self.commit(),
+                }
             }
 
             let painter = ui.painter_at(live_rect);
+            let mut badge_y = self.canvas.bottom_badge_y(live_rect);
             if let Some(proof_text) = self.proof_badge_text() {
-                let border = if self.gamut_warning {
-                    Color32::from_rgb(13, 224, 245)
-                } else {
-                    theme::ACCENT_INDIGO
-                };
-                canvas::paint_pill_badge(
+                let proof = canvas::paint_pill_badge(
                     &painter,
-                    live_rect.right_bottom() + vec2(-12., -12.),
+                    pos2(live_rect.right() - 12., badge_y),
                     Align2::RIGHT_BOTTOM,
                     &proof_text,
-                    border,
                 );
+                badge_y = proof.top() - 6.;
             }
             if let Some(until) = self.speed_edit.toast_until {
                 if Instant::now() < until {
                     if let Some(toast) = &self.speed_edit.toast_text {
                         canvas::paint_pill_badge(
                             &painter,
-                            live_rect.center_bottom() + vec2(0., -18.),
+                            pos2(live_rect.center().x, badge_y),
                             Align2::CENTER_BOTTOM,
                             toast,
-                            theme::ACCENT_INDIGO,
                         );
                     }
                     ctx.request_repaint_after(Duration::from_millis(120));
@@ -333,10 +349,10 @@ impl RawrApp {
                 .map(|j| j.label.as_str())
                 .or_else(|| self.pending_ai.as_ref().map(|j| j.label.as_str()))
             {
-                let top_offset = if self.canvas.tool != ActiveCanvasTool::PanZoom {
+                let top_offset = if self.canvas.tool != ActiveCanvasTool::PanZoom
+                    || self.canvas.compare != rawr_gpu::CompareMode::After
+                {
                     54.
-                } else if self.canvas.hud {
-                    80.
                 } else {
                     14.
                 };
@@ -345,7 +361,6 @@ impl RawrApp {
                     live_rect.center_top() + vec2(0., top_offset),
                     Align2::CENTER_TOP,
                     job_label,
-                    theme::ACCENT_INDIGO,
                 );
             }
         });
@@ -418,7 +433,11 @@ impl RawrApp {
         }
 
         let stage_painter = ui.painter_at(stage_rect);
-        stage_painter.rect_filled(stage_rect, CornerRadius::ZERO, theme::BG_CANVAS);
+        stage_painter.rect_filled(
+            stage_rect,
+            CornerRadius::ZERO,
+            theme::appearance(ui).canvas(),
+        );
         if let Some(ref_path) = self.reference_photo.clone() {
             if let Some(tex) =
                 self.thumbs
@@ -530,7 +549,6 @@ impl RawrApp {
             } else {
                 tr("Lights Out (L)")
             },
-            Color32::from_white_alpha(40),
         );
     }
 }

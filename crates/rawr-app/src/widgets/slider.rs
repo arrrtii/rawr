@@ -1,17 +1,22 @@
 use super::{SliderResult, lerp_color, paint_label};
 use crate::i18n::tr;
 use crate::theme;
-use egui::{Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
+use egui::epaint::{RoundedRect, tessellator};
+use egui::{
+    Color32, CornerRadius, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+};
 use std::ops::RangeInclusive;
 
-/// Optional gradient colors drawn across the track (e.g. blue -> amber for Temp).
+/// Track appearance and layout for a group of aligned sliders.
 #[derive(Clone, Copy)]
 pub enum TrackStyle {
     Neutral,
+    /// Reserve a wider label column for long names in compact inspectors.
+    WideNeutral,
     Gradient(Color32, Color32),
 }
 
-/// A single inspector row. Double-click any column to reset the adjustment.
+/// Double-click the label or track to reset. Click the readout for keyboard entry.
 #[allow(clippy::too_many_arguments)]
 pub fn darkroom_slider(
     ui: &mut Ui,
@@ -23,7 +28,9 @@ pub fn darkroom_slider(
     suffix: &str,
     track_style: TrackStyle,
 ) -> SliderResult {
-    let label_width: f32 = if crate::i18n::current().code == "en" {
+    let label_width: f32 = if matches!(track_style, TrackStyle::WideNeutral) {
+        96.0
+    } else if crate::i18n::current().code == "en" {
         68.0
     } else {
         92.0
@@ -35,13 +42,18 @@ pub fn darkroom_slider(
     // Give the thumb room at the endpoints and truncate the label first in narrow panels.
     let min_width = VALUE_W + MIN_TRACK_W + 2.0 * PAD;
     let width = ui.available_width().max(min_width);
-    let (id, row) = ui.allocate_space(Vec2::new(width, 20.0));
+    let height = (ui.spacing().interact_size.y.clamp(16.0, 20.0)
+        + f32::from(theme::appearance(ui).density.clamp(-1, 1)) * 3.)
+        .max(15.);
+    let (id, row) = ui.allocate_space(Vec2::new(width, height));
     let label_rect = row.with_max_x(row.left() + label_width.min(width - min_width));
     let value_rect = row.with_min_x(row.right() - VALUE_W);
     let track_rect = row
         .with_min_x(label_rect.right())
         .with_max_x(value_rect.left());
-    let label_resp = ui.interact(label_rect, id.with("label"), Sense::click());
+    let label_resp = ui
+        .interact(label_rect, id.with("label"), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
     let edit_id = id.with("val_edit");
     let edit_buf_id = id.with("val_edit_buf");
     let mut edit_buf: Option<String> = ui.ctx().data_mut(|d| d.get_temp(edit_buf_id));
@@ -54,7 +66,7 @@ pub fn darkroom_slider(
     let response = ui.interact(track_rect, id, Sense::click_and_drag());
     let track = Rect::from_center_size(
         track_rect.center(),
-        Vec2::new(track_rect.width() - 2.0 * PAD, 3.0),
+        Vec2::new(track_rect.width() - 2.0 * PAD, 7.0),
     );
 
     let min = *range.start();
@@ -63,7 +75,64 @@ pub fn darkroom_slider(
     let mut changed = false;
     let mut committed = false;
 
-    let reset = label_resp.double_clicked() || response.double_clicked();
+    let clip = egui::Id::unique("rawr_slider_clipboard");
+    let pin = egui::Id::unique(("slider_pin", label));
+    let pinned = ui.data(|d| d.get_temp::<bool>(pin)).unwrap_or(false);
+    let mut reset = label_resp.double_clicked() || response.double_clicked();
+    label_resp
+        .clone()
+        .union(response.clone())
+        .context_menu(|ui| {
+            if ui.button(tr("Copy value")).clicked() {
+                ui.data_mut(|d| d.insert_temp(clip, *value));
+                ui.close();
+            }
+            let copied = ui
+                .data(|d| d.get_temp::<f32>(clip))
+                .filter(|n| n.is_finite());
+            if ui
+                .add_enabled(copied.is_some(), egui::Button::new(tr("Paste value")))
+                .clicked()
+                && let Some(v) = copied
+            {
+                let next = v.clamp(min, max);
+                changed = *value != next;
+                committed = changed;
+                *value = next;
+                edit_buf = None;
+                ui.close();
+            }
+            if ui.button(tr("Reset")).clicked() {
+                reset = true;
+                ui.close();
+            }
+            if ui
+                .button(if pinned { tr("Unpin") } else { tr("Pin") })
+                .clicked()
+            {
+                ui.data_mut(|d| {
+                    let pins = d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                        egui::Id::unique("pinned_sliders"),
+                    );
+                    if pinned {
+                        pins.remove(label);
+                    } else {
+                        pins.insert(label.to_owned());
+                    }
+                    d.insert_temp(pin, !pinned);
+                });
+                ui.close();
+            }
+        });
+    if label_resp.dragged_by(egui::PointerButton::Primary) {
+        let fine = ui.input(|i| if i.modifiers.shift { 0.1 } else { 1. });
+        let next =
+            (*value + label_resp.drag_delta().x * span * fine / track.width()).clamp(min, max);
+        changed = next != *value;
+        *value = next;
+        edit_buf = None;
+    }
+    committed |= label_resp.drag_stopped_by(egui::PointerButton::Primary);
     if reset {
         edit_buf = None;
         if (*value - default_value).abs() > 1e-4 {
@@ -71,7 +140,7 @@ pub fn darkroom_slider(
             changed = true;
             committed = true;
         }
-    } else if (response.dragged() || response.clicked())
+    } else if (response.dragged_by(egui::PointerButton::Primary) || response.clicked())
         && let Some(pos) = response.interact_pointer_pos()
     {
         edit_buf = None;
@@ -104,40 +173,47 @@ pub fn darkroom_slider(
     if ui.is_rect_visible(row) {
         let painter = ui.painter().clone();
         let modified = (*value - default_value).abs() > 1e-4;
-        let label_color = if modified {
+        let label_color = if pinned {
+            theme::appearance(ui).accent()
+        } else if modified {
             theme::TEXT_PRIMARY
         } else {
             theme::TEXT_MUTED
         };
         if paint_label(
             &painter,
-            label_rect,
-            egui::Align2::RIGHT_CENTER,
+            label_rect.with_min_x((label_rect.left() + 2.0).min(label_rect.right())),
+            egui::Align2::LEFT_CENTER,
             label,
             11.,
             label_color,
         ) {
-            label_resp.on_hover_text(tr_format!("{0}\nDouble-click to reset", label));
+            label_resp.on_hover_text(tr_format!(
+                "{0}\nDrag to adjust · Shift for fine steps · Double-click to reset",
+                label
+            ));
         } else {
-            label_resp.on_hover_text(tr("Double-click to reset"));
+            label_resp.on_hover_text(tr(
+                "Drag to adjust · Shift for fine steps · Double-click to reset",
+            ));
         }
 
+        let pill = Rect::from_center_size(
+            value_rect.center(),
+            Vec2::new(value_rect.width(), height - 3.0),
+        );
         if let Some(mut buf) = edit_buf.take() {
             let just_opened = !is_editing_value;
-            let edit_rect = Rect::from_center_size(
-                value_rect.center(),
-                Vec2::new(value_rect.width().max(42.0), 17.0),
-            );
             let mut edit_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(edit_rect)
+                    .max_rect(pill)
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
             let te_output = egui::TextEdit::singleline(&mut buf)
                 .id(edit_id)
                 .font(egui::FontId::monospace(11.0))
                 .margin(egui::Margin::symmetric(3, 1))
-                .desired_width(edit_rect.width())
+                .desired_width(pill.width())
                 .show(&mut edit_ui);
 
             if just_opened {
@@ -172,22 +248,24 @@ pub fn darkroom_slider(
                 edit_buf = Some(buf);
             }
         } else if let Some(vr) = value_resp {
-            if vr.hovered() {
-                painter.rect_filled(
-                    Rect::from_center_size(
-                        value_rect.center(),
-                        Vec2::new(value_rect.width(), 16.0),
-                    ),
-                    CornerRadius::same(2),
-                    theme::BG_DEEP,
-                );
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-            }
-            let value_color = if modified || vr.hovered() {
-                Color32::from_rgb(220, 220, 220)
+            let (border, value_color) = if modified {
+                let tint = if vr.hovered() { 0.65 } else { 0.35 };
+                (
+                    lerp_color(theme::BORDER_SUBTLE, theme::appearance(ui).accent(), tint),
+                    theme::ACCENT_COPPER_TEXT,
+                )
+            } else if vr.hovered() {
+                (theme::TEXT_MUTED, theme::TEXT_PRIMARY)
             } else {
-                theme::TEXT_MUTED
+                (theme::BORDER_SUBTLE, theme::TEXT_MUTED)
             };
+            painter.rect(
+                pill,
+                CornerRadius::same(3),
+                theme::BG_DEEP,
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
             let magnitude = format!("{:.decimals$}", value.abs());
             let sign = if !magnitude.bytes().any(|b| matches!(b, b'1'..=b'9')) {
                 ""
@@ -203,16 +281,16 @@ pub fn darkroom_slider(
                 |text| painter.layout_no_wrap(text, egui::FontId::monospace(11.0), value_color);
             let mut readout = layout(formatted.clone());
             // Keep units visible where possible, and never clip the sign or decimal places.
-            if readout.size().x > VALUE_W {
+            let text_width = pill.width() - 4.0;
+            if readout.size().x > text_width {
                 readout = layout(formatted.replace(' ', ""));
-                if readout.size().x > VALUE_W {
+                if readout.size().x > text_width {
                     readout = layout(format!("{}{magnitude}", sign.trim()));
                 }
             }
-            vr.on_hover_text(tr_format!("{0}\nClick to enter a value", formatted));
-            let pos = egui::Align2::RIGHT_CENTER
-                .anchor_size(value_rect.right_center(), readout.size())
-                .min;
+            vr.on_hover_cursor(egui::CursorIcon::Text)
+                .on_hover_text(tr_format!("{0}\nClick to enter a value", formatted));
+            let pos = pill.center() - readout.size() * 0.5;
             painter.galley(pos, readout, value_color);
         }
 
@@ -221,6 +299,7 @@ pub fn darkroom_slider(
             &painter,
             track,
             track_style,
+            theme::appearance(ui).accent(),
             x_at(default_value),
             x_at(*value),
             &response,
@@ -266,68 +345,73 @@ fn paint_slider_track(
     painter: &egui::Painter,
     track: Rect,
     style: TrackStyle,
+    accent: Color32,
     default_x: f32,
     x: f32,
     response: &Response,
 ) {
     let cy = track.center().y;
-    let radius = CornerRadius::same(1);
+    let radius = CornerRadius::same(4);
     painter.rect_filled(track, radius, theme::BG_DEEP);
-    painter.line_segment(
-        [track.left_bottom(), track.right_bottom()],
-        Stroke::new(0.5, Color32::from_gray(62)),
-    );
     match style {
-        TrackStyle::Neutral => {
+        TrackStyle::Neutral | TrackStyle::WideNeutral => {
             if x != default_x {
+                // Clip the full trough so only the outer ends of the bar are rounded.
                 let active = track
                     .with_min_x(x.min(default_x))
                     .with_max_x(x.max(default_x));
-                painter.rect_filled(active, radius, Color32::from_gray(92));
+                painter.with_clip_rect(active).rect_filled(
+                    track,
+                    radius,
+                    accent.gamma_multiply_u8(120),
+                );
             }
         }
         TrackStyle::Gradient(left, right) => {
-            // Share vertices so the narrow gradient has no seams between segments.
+            // A single convex fan shares vertices, including around the rounded ends.
+            let mut outline = Vec::new();
+            tessellator::path::rounded_rectangle(
+                &mut outline,
+                RoundedRect::new(track, radius).shrink(0.5),
+            );
             let mut mesh = egui::Mesh::default();
-            for i in 0..=24 {
-                let t = i as f32 / 24.0;
-                let x = track.left() + t * track.width();
+            mesh.reserve_vertices(outline.len());
+            mesh.reserve_triangles(outline.len() - 2);
+            for pos in outline {
+                let t = (pos.x - track.left()) / track.width();
                 let color = lerp_color(lerp_color(left, right, t), Color32::from_gray(128), 0.22);
-                mesh.colored_vertex(Pos2::new(x, track.top()), color);
-                mesh.colored_vertex(Pos2::new(x, track.bottom()), color);
-                if i > 0 {
-                    let k = 2 * i;
-                    mesh.add_triangle(k - 2, k, k - 1);
-                    mesh.add_triangle(k - 1, k, k + 1);
-                }
+                mesh.colored_vertex(pos, color);
+            }
+            for i in 2..mesh.vertices.len() as u32 {
+                mesh.add_triangle(0, i - 1, i);
             }
             painter.add(Shape::mesh(mesh));
         }
     }
 
-    painter.line_segment(
-        [
-            Pos2::new(default_x, cy - 4.0),
-            Pos2::new(default_x, cy + 4.0),
-        ],
-        Stroke::new(1.0, Color32::from_gray(96)),
+    painter.rect_stroke(
+        track,
+        radius,
+        Stroke::new(1.0, theme::BORDER_HAIRLINE),
+        StrokeKind::Inside,
+    );
+    painter.vline(
+        default_x,
+        track.shrink(1.0).y_range(),
+        Stroke::new(1.0, Color32::from_white_alpha(90)),
     );
     let fill = if response.dragged() {
         Color32::WHITE
     } else if response.hovered() {
-        Color32::from_gray(239)
+        Color32::from_rgb(243, 244, 246)
     } else {
-        Color32::from_gray(198)
+        theme::TEXT_PRIMARY
     };
-    painter.add(Shape::convex_polygon(
-        vec![
-            Pos2::new(x - 3.5, cy - 8.0),
-            Pos2::new(x + 3.5, cy - 8.0),
-            Pos2::new(x + 3.5, cy - 3.0),
-            Pos2::new(x, cy),
-            Pos2::new(x - 3.5, cy - 3.0),
-        ],
+    painter.rect(
+        Rect::from_center_size(Pos2::new(x, cy), Vec2::new(3.0, 11.0)),
+        CornerRadius::same(2),
         fill,
-        Stroke::new(1.0, Color32::from_gray(24)),
-    ));
+        Stroke::new(1.0, theme::BG_DEEP),
+        StrokeKind::Outside,
+    );
 }

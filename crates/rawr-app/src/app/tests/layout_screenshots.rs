@@ -1,70 +1,193 @@
-use super::{is_matching_shadow, test_app};
+use super::test_app;
 use crate::app::types::AI_MASK_DIM;
 use crate::app::{RawrApp, detect_nvidia_gpu};
 use crate::develop_panel::DevelopTab;
 use crate::i18n::tr;
 use crate::library_view::WorkspaceMode;
 use crate::theme;
-use egui::{Color32, Context, Event, Modifiers, Pos2, RawInput, Rect, Shape, pos2, vec2};
+use egui::epaint::ClippedShape;
+use egui::{Color32, Context, Event, Modifiers, Pos2, RawInput, Rect, Shape, vec2};
 use rawr_ai::ModelTier;
 use rawr_catalog::{CatalogService, FolderOrganization};
 use rawr_color::OutputColorSpace;
 use rawr_core::{ColorLabel, PickFlag};
 use rawr_decode::generate_synthetic_bayer_raw;
 use rawr_gpu::{CompareMode, RawrGpuPipeline};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const TOP_HEIGHT: f32 = if cfg!(target_os = "macos") { 38. } else { 36. };
+
+fn assert_top_bar(shapes: &[ClippedShape], width: f32, mode: WorkspaceMode) {
+    let code = crate::i18n::current().code;
+    let bounds = Rect::from_min_size(Pos2::ZERO, vec2(width, TOP_HEIGHT));
+    let mut labels = Vec::new();
+    let mut active = None;
+    let mut dot = None;
+    let mut switcher = None;
+    let mut background = None;
+    #[cfg(not(target_os = "macos"))]
+    let mut export = None;
+    for shape in shapes {
+        match &shape.shape {
+            Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                if rect.center().y >= TOP_HEIGHT {
+                    continue;
+                }
+                let label = text.galley.text();
+                assert!(
+                    bounds.contains_rect(rect)
+                        && shape.clip_rect.contains_rect(rect)
+                        && !text.galley.elided,
+                    "{code} {width} {mode:?} clipped {label:?} at {rect:?}, clip {:?}",
+                    shape.clip_rect,
+                );
+                labels.push((rect, label));
+            }
+            Shape::Rect(r) if r.rect.center().y < TOP_HEIGHT => {
+                if r.fill == theme::BG_TOPBAR {
+                    background = Some(r.rect);
+                } else if r.fill == Color32::from_rgb(28, 30, 34) {
+                    switcher = Some(r.rect);
+                } else if r.fill == Color32::from_rgb(44, 47, 54) {
+                    active = Some(r.rect);
+                }
+                #[cfg(not(target_os = "macos"))]
+                if r.fill == theme::ACCENT_COPPER && r.rect.height() == 26. {
+                    export = Some(r.rect);
+                }
+            }
+            Shape::Circle(c) if c.center.y < TOP_HEIGHT && c.fill == theme::ACCENT_COPPER => {
+                assert_eq!(c.radius, 2.5);
+                assert!(dot.replace(c.center).is_none());
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(background, Some(bounds), "{code} {width} {mode:?}");
+    labels.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+    for pair in labels.windows(2) {
+        assert!(
+            pair[0].0.right() <= pair[1].0.left(),
+            "{code} {width} {mode:?} overlap {pair:?}"
+        );
+    }
+    let mut expected = Vec::new();
+    if cfg!(target_os = "macos") || width >= 940. {
+        expected.push("RAWr");
+    }
+    #[cfg(target_os = "macos")]
+    expected.push(tr("Workspace"));
+    #[cfg(not(target_os = "macos"))]
+    expected.extend(["File", "View", "Proof", "More"].map(tr));
+    expected.extend(["Library", "Develop", "Compose", "Astro"].map(tr));
+    let studio = match mode {
+        WorkspaceMode::Library
+        | WorkspaceMode::Develop
+        | WorkspaceMode::Compose
+        | WorkspaceMode::Astro => "Studio",
+        _ => mode.label(),
+    };
+    expected.push(tr(studio));
+    #[cfg(not(target_os = "macos"))]
+    expected.push(tr("Export"));
+    let actual = labels
+        .iter()
+        .map(|(_, label)| *label)
+        .filter(|&label| label != tr("Export Queue"))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected, "{code} {width} {mode:?}");
+    let find = |name| {
+        labels
+            .iter()
+            .find(|(_, label)| *label == tr(name))
+            .unwrap()
+            .0
+    };
+    let switcher = switcher.expect("workspace switcher");
+    for name in ["Library", "Develop", "Compose", "Astro", studio] {
+        assert!(switcher.contains_rect(find(name)));
+    }
+    let active = active.expect("elevated active workspace");
+    let dot = dot.expect("copper workspace indicator");
+    let label = find(mode.label());
+    assert!(active.contains_rect(label) && active.contains(dot) && dot.x < label.left());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let export = export.expect("copper Export action");
+        assert!(export.contains_rect(find("Export")));
+        let controls_left = width - crate::app::window_frame::controls_width(width);
+        assert!(
+            (export.right() - (controls_left - 10.)).abs() < 1.,
+            "{code} {width} {mode:?} Export at {export:?}, controls start at {controls_left}"
+        );
+        assert!(switcher.right() < export.left());
+    }
+    #[cfg(target_os = "macos")]
+    assert!(find("RAWr").left() >= 78. + 22.);
+}
 
 #[test]
 fn localized_workspace_switcher_fits_the_minimum_window() {
     test_app("localized_layout", |app, _| {
         let ctx = Context::default();
         theme::apply_darkroom_theme(&ctx);
-        crate::i18n::install_fonts(&ctx, "en");
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(96, 64)));
         for language in &crate::i18n::LANGUAGES {
-            let code = language.code;
-            crate::i18n::select(Some(code));
-            for width in [860.0, 1440.0] {
-                let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 560.0));
-                let mut output = ctx.run_ui(
-                    RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ui| app.top_bar(ui),
-                );
-                output.textures_delta.clear();
-                let mut labels = Vec::new();
-                for clipped in output.shapes {
-                    if let Shape::Text(text) = clipped.shape {
-                        let rect = text.galley.rect.translate(text.pos.to_vec2());
-                        let label = text.galley.text();
-                        assert!(
-                            screen.expand(1.0).contains_rect(rect),
-                            "{code} {width} {label} {rect:?}"
-                        );
-                        for (previous, other) in &labels {
+            crate::i18n::select(Some(language.code));
+            crate::i18n::install_fonts(&ctx, language.code);
+            ctx.run_ui(Default::default(), |ui| {
+                let font = crate::i18n::top_bar_font(ui, 12.);
+                assert!(matches!(font.family, egui::FontFamily::Name(_)));
+                ui.fonts_mut(|fonts| {
+                    for label in [
+                        "RAWr 0123456789",
+                        tr("Export"),
+                        tr("Export..."),
+                        tr("Import Photos..."),
+                        tr("  Import Photos...  "),
+                        tr("Auto Tone"),
+                        &tr_format!("Batch AI Denoise ({0})", 1),
+                        &tr_format!("Publish ({0})", 1),
+                        tr("Publish All"),
+                        &tr_format!("{0} selected", 1),
+                    ] {
+                        for ch in label.chars() {
                             assert!(
-                                !rect.shrink(1.0).intersects(*previous),
-                                "{code} {width} {label} overlaps {other}"
+                                fonts.has_glyph(&font, ch),
+                                "missing bold glyph {ch} in {label}"
                             );
                         }
-                        labels.push((rect, label.to_owned()));
+                    }
+                });
+            })
+            .textures_delta
+            .clear();
+            for width in [860., 1024., 1440.] {
+                for mode in WorkspaceMode::ALL {
+                    app.mode = mode;
+                    for activity in [false, true] {
+                        app.export.set_queue_popover_open(activity);
+                        let mut output = ctx.run_ui(
+                            RawInput {
+                                screen_rect: Some(Rect::from_min_size(
+                                    Pos2::ZERO,
+                                    vec2(width, 560.),
+                                )),
+                                ..Default::default()
+                            },
+                            |ui| app.top_bar(ui),
+                        );
+                        output.textures_delta.clear();
+                        assert_top_bar(&output.shapes, width, mode);
                     }
                 }
-                assert!(
-                    labels.iter().any(|(_, s)| s == tr(app.mode.label())),
-                    "{code} {width} {labels:?}"
-                );
-                assert!(
-                    labels.iter().any(|(_, s)| s == &code.to_uppercase()),
-                    "{code} picker missing"
-                );
             }
         }
+        crate::i18n::select(Some("en"));
     });
 }
 
@@ -116,8 +239,8 @@ fn workspaces_fit_laptop_and_desktop_widths() {
                         .clear();
                     let mut output = ctx.run_ui(frame(), |ui| app.frame(ui));
                     output.textures_delta.clear();
-                    let mut top_labels = HashMap::new();
-                    let mut text_rects: Vec<(Rect, String, Color32)> = Vec::new();
+                    assert_top_bar(&output.shapes, size.x, mode);
+                    let mut text_rects: Vec<(Rect, String)> = Vec::new();
                     for shape in output.shapes {
                         if let Shape::Text(text) = shape.shape {
                             let rect = text.galley.rect.translate(text.pos.to_vec2());
@@ -128,13 +251,7 @@ fn workspaces_fit_laptop_and_desktop_widths() {
                             if label.is_empty() {
                                 continue;
                             }
-                            for (other, title, color) in &text_rects {
-                                // Only the matching one-point HUD shadow may overlap its text.
-                                if mode == WorkspaceMode::Develop
-                                    && is_matching_shadow(rect, label, *other, title, *color)
-                                {
-                                    continue;
-                                }
+                            for (other, title) in &text_rects {
                                 // Map attribution pill renders as a foreground HUD badge over
                                 // background graticule degree labels (`... deg`) at narrow widths.
                                 let is_map_hud_over_graticule = mode == WorkspaceMode::Map
@@ -150,11 +267,7 @@ fn workspaces_fit_laptop_and_desktop_widths() {
                                     "Overlapping labels {label} and {title} at {rect:?} and {other:?} ({mode:?} {tab:?} {size:?})"
                                 );
                             }
-                            text_rects.push((rect, label.to_owned(), text.fallback_color));
-                            if rect.center().y < 34.0 {
-                                assert!(rect.top() >= 0.0 && rect.bottom() <= 34.0);
-                                assert!(top_labels.insert(label.to_owned(), rect).is_none());
-                            }
+                            text_rects.push((rect, label.to_owned()));
                             assert!(
                                 rect.left() >= shape.clip_rect.left() - 1.
                                     && rect.right() <= shape.clip_rect.right() + 1.,
@@ -164,27 +277,6 @@ fn workspaces_fit_laptop_and_desktop_widths() {
                             );
                         }
                     }
-                    let mut right = 0.0;
-                    #[cfg(not(target_os = "macos"))]
-                    let left_labels: &[&str] = &["RAWr", "File", "View", "Proof", "More", "Export"];
-                    #[cfg(target_os = "macos")]
-                    let left_labels: &[&str] = &["RAWr"];
-                    for label in left_labels
-                        .iter()
-                        .copied()
-                        .chain(WorkspaceMode::ALL.map(WorkspaceMode::label))
-                    {
-                        let rect = top_labels
-                            .get(label)
-                            .unwrap_or_else(|| panic!("missing {label} at {size:?}"));
-                        assert!(rect.left() > right, "out-of-order {label} at {size:?}");
-                        right = rect.right();
-                    }
-                    // Outer margin plus the final button's half-gap to the divider.
-                    assert!(
-                        (right - (size.x - 16.0)).abs() < 1.0,
-                        "workspace switcher not right aligned at {size:?}: {right}"
-                    );
                 }
             }
         }
@@ -211,8 +303,14 @@ fn capture_offscreen_screenshots() {
     }));
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    let width: u32 = 1440;
-    let height: u32 = 900;
+    let astro = std::env::var_os("RAWR_SHOTS_ASTRO").is_some();
+    let (width, height) = if std::env::var_os("RAWR_SHOTS_LAPTOP").is_some() {
+        (1024, 700)
+    } else if astro {
+        (1848, 672)
+    } else {
+        (1440, 900)
+    };
     let wgpu_cfg = egui_wgpu::WgpuConfiguration::default();
     let instance = pollster::block_on(wgpu_cfg.wgpu_setup.new_instance());
     let render_state = pollster::block_on(egui_wgpu::RenderState::create(
@@ -239,14 +337,17 @@ fn capture_offscreen_screenshots() {
 
     let ctx = Context::default();
     theme::apply_darkroom_theme(&ctx);
+    crate::i18n::install_fonts(&ctx, "en");
 
     let cache_dir = out_dir.join("_cache");
     let work_demo = out_dir.join("_demo_work");
     let _ = std::fs::remove_dir_all(&cache_dir);
     let _ = std::fs::remove_dir_all(&work_demo);
     std::fs::create_dir_all(&work_demo).unwrap();
-    for entry in std::fs::read_dir(&demo_dir)
-        .expect("missing demo_shoot dir")
+    for entry in (!astro)
+        .then(|| std::fs::read_dir(&demo_dir).expect("missing demo_shoot dir"))
+        .into_iter()
+        .flatten()
         .flatten()
     {
         let src = entry.path();
@@ -289,10 +390,24 @@ fn capture_offscreen_screenshots() {
             size_in_pixels: [width, height],
             pixels_per_point: 1.0,
         };
-        for _ in 0..warmup_frames {
+        let sample_pos = Pos2::new(width as f32 * 0.43, height as f32 * 0.4);
+        for frame in 0..warmup_frames {
             sim_time += 0.15;
             let raw_input = RawInput {
                 time: Some(sim_time),
+                events: match file_name {
+                    "11_develop_eyedropper.png" | "12_compose_eyedropper.png" => {
+                        vec![Event::PointerMoved(sample_pos)]
+                    }
+                    "13_color_picker.png" if frame < 2 => vec![Event::PointerButton {
+                        pos: sample_pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: frame == 0,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    "13_color_picker.png" => Vec::new(),
+                    _ => vec![Event::PointerGone],
+                },
                 screen_rect: Some(Rect::from_min_size(
                     Pos2::ZERO,
                     vec2(width as f32, height as f32),
@@ -460,6 +575,11 @@ fn capture_offscreen_screenshots() {
         println!("CAPTURED: {}", path.display());
     };
 
+    if astro {
+        app.capture_astro_page(&ctx, &work_demo, render_and_save);
+        return;
+    }
+
     // Load isolated copy of demo folder + hero sunset photo
     let hero = work_demo.join("DSC00412_Alpine_Sunset.png");
     assert!(hero.is_file(), "missing demo hero at {:?}", hero);
@@ -517,6 +637,9 @@ fn capture_offscreen_screenshots() {
     // 1. Develop View (3-pane studio darkroom layout: Left Navigator/Presets/Snapshots/History,
     //    Center Canvas, Right Histogram/Tool Strip/Basic panel, Bottom Filmstrip Header)
     render_and_save(&mut app, "01_develop_view.png", 4);
+    app.canvas.tool = crate::develop_panel::ActiveCanvasTool::WbEyedropper;
+    render_and_save(&mut app, "11_develop_eyedropper.png", 4);
+    app.canvas.tool = crate::develop_panel::ActiveCanvasTool::PanZoom;
 
     // 2. Develop View - Before / After Split Curtain
     app.canvas.compare = CompareMode::Split;
@@ -605,6 +728,31 @@ fn capture_offscreen_screenshots() {
         std::thread::sleep(Duration::from_millis(80));
     }
     render_and_save(&mut app, "04_library_grid.png", 4);
+    if app.entries.len() >= 3 {
+        let selection = app.selected_paths.clone();
+        app.selected_paths = app.entries.iter().take(3).map(|p| p.path.clone()).collect();
+        app.start_bursts(&ctx);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !app.bursts.ready() && Instant::now() < deadline {
+            render_and_save(&mut app, "09_bursts.png", 3);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(app.bursts.ready());
+        render_and_save(&mut app, "09_bursts.png", 3);
+        app.bursts = Default::default();
+        app.copy_paste_dialog
+            .open_sync(app.clipboard_mask, 2, tr("selected photos").into());
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while !app.sync_review.as_ref().is_some_and(|r| r.ready()) && Instant::now() < deadline {
+            render_and_save(&mut app, "10_sync.png", 3);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(app.sync_review.as_ref().is_some_and(|r| r.ready()));
+        render_and_save(&mut app, "10_sync.png", 3);
+        app.copy_paste_dialog.open = false;
+        app.sync_review = None;
+        app.selected_paths = selection;
+    }
 
     // 5. Export Photos Dialog with Text Watermark enabled over Develop View
     app.show_metadata_panel = false;
@@ -654,16 +802,187 @@ fn capture_offscreen_screenshots() {
     }
     render_and_save(&mut app, "07_survey_mode.png", 4);
 
+    app.set_mode(WorkspaceMode::Compose, &ctx);
+    render_and_save(&mut app, "08_compose_view.png", 4);
+    app.compose.active_tool = crate::compose_view::ComposeTool::Eyedropper;
+    render_and_save(&mut app, "12_compose_eyedropper.png", 3);
+    render_and_save(&mut app, "13_color_picker.png", 5);
+
     let _ = std::fs::remove_dir_all(&cache_dir);
     let _ = std::fs::remove_dir_all(&work_demo);
     let _ = std::fs::remove_dir_all(out_dir.join("_presets"));
 }
 
+fn frame_with_input(app: &mut RawrApp, ctx: &Context, events: Vec<Event>) -> Vec<ClippedShape> {
+    let mut output = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+            events,
+            ..Default::default()
+        },
+        |ui| app.frame(ui),
+    );
+    output.textures_delta.clear();
+    output.shapes
+}
+
+fn click_at(app: &mut RawrApp, ctx: &Context, pos: Pos2) {
+    for pressed in [true, false] {
+        frame_with_input(
+            app,
+            ctx,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
 #[test]
-fn panel_edge_disclosure_chevrons_render_and_restore_hidden_panels() {
-    test_app("panel_edge_toggles", |app, _| {
+fn library_photo_click_keeps_grid_position_and_keyboard_navigation_still_follows() {
+    test_app("grid_click", |app, folder| {
         let ctx = Context::default();
         theme::apply_darkroom_theme(&ctx);
+        for i in 0..48 {
+            std::fs::write(folder.join(format!("photo_{i:02}.jpg")), []).unwrap();
+        }
+        app.open(folder.to_owned(), &ctx);
+        app.mode = WorkspaceMode::Library;
+        app.library_view_state.restore_scroll = Some(580.);
+        frame_with_input(app, &ctx, vec![]);
+        let shapes = frame_with_input(app, &ctx, vec![]);
+        let offset = app.library_view_state.grid_scroll;
+        assert!(offset > 0.);
+        let (name, pos) = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text().starts_with("photo_") => {
+                    let pos = t.pos + vec2(20., 60.);
+                    s.clip_rect.contains(pos).then_some((t.galley.text(), pos))
+                }
+                _ => None,
+            })
+            .expect("visible thumbnail near the top of the grid");
+        let clicked = folder.join(name);
+        assert_ne!(app.selected.as_ref(), Some(&clicked));
+        click_at(app, &ctx, pos);
+        frame_with_input(app, &ctx, vec![]);
+        assert_eq!(app.selected.as_ref(), Some(&clicked));
+        assert_eq!(app.library_view_state.grid_scroll, offset);
+
+        app.step(true, &ctx);
+        frame_with_input(app, &ctx, vec![]);
+        assert_ne!(app.library_view_state.grid_scroll, offset);
+    });
+}
+
+#[test]
+fn develop_tools_switch_tabs_and_keep_the_canvas_tool() {
+    use crate::develop_panel::ActiveCanvasTool;
+
+    test_app("develop_tools", |app, _| {
+        let ctx = Context::default();
+        theme::apply_darkroom_theme(&ctx);
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(96, 64)));
+        app.mode = WorkspaceMode::Develop;
+        frame_with_input(app, &ctx, vec![]);
+        let shapes = frame_with_input(app, &ctx, vec![]);
+        let strip = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if r.rect.top() > TOP_HEIGHT
+                        && r.corner_radius == egui::CornerRadius::same(7)
+                        && r.fill == Color32::from_rgb(28, 30, 34) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("tool strip");
+        let tool = |index: usize| {
+            strip.left_center() + vec2(strip.width() * (index as f32 + 0.5) / 6., 0.)
+        };
+        click_at(app, &ctx, tool(1));
+        assert_eq!(app.develop_state.active_tab, DevelopTab::Heal);
+        assert!(matches!(app.canvas.tool, ActiveCanvasTool::SpotHeal { .. }));
+        click_at(app, &ctx, tool(3));
+        assert_eq!(app.develop_state.active_tab, DevelopTab::Masks);
+        assert_eq!(app.canvas.tool, ActiveCanvasTool::MaskLinear(0));
+        assert_eq!(app.overlays.selected_mask_overlay, Some(0));
+        let shapes = frame_with_input(app, &ctx, vec![]);
+        assert!(shapes.iter().any(|s| matches!(&s.shape, Shape::Circle(c)
+            if c.fill == theme::ACCENT_COPPER && c.center.distance(tool(3)) < 0.1)));
+        let edit = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == tr("Edit") && t.pos.x > strip.left() => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("Edit tab");
+        click_at(app, &ctx, edit);
+        assert_eq!(app.develop_state.active_tab, DevelopTab::Edit);
+        assert_eq!(app.canvas.tool, ActiveCanvasTool::PanZoom);
+        assert_eq!(app.overlays.selected_mask_overlay, None);
+    });
+}
+
+#[test]
+fn basic_fits_above_the_filmstrip_at_laptop_height() {
+    test_app("basic_filmstrip", |app, _| {
+        let ctx = Context::default();
+        theme::apply_darkroom_theme(&ctx);
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(96, 64)));
+        app.mode = WorkspaceMode::Develop;
+        // Keep the filmstrip visible with an empty, filtered catalog.
+        app.filter.min_rating = 1;
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 700.))),
+                ..Default::default()
+            },
+            |ui| app.frame(ui),
+        );
+        output.textures_delta.clear();
+        let label = |name| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == tr(name) && t.pos.x > 650. => {
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            s.clip_rect.contains_rect(rect),
+                            "{name} at {rect:?}, clip {:?}",
+                            s.clip_rect
+                        );
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let footer = label("Reset");
+        assert!(footer.bottom() <= 700. - 120.);
+        assert!(label("Histogram").bottom() < label("Basic").top());
+        assert!(label("Saturation").bottom() < footer.top());
+    });
+}
+
+#[test]
+fn f5_restores_top_bar_and_vector_toggles_restore_and_save_each_panel() {
+    test_app("panel_icons", |app, folder| {
+        let ctx = Context::default();
+        theme::apply_darkroom_theme(&ctx);
+        app.config_dir = Some(folder.to_owned());
         app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(64, 48)));
         app.mode = WorkspaceMode::Develop;
         app.show_left_panel = false;
@@ -671,91 +990,174 @@ fn panel_edge_disclosure_chevrons_render_and_restore_hidden_panels() {
         app.show_filmstrip = false;
         app.show_top_bar = false;
 
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
-        let base_input = || RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
+        frame_with_input(app, &ctx, vec![]);
+        let viewport = app.last_viewport_rect.unwrap();
+        assert_eq!(viewport, ctx.content_rect().shrink(1.), "no edge rails");
 
-        // Warm-up frame so egui lays out edge chevron Areas cleanly.
-        ctx.run_ui(base_input(), |ui| app.frame(ui))
-            .textures_delta
-            .clear();
-        let mut out = ctx.run_ui(base_input(), |ui| app.frame(ui));
-        out.textures_delta.clear();
-
-        // Vector chevron polygons have 3 vertices near each screen edge (no missing-glyph text).
-        let mut left_center = None;
-        let mut right_center = None;
-        let mut bottom_center = None;
-        let mut top_center = None;
-        for shape in out.shapes {
-            if let Shape::Path(path) = shape.shape
-                && path.closed
-                && path.points.len() == 3
-            {
-                let cx = path.points.iter().map(|p| p.x).sum::<f32>() / 3.0;
-                let cy = path.points.iter().map(|p| p.y).sum::<f32>() / 3.0;
-                let center = pos2(cx, cy);
-                if cx < 40.0 && (cy - screen.center().y).abs() < 60.0 {
-                    left_center = Some(center);
-                } else if cx > screen.right() - 40.0 && (cy - screen.center().y).abs() < 60.0 {
-                    right_center = Some(center);
-                } else if cy > screen.bottom() - 40.0 && (cx - screen.center().x).abs() < 60.0 {
-                    bottom_center = Some(center);
-                } else if cy < 40.0 && (cx - screen.center().x).abs() < 60.0 {
-                    top_center = Some(center);
-                }
-            }
-        }
-        let left_pos = left_center.expect("expected left vector chevron when hidden");
-        let right_pos = right_center.expect("expected right vector chevron when hidden");
-        let bottom_pos = bottom_center.expect("expected bottom vector chevron when hidden");
-        let top_pos = top_center.expect("expected top vector chevron when hidden");
-
-        // Click helper for an egui widget at `pos`.
-        let click_at = |app: &mut RawrApp, pos: Pos2| {
-            let mut down = base_input();
-            down.events.push(Event::PointerMoved(pos));
-            down.events.push(Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
+        frame_with_input(
+            app,
+            &ctx,
+            vec![Event::Key {
+                key: egui::Key::F5,
+                physical_key: None,
                 pressed: true,
+                repeat: false,
                 modifiers: Modifiers::NONE,
-            });
-            ctx.run_ui(down, |ui| app.frame(ui)).textures_delta.clear();
+            }],
+        );
+        assert!(app.show_top_bar);
+        let mut icons = frame_with_input(app, &ctx, vec![])
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Rect(r) if r.rect.top() < TOP_HEIGHT && r.rect.size() == vec2(16., 14.) => {
+                    Some(r.rect.center())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        icons.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert_eq!(icons.len(), 3);
+        click_at(app, &ctx, icons[0]);
+        assert!(app.show_left_panel && !app.show_filmstrip && !app.show_right_panel);
+        click_at(app, &ctx, icons[1]);
+        assert!(app.show_left_panel && app.show_filmstrip && !app.show_right_panel);
+        click_at(app, &ctx, icons[2]);
+        assert!(app.show_left_panel && app.show_filmstrip && app.show_right_panel);
+        let prefs = rawr_platform::AppPreferences::load(folder);
+        assert!(prefs.show_left_panel && prefs.show_filmstrip && prefs.show_right_panel);
+        for pos in icons {
+            click_at(app, &ctx, pos);
+        }
+        let prefs = rawr_platform::AppPreferences::load(folder);
+        assert!(!prefs.show_left_panel && !prefs.show_filmstrip && !prefs.show_right_panel);
+    });
+}
 
-            let mut up = base_input();
-            up.events.push(Event::PointerMoved(pos));
-            up.events.push(Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            });
-            ctx.run_ui(up, |ui| app.frame(ui)).textures_delta.clear();
+#[test]
+fn studio_opens_secondary_workspaces_and_keeps_the_selection_visible() {
+    test_app("studio_menu", |app, _| {
+        let ctx = Context::default();
+        theme::apply_darkroom_theme(&ctx);
+        app.mode = WorkspaceMode::Develop;
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(64, 48)));
+        let position = |shapes: &[ClippedShape], label: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.rect.center().to_vec2())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
         };
+        let shapes = frame_with_input(app, &ctx, vec![]);
+        click_at(app, &ctx, position(&shapes, "Studio"));
+        let menu = frame_with_input(app, &ctx, vec![]);
+        for label in [
+            "Compare",
+            "C",
+            "Survey",
+            "N",
+            "People",
+            "Map",
+            "Print",
+            "Book",
+            "Slideshow",
+        ] {
+            assert!(position(&menu, label).y > TOP_HEIGHT);
+        }
+        click_at(app, &ctx, position(&menu, "Compare"));
+        assert_eq!(app.mode, WorkspaceMode::Compare);
+        let shapes = frame_with_input(app, &ctx, vec![]);
+        assert_top_bar(&shapes, 1280., app.mode);
+        click_at(app, &ctx, position(&shapes, "Library"));
+        assert_eq!(app.mode, WorkspaceMode::Library);
+    });
+}
 
-        click_at(app, left_pos);
-        assert!(
-            app.show_left_panel,
-            "left chevron should restore left panel"
-        );
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn export_action_is_disabled_until_a_photo_is_available() {
+    test_app("export_action", |app, _| {
+        let ctx = Context::default();
+        theme::apply_darkroom_theme(&ctx);
+        let shapes = frame_with_input(app, &ctx, vec![]);
+        let pos = shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.pos.y < TOP_HEIGHT && t.galley.text() == "Export" => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+            .expect("Export action");
+        click_at(app, &ctx, pos);
+        assert!(!app.export.open);
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(64, 48)));
+        // egui resolves pointer hits against the previous frame's enabled widgets.
+        let enabled = frame_with_input(app, &ctx, vec![Event::PointerGone]);
+        assert!(enabled.iter().any(|s| {
+            matches!(&s.shape, Shape::Rect(r) if r.rect.contains(pos) && r.fill == theme::ACCENT_COPPER)
+        }));
+        let shapes = frame_with_input(app, &ctx, vec![Event::PointerMoved(pos)]);
+        assert!(shapes.iter().any(|s| {
+            matches!(&s.shape, Shape::Rect(r) if r.rect.contains(pos) && r.fill == theme::ACCENT_COPPER_HOVER)
+        }));
+        click_at(app, &ctx, pos);
+        assert!(app.export.open);
+    });
+}
 
-        click_at(app, right_pos);
-        assert!(
-            app.show_right_panel,
-            "right chevron should restore right panel"
-        );
+#[test]
+fn develop_hud_proof_and_speed_edit_pills_stack_with_clearance() {
+    test_app("develop_pills", |app, _| {
+        app.mode = WorkspaceMode::Develop;
+        let mut image = generate_synthetic_bayer_raw(96, 64);
+        image.metadata.display_name = "long filename ".repeat(20);
+        app.decoded = Some(Arc::new(image));
+        app.canvas.hud = true;
+        app.soft_proof_target = crate::app::types::SoftProofTarget::CustomIcc("studio.icc".into());
+        app.soft_proof_simulate_paper_ink = true;
+        app.gamut_warning = true;
+        app.speed_edit.toast_text = Some("Exposure +0.30 EV".into());
+        app.speed_edit.toast_until = Some(Instant::now() + Duration::from_secs(60));
 
-        click_at(app, bottom_pos);
-        assert!(
-            app.show_filmstrip,
-            "bottom chevron should restore filmstrip"
-        );
-
-        click_at(app, top_pos);
-        assert!(app.show_top_bar, "top chevron should restore top bar");
+        for size in [vec2(1024., 700.), vec2(1440., 900.)] {
+            let ctx = Context::default();
+            theme::apply_darkroom_theme(&ctx);
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.frame(ui));
+            output.textures_delta.clear();
+            let viewport = app.last_viewport_rect.unwrap();
+            let mut pills = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    Shape::Rect(r)
+                        if r.fill == Color32::from_rgba_unmultiplied(18, 19, 22, 224) =>
+                    {
+                        Some(r)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            pills.sort_by(|a, b| a.rect.top().total_cmp(&b.rect.top()));
+            assert_eq!(pills.len(), 3);
+            assert!(pills.iter().all(|p| viewport.contains_rect(p.rect)));
+            assert!(
+                pills
+                    .windows(2)
+                    .all(|p| p[0].rect.bottom() < p[1].rect.top())
+            );
+            assert_eq!(pills[0].stroke.color, theme::ACCENT_COPPER);
+            assert_eq!(pills[1].stroke.color, theme::ACCENT_COPPER);
+            assert_eq!(pills[2].stroke.color, theme::BORDER_HAIRLINE);
+            assert_eq!(pills[2].rect.center().x, viewport.center().x);
+        }
     });
 }
 
@@ -790,7 +1192,7 @@ fn background_export_pill_and_queue_popover_fit_at_laptop_and_desktop_widths() {
                         continue;
                     }
                     let label = text.galley.text();
-                    if rect.center().y < 34.0 {
+                    if rect.center().y < TOP_HEIGHT {
                         if label == "Export Queue" {
                             saw_pill = true;
                         }

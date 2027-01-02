@@ -15,6 +15,7 @@ pub(super) fn render_local_adjustments(
 ) {
     // Local Adjustments for Selected Mask
     widgets::section_header(ui, tr("Local Adjustments"));
+    render_replacement(ui, adj, out);
 
     // Local Mask "Effect" preset dropdown
     let effects_catalog = rawr_core::builtin_local_effect_presets();
@@ -143,4 +144,58 @@ pub(super) fn render_local_adjustments(
         out.changed = true;
         out.committed = true;
     }
+}
+
+fn render_replacement(ui: &mut Ui, adj: &mut LocalAdjustments, out: &mut DevelopPanelOutput) {
+    let Some(color) = &mut adj.replacement else {
+        return;
+    };
+    let previous = *color;
+    let remove = ui
+        .horizontal_wrapped(|ui| {
+            ui.strong(tr("Replace Color"));
+            ui.label(tr("From"));
+            ui.color_edit_button_srgb(&mut color.source);
+            ui.label(tr("To"));
+            ui.color_edit_button_srgb(&mut color.target);
+            ui.small_button(tr("Remove")).clicked()
+        })
+        .inner;
+    // The popup owns the drag. Commit its preview once when released.
+    let pending = ui.scope_id().with("replace-color-changing");
+    if *color != previous {
+        ui.data_mut(|d| d.insert_temp(pending, true));
+        out.changed = true;
+    }
+    if !ui.input(|i| i.pointer.any_down())
+        && ui.data_mut(|d| d.remove_temp::<bool>(pending)).is_some()
+    {
+        out.committed = true;
+    }
+    for (name, value, default) in [
+        (tr("Amount"), &mut color.amount, 100.),
+        (tr("Range"), &mut color.range, 55.),
+    ] {
+        let mut v = f32::from(*value);
+        let result = widgets::darkroom_slider(
+            ui,
+            name,
+            &mut v,
+            0.0..=100.0,
+            default,
+            0,
+            "%",
+            TrackStyle::Neutral,
+        );
+        if result.changed {
+            *value = v.round() as u8
+        }
+        out.apply_slider(result);
+    }
+    if remove {
+        adj.replacement = None;
+        out.changed = true;
+        out.committed = true;
+    }
+    ui.separator();
 }

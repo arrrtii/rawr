@@ -1,6 +1,6 @@
 use crate::{MAX_POINT_COLORS, MAX_RED_EYES, OverlayOptions};
 use bytemuck::{Pod, Zeroable};
-use rawr_core::EditRecipe;
+use rawr_core::{EditRecipe, LightStyle, MAX_RELIGHT_LIGHTS, Relighting};
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -67,6 +67,8 @@ pub(crate) struct MaskAdjustGpu {
     pub(crate) adj2: [f32; 4],
     pub(crate) adj3: [f32; 4],
     pub(crate) adj4: [f32; 4],
+    pub(crate) replace_target: [f32; 4],
+    pub(crate) replace_source: [f32; 4],
 }
 
 #[repr(C)]
@@ -99,6 +101,10 @@ pub(crate) struct DevelopUniforms {
     pub(crate) pc_src: [[f32; 4]; MAX_POINT_COLORS],
     pub(crate) pc_shift: [[f32; 4]; MAX_POINT_COLORS],
     pub(crate) red_eyes: [[f32; 4]; MAX_RED_EYES],
+    pub(crate) scene_meta: [u32; 4],
+    pub(crate) light_positions: [[f32; 4]; MAX_RELIGHT_LIGHTS],
+    pub(crate) light_colors: [[f32; 4]; MAX_RELIGHT_LIGHTS],
+    pub(crate) light_axes: [[f32; 4]; MAX_RELIGHT_LIGHTS],
 }
 
 impl DevelopUniforms {
@@ -159,7 +165,7 @@ impl DevelopUniforms {
         }
         flags |= (recipe.camera_profile.as_u32() & 0xFF) << 8;
 
-        Self {
+        let mut uniforms = Self {
             dims: [width, height, recipe.tone_mapper.as_u32(), flags],
             mask_meta: [
                 mask_count,
@@ -287,6 +293,48 @@ impl DevelopUniforms {
             pc_src,
             pc_shift,
             red_eyes,
+            scene_meta: [0; 4],
+            light_positions: [[0.; 4]; MAX_RELIGHT_LIGHTS],
+            light_colors: [[0.; 4]; MAX_RELIGHT_LIGHTS],
+            light_axes: [[0.; 4]; MAX_RELIGHT_LIGHTS],
+        };
+        if let Some(scene) = recipe.relight.as_deref().filter(|scene| scene.enabled) {
+            uniforms.pack_lights(scene);
+        }
+        uniforms
+    }
+
+    fn pack_lights(&mut self, scene: &Relighting) {
+        for (i, light) in scene
+            .lights
+            .iter()
+            .filter(|l| l.enabled && l.intensity > 0.)
+            .take(MAX_RELIGHT_LIGHTS)
+            .enumerate()
+        {
+            self.scene_meta[0] += 1;
+            let [x, y] = light.position.map(|p| p.clamp(0., 1.));
+            self.light_positions[i] = [
+                x,
+                y,
+                light.distance.clamp(5., 150.) * 0.01,
+                light.softness.clamp(0., 100.) * 0.01,
+            ];
+            // Approximate tungsten to blue sky in reciprocal temperature,
+            // with a neutral daylight reference. Precompute once per edit.
+            let warmth = (1e6 / light.temperature_k.clamp(2000., 12000.) - 1e6 / 5500.) * 0.004;
+            let r = (0.78 * warmth).exp();
+            let b = (-1.6 * warmth).exp();
+            let power = light.intensity.clamp(0., 300.) * 0.01 / (0.2627 * r + 0.678 + 0.0593 * b);
+            self.light_colors[i] = [r * power, power, b * power, 0.];
+            let (sin, cos) = light.direction_deg.to_radians().sin_cos();
+            let style = match light.style {
+                LightStyle::Window => 0.,
+                LightStyle::Softbox => 1.,
+                LightStyle::Rim => 2.,
+                LightStyle::GoldenHour => 3.,
+            };
+            self.light_axes[i] = [cos, sin, style, 0.];
         }
     }
 }

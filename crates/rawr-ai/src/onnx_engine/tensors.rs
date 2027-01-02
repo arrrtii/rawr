@@ -108,12 +108,12 @@ pub(super) fn resolve_input_hw(
         && shape.len() == 4
     {
         let h = if shape[2] > 0 {
-            shape[2] as usize
+            (shape[2] as usize).min(4096)
         } else {
             default_h
         };
         let w = if shape[3] > 0 {
-            shape[3] as usize
+            (shape[3] as usize).min(4096)
         } else {
             default_w
         };
@@ -231,7 +231,12 @@ pub(super) fn extract_single_channel_map<'a>(
         )));
     }
     let (w, h) = (w as usize, h as usize);
-    let hw = w * h;
+    let hw = w.checked_mul(h).ok_or_else(|| {
+        AiError::Inference(format!(
+            "Output tensor spatial dimensions overflow: {:?}",
+            shape
+        ))
+    })?;
     if data.len() < hw {
         return Err(AiError::Inference(format!(
             "Output tensor buffer too small: got {}, expected at least {}",
@@ -326,11 +331,19 @@ pub(super) fn validate_rgb_nchw_output(
     }
     let h = shape[2] as usize;
     let w = shape[3] as usize;
-    if data_len < 3 * h * w {
+    let expected = h
+        .checked_mul(w)
+        .and_then(|hw| hw.checked_mul(3))
+        .ok_or_else(|| {
+            AiError::Inference(format!(
+                "Denoise output tensor dimensions overflow: {:?}",
+                shape
+            ))
+        })?;
+    if data_len < expected {
         return Err(AiError::Inference(format!(
             "Denoise output tensor too small: got {}, expected {}",
-            data_len,
-            3 * h * w
+            data_len, expected
         )));
     }
     Ok((w, h))

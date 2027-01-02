@@ -365,6 +365,8 @@ fn headless_gpu_submask_invert_flips_linear_and_raster_coverage() {
         id: "sub_inv_raster".to_owned(),
         name: "Inverted Raster SubMask".to_owned(),
         sub_masks: vec![SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Sky".to_owned(),
             width: 128,
             height: 128,

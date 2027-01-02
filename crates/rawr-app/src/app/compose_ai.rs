@@ -20,64 +20,19 @@ impl RawrApp {
         kind: ComposeAiMaskKind,
         ctx: &Context,
     ) {
-        if self.compose_ai_rx.is_some() {
-            self.compose.status_note = Some(tr("AI mask task already running...").to_owned());
-            return;
-        }
-        let Some((w, h, rgba16)) = self.readback_or_compose_base_rgba16() else {
-            self.error = Some(tr("No developed image available for Compose AI masking.").into());
-            return;
-        };
-        let (tx, rx) = mpsc::channel();
-        self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note = Some(tr_format!("Generating {0} mask...", tr(kind.label())));
-        let model_manager = self.develop_state.model_manager.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let generated = match kind {
-                ComposeAiMaskKind::Subject => rawr_ai::generate_semantic_mask_with_models(
-                    &rgba16,
-                    w,
-                    h,
-                    AiMaskTarget::Subject,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
-                ComposeAiMaskKind::Sky => rawr_ai::generate_semantic_mask_with_models(
-                    &rgba16,
-                    w,
-                    h,
-                    AiMaskTarget::Sky,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
-                ComposeAiMaskKind::Depth => rawr_ai::generate_semantic_mask_with_models(
-                    &rgba16,
-                    w,
-                    h,
-                    AiMaskTarget::Depth,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
-                ComposeAiMaskKind::PeopleFace => rawr_ai::generate_people_part_mask(
-                    &rgba16,
-                    w,
-                    h,
-                    PeopleMaskPart::FaceSkin,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
-            };
-            let mask = ComposeLayerMask::new(generated.width, generated.height, generated.alpha_r8);
-            let _ = tx.send(ComposeAiTaskResult::LayerMask {
+        self.run_compose_detector(
+            kind,
+            ctx,
+            tr_format!("Generating {0} mask...", tr(kind.label())),
+            tr("No developed image available for Compose AI masking."),
+            move |mask, engine_label, elapsed_ms| ComposeAiTaskResult::LayerMask {
                 layer_id,
                 kind,
                 mask,
-                engine_label: generated.engine_label,
-                elapsed_ms: generated.elapsed_ms,
-            });
-            ctx.request_repaint();
-        });
+                engine_label,
+                elapsed_ms,
+            },
+        );
     }
 
     pub(super) fn start_compose_ai_sky_replacement(
@@ -85,97 +40,118 @@ impl RawrApp {
         preset: BuiltinSkyPreset,
         ctx: &Context,
     ) {
-        if self.compose_ai_rx.is_some() {
-            self.compose.status_note = Some(tr("AI mask task already running...").to_owned());
-            return;
-        }
-        let Some((w, h, rgba16)) = self.readback_or_compose_base_rgba16() else {
-            self.error = Some(tr("No developed image available for AI Sky Replacement.").into());
-            return;
-        };
-        let (tx, rx) = mpsc::channel();
-        self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note =
-            Some(tr_format!("Generating AI Sky '{0}'...", tr(preset.label())));
-        let model_manager = self.develop_state.model_manager.clone();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let generated = rawr_ai::generate_semantic_mask_with_models(
-                &rgba16,
-                w,
-                h,
-                AiMaskTarget::Sky,
-                AI_MASK_DIM,
-                &model_manager,
-            );
-            let mask = ComposeLayerMask::new(generated.width, generated.height, generated.alpha_r8);
-            let _ = tx.send(ComposeAiTaskResult::SkyReplacement {
+        self.run_compose_detector(
+            ComposeAiMaskKind::Sky,
+            ctx,
+            tr_format!("Generating AI Sky '{0}'...", tr(preset.label())),
+            tr("No developed image available for AI Sky Replacement."),
+            move |mask, engine_label, elapsed_ms| ComposeAiTaskResult::SkyReplacement {
                 preset,
                 mask,
-                engine_label: generated.engine_label,
-                elapsed_ms: generated.elapsed_ms,
-            });
-            ctx.request_repaint();
-        });
+                engine_label,
+                elapsed_ms,
+            },
+        );
     }
 
     pub(super) fn start_compose_ai_selection(&mut self, kind: ComposeAiMaskKind, ctx: &Context) {
+        self.run_compose_detector(
+            kind,
+            ctx,
+            tr_format!("Generating {0} selection...", tr(kind.label())),
+            tr("No developed image available for Compose AI selection."),
+            move |mask, engine_label, elapsed_ms| ComposeAiTaskResult::AiSelection {
+                kind,
+                mask,
+                engine_label,
+                elapsed_ms,
+            },
+        );
+    }
+
+    fn run_compose_detector(
+        &mut self,
+        kind: ComposeAiMaskKind,
+        ctx: &Context,
+        status: String,
+        unavailable: &'static str,
+        complete: impl FnOnce(ComposeLayerMask, String, f32) -> ComposeAiTaskResult + Send + 'static,
+    ) {
         if self.compose_ai_rx.is_some() {
             self.compose.status_note = Some(tr("AI mask task already running...").to_owned());
             return;
         }
-        let Some((w, h, rgba16)) = self.readback_or_compose_base_rgba16() else {
-            self.error = Some(tr("No developed image available for Compose AI selection.").into());
-            return;
+        let max_edge = if kind == ComposeAiMaskKind::PeopleFace {
+            4096
+        } else {
+            rawr_gpu::AUTO_PROXY_MAX_DIM
+        };
+        let input = self.prepare_mask_input(max_edge);
+        // Documents without a decoded photo can still use their Compose base.
+        let base = if input.is_none() {
+            let Some((w, h, bytes)) = self.compose.base_rgba8_slice() else {
+                self.error = Some(unavailable.into());
+                return;
+            };
+            Some((w, h, bytes.to_owned()))
+        } else {
+            None
         };
         let (tx, rx) = mpsc::channel();
         self.compose_ai_rx = Some((self.photo_session_id, self.selected.clone(), rx));
-        self.compose.status_note =
-            Some(tr_format!("Generating {0} selection...", tr(kind.label())));
-        let model_manager = self.develop_state.model_manager.clone();
+        self.compose.status_note = Some(status);
+        let models = self.develop_state.model_manager.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let pixels = input.and_then(|frame| frame.finish()).or_else(|| {
+                base.map(|(w, h, bytes)| {
+                    (
+                        w,
+                        h,
+                        bytes.into_iter().map(|b| u16::from(b) * 257).collect(),
+                    )
+                })
+            });
+            let Some((w, h, rgba)) = pixels else {
+                let _ = tx.send(ComposeAiTaskResult::Unavailable(unavailable.into()));
+                ctx.request_repaint();
+                return;
+            };
+            let semantic = |target| {
+                rawr_ai::generate_semantic_mask_with_models(
+                    &rgba,
+                    w,
+                    h,
+                    target,
+                    AI_MASK_DIM,
+                    &models,
+                )
+            };
             let generated = match kind {
-                ComposeAiMaskKind::Subject => rawr_ai::generate_semantic_mask_with_models(
-                    &rgba16,
-                    w,
-                    h,
-                    AiMaskTarget::Subject,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
-                ComposeAiMaskKind::Sky => rawr_ai::generate_semantic_mask_with_models(
-                    &rgba16,
-                    w,
-                    h,
-                    AiMaskTarget::Sky,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
-                ComposeAiMaskKind::Depth => rawr_ai::generate_semantic_mask_with_models(
-                    &rgba16,
-                    w,
-                    h,
-                    AiMaskTarget::Depth,
-                    AI_MASK_DIM,
-                    &model_manager,
-                ),
+                ComposeAiMaskKind::Subject => semantic(AiMaskTarget::Subject),
+                ComposeAiMaskKind::Sky => semantic(AiMaskTarget::Sky),
+                ComposeAiMaskKind::Depth => semantic(AiMaskTarget::Depth),
                 ComposeAiMaskKind::PeopleFace => rawr_ai::generate_people_part_mask(
-                    &rgba16,
+                    &rgba,
                     w,
                     h,
                     PeopleMaskPart::FaceSkin,
                     AI_MASK_DIM,
-                    &model_manager,
+                    &models,
                 ),
             };
-            let mask = ComposeLayerMask::new(generated.width, generated.height, generated.alpha_r8);
-            let _ = tx.send(ComposeAiTaskResult::AiSelection {
-                kind,
-                mask,
-                engine_label: generated.engine_label,
-                elapsed_ms: generated.elapsed_ms,
-            });
+            let result = if kind == ComposeAiMaskKind::PeopleFace
+                && generated.alpha_r8.iter().all(|&a| a == 0)
+            {
+                ComposeAiTaskResult::Unavailable(
+                    tr("No distinct people detected in this photo.").into(),
+                )
+            } else {
+                let mask =
+                    ComposeLayerMask::new(generated.width, generated.height, generated.alpha_r8);
+                complete(mask, generated.engine_label, generated.elapsed_ms)
+            };
+            let _ = tx.send(result);
             ctx.request_repaint();
         });
     }

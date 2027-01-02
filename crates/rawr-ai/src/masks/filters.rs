@@ -477,19 +477,28 @@ pub(crate) fn box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f3
         }
     }
 
-    // Vertical pass using running sum.
-    for x in 0..w {
-        let mut sum = 0.0f32;
-        for dy in -r..=r {
-            let sy = dy.clamp(0, hi - 1) as usize;
-            sum += tmp[sy * w + x];
+    // Keep a running sum per column. Walking contiguous rows preserves the
+    // accumulation order without striding down 1024-wide maps for every channel.
+    let mut sums = vec![0.0f32; w];
+    let row = |y: isize| {
+        let start = y.clamp(0, hi - 1) as usize * w;
+        &tmp[start..start + w]
+    };
+    for dy in -r..=r {
+        for (sum, &v) in sums.iter_mut().zip(row(dy)) {
+            *sum += v;
         }
-        out[x] = sum * inv_win;
-        for y in 1..h {
-            let add_y = (y as isize + r).clamp(0, hi - 1) as usize;
-            let rem_y = (y as isize - r - 1).clamp(0, hi - 1) as usize;
-            sum += tmp[add_y * w + x] - tmp[rem_y * w + x];
-            out[y * w + x] = sum * inv_win;
+    }
+    for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+        if y != 0 {
+            let add = row(y as isize + r);
+            let remove = row(y as isize - r - 1);
+            for ((sum, &a), &b) in sums.iter_mut().zip(add).zip(remove) {
+                *sum += a - b;
+            }
+        }
+        for (pixel, &sum) in dst.iter_mut().zip(&sums) {
+            *pixel = sum * inv_win;
         }
     }
 

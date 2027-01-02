@@ -1,13 +1,17 @@
 use super::RawrApp;
 use super::types::{ActiveWorkerGuard, PendingExportPrep};
-use crate::export_dialog::{ExportJobTarget, ExportScope};
+use crate::export_dialog::{
+    ExportJobTarget, ExportScope, MultiCropPreviewItem, MultiCropPreviewResult,
+    MultiCropScopePreview, PREVIEW_MAX_EDGE, analyze_smart_focal_rgba8, analyze_smart_focal_rgba16,
+    rgba8_to_preview_color_image, rgba16_to_preview_color_image,
+};
 use crate::i18n::tr;
 use crate::library_view::WorkspaceMode;
 use egui::Context;
 use rawr_catalog::{CatalogEntry, load_sidecar_checked};
 use rawr_core::SidecarDocument;
 use rawr_decode::{DecodedImage, DecodedPixels};
-use rawr_export::{ExportSourceMetadata, extract_source_exif_bytes};
+use rawr_export::{ExportSourceMetadata, extract_source_exif_bytes, multi_crop_photo_key};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -30,6 +34,10 @@ impl RawrApp {
     }
 
     pub(super) fn open_export(&mut self, all: bool) {
+        if self.mode == WorkspaceMode::Astro && !all {
+            self.astro.export();
+            return;
+        }
         let scope = if all || (self.selected.is_none() && self.decoded.is_none()) {
             ExportScope::AllFiltered
         } else if self.mode == WorkspaceMode::Library && self.selected_paths.len() > 1 {
@@ -239,14 +247,229 @@ impl RawrApp {
                     .map(|img| img.metadata.display_name.clone())
             })
             .unwrap_or_default();
-        let Some(scope) = self.export.show_export_window_scoped(
+
+        let scope_preview = if self.export.open && self.export.multi_crop.enabled {
+            self.export.poll_multi_crop_preview(ctx);
+            let preview = self.resolve_multi_crop_scope_preview(&name);
+            self.ensure_multi_crop_preview_loaded(&preview, ctx);
+            Some(preview)
+        } else {
+            self.export.clear_multi_crop_inflight();
+            None
+        };
+
+        let Some(scope) = self.export.show_export_window_with_preview(
             ctx,
             &name,
             self.selected_paths.len(),
             self.entries.len(),
+            scope_preview.as_ref(),
         ) else {
             return;
         };
+        if self.export.check_delivery {
+            self.start_delivery_review(ctx, scope);
+            return;
+        }
+        self.enqueue_reviewed_export(ctx, scope);
+    }
+
+    fn resolve_multi_crop_scope_preview(&mut self, current_name: &str) -> MultiCropScopePreview {
+        let active_path = self.selected.as_deref();
+        let effective_scope =
+            if self.export.scope == ExportScope::Selected && self.selected_paths.len() <= 1 {
+                if !current_name.is_empty() {
+                    ExportScope::Current
+                } else {
+                    ExportScope::AllFiltered
+                }
+            } else {
+                self.export.scope
+            };
+        match effective_scope {
+            ExportScope::Current => {
+                self.export.clamp_multi_crop_preview_index(1);
+                let has_current =
+                    !current_name.is_empty() || self.selected.is_some() || self.decoded.is_some();
+                let current = has_current.then(|| MultiCropPreviewItem {
+                    photo_key: multi_crop_photo_key(active_path, current_name),
+                    display_name: current_name.to_owned(),
+                    path: self.selected.clone(),
+                    is_active_photo: true,
+                });
+                MultiCropScopePreview {
+                    total_photos: usize::from(has_current),
+                    current,
+                }
+            }
+            ExportScope::AllFiltered => {
+                let total = self.entries.len();
+                self.export.clamp_multi_crop_preview_index(total);
+                let idx = self.export.multi_crop_preview_index();
+                let current = self.entries.get(idx).map(|e| MultiCropPreviewItem {
+                    photo_key: multi_crop_photo_key(Some(&e.path), &e.file_name),
+                    display_name: e.file_name.clone(),
+                    path: Some(e.path.clone()),
+                    is_active_photo: active_path == Some(e.path.as_path()),
+                });
+                MultiCropScopePreview {
+                    total_photos: total,
+                    current,
+                }
+            }
+            ExportScope::Selected => {
+                let total = self.selected_paths.len();
+                self.export.clamp_multi_crop_preview_index(total);
+                let idx = self.export.multi_crop_preview_index();
+                let nth_entry = self
+                    .entries
+                    .iter()
+                    .filter(|e| self.selected_paths.contains(&e.path))
+                    .nth(idx);
+                let current = if let Some(e) = nth_entry {
+                    Some(MultiCropPreviewItem {
+                        photo_key: multi_crop_photo_key(Some(&e.path), &e.file_name),
+                        display_name: e.file_name.clone(),
+                        path: Some(e.path.clone()),
+                        is_active_photo: active_path == Some(e.path.as_path()),
+                    })
+                } else {
+                    self.ordered_selected_paths().get(idx).map(|p| {
+                        let display_name = p
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        MultiCropPreviewItem {
+                            photo_key: multi_crop_photo_key(Some(p), &display_name),
+                            display_name,
+                            path: Some(p.clone()),
+                            is_active_photo: active_path == Some(p.as_path()),
+                        }
+                    })
+                };
+                MultiCropScopePreview {
+                    total_photos: total,
+                    current,
+                }
+            }
+        }
+    }
+
+    fn ensure_multi_crop_preview_loaded(
+        &mut self,
+        scope_preview: &MultiCropScopePreview,
+        ctx: &Context,
+    ) {
+        let Some(item) = scope_preview.current.as_ref() else {
+            return;
+        };
+        let use_active_decoded = item.is_active_photo && self.decoded.is_some();
+        let request_key = if use_active_decoded {
+            let (dw, dh) = self
+                .decoded
+                .as_ref()
+                .map_or((0, 0), |d| (d.width, d.height));
+            // The same revision as the Compose base covers masks, anchors, undo and
+            // decode upgrades without hashing the recipe on every dialog frame.
+            format!(
+                "active:{}:{}:{dw}x{dh}:{}",
+                item.photo_key, self.photo_session_id, self.compose_base_revision
+            )
+        } else {
+            format!("thumb:{}", item.photo_key)
+        };
+
+        if !self.export.multi_crop_preview_needs_request(&request_key) {
+            return;
+        }
+
+        if use_active_decoded {
+            let full_dims = self.decoded.as_ref().map(|d| (d.width, d.height));
+            let Some(mask_input) = self.prepare_mask_input(PREVIEW_MAX_EDGE) else {
+                return;
+            };
+            let (generation, tx) = self
+                .export
+                .begin_multi_crop_preview_request(request_key.clone(), item.photo_key.clone());
+            let photo_key = item.photo_key.clone();
+            let ctx_bg = ctx.clone();
+            let worker_guard = ActiveWorkerGuard::acquire(&self.active_photo_workers);
+            rayon::spawn(move || {
+                let _worker_guard = worker_guard;
+                let (color_image, source_dims, source_dims_exact, smart_focal) =
+                    if let Some((pw, ph, rgba16)) = mask_input.finish() {
+                        let color_img =
+                            rgba16_to_preview_color_image(&rgba16, pw, ph, PREVIEW_MAX_EDGE);
+                        let focal = analyze_smart_focal_rgba16(&rgba16, pw, ph);
+                        let (dims, exact) = match full_dims {
+                            Some((fw, fh)) if fw > 0 && fh > 0 => (Some((fw, fh)), true),
+                            _ => (Some((pw, ph)), false),
+                        };
+                        (color_img, dims, exact, focal)
+                    } else {
+                        (None, full_dims, full_dims.is_some(), Default::default())
+                    };
+                let _ = tx.send(MultiCropPreviewResult {
+                    generation,
+                    request_key,
+                    photo_key,
+                    color_image,
+                    source_dims,
+                    source_dims_exact,
+                    smart_focal,
+                });
+                ctx_bg.request_repaint();
+            });
+        } else if let Some(path) = item.path.clone() {
+            let (generation, tx) = self
+                .export
+                .begin_multi_crop_preview_request(request_key.clone(), item.photo_key.clone());
+            let photo_key = item.photo_key.clone();
+            let thumb_cache = self.catalog.thumbnail_cache().clone();
+            let ctx_bg = ctx.clone();
+            let worker_guard = ActiveWorkerGuard::acquire(&self.active_photo_workers);
+            rayon::spawn(move || {
+                let _worker_guard = worker_guard;
+                let (color_image, source_dims, smart_focal) = if let Some(thumb) =
+                    thumb_cache.get_or_generate(&path, PREVIEW_MAX_EDGE)
+                {
+                    let color_img = rgba8_to_preview_color_image(
+                        &thumb.rgba,
+                        thumb.width,
+                        thumb.height,
+                        PREVIEW_MAX_EDGE,
+                    );
+                    let focal = analyze_smart_focal_rgba8(&thumb.rgba, thumb.width, thumb.height);
+                    (color_img, Some((thumb.width, thumb.height)), focal)
+                } else {
+                    (None, None, Default::default())
+                };
+                let _ = tx.send(MultiCropPreviewResult {
+                    generation,
+                    request_key,
+                    photo_key,
+                    color_image,
+                    source_dims,
+                    source_dims_exact: false,
+                    smart_focal,
+                });
+                ctx_bg.request_repaint();
+            });
+        }
+    }
+
+    pub(super) fn enqueue_reviewed_export(&mut self, ctx: &Context, scope: ExportScope) {
+        let name = self
+            .selected
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.decoded
+                    .as_ref()
+                    .map(|img| img.metadata.display_name.clone())
+            })
+            .unwrap_or_default();
         if scope == ExportScope::Current {
             let active_entry = self.selected.as_ref().and_then(|p| {
                 self.entries
@@ -299,17 +522,18 @@ impl RawrApp {
         }
         let entries_snapshot: Vec<CatalogEntry> = match scope {
             ExportScope::AllFiltered => self.entries.clone(),
-            ExportScope::Selected => self
-                .ordered_selected_paths()
-                .iter()
-                .filter_map(|p| {
-                    self.entries
-                        .iter()
-                        .find(|e| &e.path == p)
-                        .or_else(|| self.all.iter().find(|e| &e.path == p))
-                        .cloned()
-                })
-                .collect(),
+            ExportScope::Selected => {
+                // Preserve visible order, then hidden selections. Scan the catalog
+                // once even when thousands of photos are selected.
+                let mut seen = std::collections::HashSet::with_capacity(self.selected_paths.len());
+                self.entries
+                    .iter()
+                    .chain(&self.all)
+                    .filter(|e| self.selected_paths.contains(&e.path) && seen.insert(&e.path))
+                    .take(self.selected_paths.len())
+                    .cloned()
+                    .collect()
+            }
             ExportScope::Current => unreachable!(),
         };
         let active_path = self.selected.clone();
@@ -323,12 +547,13 @@ impl RawrApp {
         self.pending_export_prep = Some(PendingExportPrep {
             settings: self.export.settings.clone(),
             include_compose_layers: self.export.include_compose_layers,
+            multi_crop: self.export.snapshot_multi_crop_plan(),
             rx,
         });
         self.status_banner = Some(tr_format!("Preparing {0} photo(s) for export...", count));
         let ctx_bg = ctx.clone();
         let worker_guard = ActiveWorkerGuard::acquire(&self.active_photo_workers);
-        std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("rawr-export-prep".to_owned())
             .spawn(move || {
                 let _worker_guard = worker_guard;
@@ -390,7 +615,11 @@ impl RawrApp {
                 let _ = tx.send(jobs);
                 ctx_bg.request_repaint();
             })
-            .ok();
+            .is_err()
+        {
+            self.pending_export_prep = None;
+            self.error = Some(tr("Could not start export preparation.").to_owned());
+        }
     }
 
     pub(super) fn save_enhanced_dng_to_path(&mut self, out_path: &Path, ctx: &Context) {

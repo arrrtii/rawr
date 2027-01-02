@@ -46,6 +46,10 @@ pub enum GpuError {
     },
     #[error("GPU readback failed")]
     ReadbackFailed,
+    #[error(
+        "Develop mask '{0}' is missing or stale. Restore it, refresh it or detach its Compose link before exporting."
+    )]
+    InvalidMaskLink(String),
 }
 
 /// Converts [`GpuBackendPreference`] into `wgpu::Backends` flags.
@@ -154,6 +158,10 @@ pub struct OverlayOptions {
     pub focus_peaking: bool,
     pub visualize_spots: bool,
     pub selected_mask_overlay: Option<usize>,
+    /// Solid sRGB proofing background for the isolated mask.
+    pub mask_backdrop: Option<[u8; 3]>,
+    /// Private render pass for reading the exact evaluated mask in the alpha channel.
+    pub capture_mask: bool,
     pub show_hdr_visualization: bool,
 }
 
@@ -175,12 +183,24 @@ impl OverlayOptions {
         if self.show_hdr_visualization {
             f |= 32;
         }
+        if self.capture_mask {
+            f |= 128;
+        } else if self.mask_backdrop.is_some()
+            && self
+                .selected_mask_overlay
+                .is_some_and(|idx| idx < MAX_LOCAL_MASKS)
+        {
+            f |= 64;
+        }
         f
     }
 
     pub(crate) fn selected_mask_u32(self) -> u32 {
         match self.selected_mask_overlay {
-            Some(idx) if idx < MAX_LOCAL_MASKS => idx as u32,
+            Some(idx) if idx < MAX_LOCAL_MASKS => {
+                let [r, g, b] = self.mask_backdrop.unwrap_or_default();
+                u32::from_le_bytes([idx as u8, r, g, b])
+            }
             _ => 99,
         }
     }

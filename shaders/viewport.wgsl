@@ -103,8 +103,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let top_left = center - display_size * 0.5;
     let img_uv = (canvas_px - top_left) / max(display_size, vec2<f32>(1.0));
 
-    // Calibrated neutral studio matte (#333333) outside photo bounds
-    let bg = vec3<f32>(0.20, 0.20, 0.20);
+    // Match theme::BG_CANVAS (#272727) when the viewport covers the egui canvas.
+    let bg = vec3<f32>(39.0 / 255.0);
 
     if (img_uv.x < 0.0 || img_uv.x > 1.0 || img_uv.y < 0.0 || img_uv.y > 1.0) {
         // Subtle 1px darkroom border right around the photo edge

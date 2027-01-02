@@ -1,10 +1,12 @@
 //! Right-hand Library Inspector: EXIF summary, Metadata Presets, Description, Keywords, and Albums.
 
+use super::chrome::{pill, rail_frame, section_card};
 use super::quick_develop::render_quick_develop_section;
+use super::sidebar::sidebar_header;
 use super::{LibraryAction, LibraryViewState, format_file_size};
 use crate::i18n::tr;
 use crate::theme;
-use egui::{Align, Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
+use egui::{Align, CornerRadius, RichText, ScrollArea, Stroke, Vec2};
 use rawr_catalog::{Album, CatalogEntry, builtin_keyword_sets};
 use std::path::{Path, PathBuf};
 
@@ -44,68 +46,56 @@ pub fn render_library_right_panel(
         state.new_keyword_buf.clear();
     }
 
-    egui::Panel::right("rawr_library_metadata")
-        .default_size(264.0)
-        .size_range(220.0..=340.0)
-        .resizable(true)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BG_PANEL)
-                .inner_margin(Margin::same(10))
-                .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(tr("LIBRARY INSPECTOR"))
-                        .size(11.0)
-                        .strong()
-                        .color(theme::TEXT_MUTED),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .small_button("x")
-                        .on_hover_text(tr("Close Library Inspector panel"))
-                        .clicked()
-                    {
-                        action.toggle_metadata_panel = true;
-                    }
-                });
+    let floating = view_state.floating;
+    let draw = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr("LIBRARY INSPECTOR"))
+                    .size(11.0)
+                    .strong()
+                    .color(theme::TEXT_MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .small_button("x")
+                    .on_hover_text(tr("Close Library Inspector panel"))
+                    .clicked()
+                {
+                    action.toggle_metadata_panel = true;
+                }
             });
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
+        });
 
-            let Some(e) = entry else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(
-                        RichText::new(tr(
-                            "Select a photo for Quick Develop, EXIF, keywords, and albums.",
-                        ))
-                        .size(11.5)
-                        .color(theme::TEXT_MUTED),
-                    );
-                });
-                return;
-            };
+        let Some(e) = entry else {
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    RichText::new(tr(
+                        "Select a photo for Quick Develop, EXIF, keywords, and albums.",
+                    ))
+                    .size(11.5)
+                    .color(theme::TEXT_MUTED),
+                );
+            });
+            return;
+        };
 
-            let mut keywords = e.keywords.clone();
-            let mut commit_metadata = false;
+        let mut keywords = e.keywords.clone();
+        let mut commit_metadata = false;
 
-            ScrollArea::vertical()
-                .id_salt("rawr_metadata_inspector_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // -- QUICK DEVELOP ----------------------------------------
-                    egui::CollapsingHeader::new(
-                        RichText::new(tr("QUICK DEVELOP"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_PRIMARY),
-                    )
-                    .id_salt("rawr_library_quick_develop")
-                    .default_open(true)
-                    .show_unindented(ui, |ui| {
+        ScrollArea::vertical()
+            .id_salt("rawr_metadata_inspector_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                section_card(ui, |ui| {
+                    if sidebar_header(
+                        ui,
+                        "rawr_library_quick_develop",
+                        tr("QUICK DEVELOP"),
+                        true,
+                        |_| false,
+                    ) {
                         render_quick_develop_section(
                             ui,
                             e,
@@ -114,95 +104,66 @@ pub fn render_library_right_panel(
                             state.batch_denoise_status.as_deref(),
                             &mut action,
                         );
-                    });
+                    }
+                });
 
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(6.0);
+                inspector_card(ui, tr("METADATA & KEYWORDS"), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&e.file_name)
+                                .strong()
+                                .size(12.5)
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&e.file_name);
 
-                    // -- METADATA & KEYWORDS ----------------------------------
-                    ui.label(
-                        RichText::new(tr("METADATA & KEYWORDS"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    );
                     ui.add_space(4.0);
+                    meta_kv_row(ui, tr("Size"), &format_file_size(e.file_size));
+                    if let Some(date) = e.capture_date.as_deref()
+                        && !date.trim().is_empty()
+                    {
+                        meta_kv_row(ui, tr("Captured"), date);
+                    }
+                    if let Some(cam) = e.camera_model.as_deref()
+                        && !cam.trim().is_empty()
+                    {
+                        meta_kv_row(ui, tr("Camera"), cam);
+                    }
+                    if let Some(lens) = e.lens.as_deref()
+                        && !lens.trim().is_empty()
+                    {
+                        meta_kv_row(ui, tr("Lens"), lens);
+                    }
 
-                    // -- FILE & EXIF SUMMARY ----------------------------------
-                    egui::Frame::new()
-                        .fill(theme::BG_CANVAS)
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::same(8))
-                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&e.file_name)
-                                        .strong()
-                                        .size(12.5)
-                                        .color(Color32::WHITE),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(&e.file_name);
+                    let mut exposure_parts: Vec<String> = Vec::new();
+                    if let Some(iso) = e.iso {
+                        exposure_parts.push(format!("ISO {iso}"));
+                    }
+                    if let Some(ap) = e.aperture {
+                        exposure_parts.push(format!("f/{ap:.1}"));
+                    }
+                    if let Some(shutter) = e.shutter.as_deref()
+                        && !shutter.trim().is_empty()
+                    {
+                        exposure_parts.push(shutter.to_owned());
+                    }
+                    if let Some(focal) = e.focal_mm {
+                        exposure_parts.push(format!("{focal:.0}mm"));
+                    }
+                    if !exposure_parts.is_empty() {
+                        ui.add_space(3.0);
+                        ui.label(
+                            RichText::new(exposure_parts.join("  |  "))
+                                .monospace()
+                                .size(10.5)
+                                .color(theme::ACCENT_COPPER_TEXT),
+                        );
+                    }
+                });
 
-                            ui.add_space(4.0);
-                            meta_kv_row(ui, tr("Size"), &format_file_size(e.file_size));
-                            if let Some(date) = e.capture_date.as_deref()
-                                && !date.trim().is_empty()
-                            {
-                                meta_kv_row(ui, tr("Captured"), date);
-                            }
-                            if let Some(cam) = e.camera_model.as_deref()
-                                && !cam.trim().is_empty()
-                            {
-                                meta_kv_row(ui, tr("Camera"), cam);
-                            }
-                            if let Some(lens) = e.lens.as_deref()
-                                && !lens.trim().is_empty()
-                            {
-                                meta_kv_row(ui, tr("Lens"), lens);
-                            }
-
-                            let mut exposure_parts: Vec<String> = Vec::new();
-                            if let Some(iso) = e.iso {
-                                exposure_parts.push(format!("ISO {iso}"));
-                            }
-                            if let Some(ap) = e.aperture {
-                                exposure_parts.push(format!("f/{ap:.1}"));
-                            }
-                            if let Some(shutter) = e.shutter.as_deref()
-                                && !shutter.trim().is_empty()
-                            {
-                                exposure_parts.push(shutter.to_owned());
-                            }
-                            if let Some(focal) = e.focal_mm {
-                                exposure_parts.push(format!("{focal:.0}mm"));
-                            }
-                            if !exposure_parts.is_empty() {
-                                ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(exposure_parts.join("  |  "))
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(theme::ACCENT_INDIGO_HOVER),
-                                );
-                            }
-                        });
-
-                    ui.add_space(10.0);
-
-                    // -- METADATA PRESET --------------------------------------
-                    ui.label(
-                        RichText::new(tr("METADATA PRESET"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-
+                inspector_card(ui, tr("METADATA PRESET"), |ui| {
                     let has_meta_presets = !view_state.metadata_presets.is_empty();
                     if has_meta_presets
                         && view_state.selected_metadata_preset_idx
@@ -259,18 +220,8 @@ pub fn render_library_right_panel(
                         ui.add_space(2.0);
                         meta_kv_muted_row(ui, tr("Copyright"), copyright);
                     }
-
-                    ui.add_space(10.0);
-
-                    // -- TITLE & CAPTION --------------------------------------
-                    ui.label(
-                        RichText::new(tr("DESCRIPTION"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-
+                });
+                inspector_card(ui, tr("DESCRIPTION"), |ui| {
                     let title_dirty = clean_optional_text(&state.title_buf)
                         != clean_optional_text(e.title.as_deref().unwrap_or(""));
                     let caption_dirty = clean_optional_text(&state.caption_buf)
@@ -318,20 +269,8 @@ pub fn render_library_right_panel(
                             commit_metadata = true;
                         }
                     });
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
-                    // -- KEYWORDS ---------------------------------------------
-                    ui.label(
-                        RichText::new(tr("KEYWORDS"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-
+                });
+                inspector_card(ui, tr("KEYWORDS"), |ui| {
                     if keywords.is_empty() {
                         ui.label(
                             RichText::new(tr("No keywords yet"))
@@ -349,7 +288,7 @@ pub fn render_library_right_panel(
                                         .size(11.0)
                                         .color(theme::TEXT_PRIMARY),
                                 )
-                                .fill(theme::BG_SURFACE)
+                                .fill(theme::BG_CONTROL)
                                 .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
                                 .corner_radius(CornerRadius::same(10));
                                 if ui
@@ -392,17 +331,8 @@ pub fn render_library_right_panel(
                             }
                         }
                     });
-
-                    // -- KEYWORD SETS (9-slot quick-tagger) -------------------
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(tr("KEYWORD SETS"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-
+                });
+                inspector_card(ui, tr("KEYWORD SETS"), |ui| {
                     let keyword_sets = builtin_keyword_sets();
                     if !keyword_sets.is_empty() {
                         if state.active_keyword_set_idx >= keyword_sets.len() {
@@ -437,29 +367,7 @@ pub fn render_library_right_panel(
                                         slot.rsplit('>').next().map(str::trim).unwrap_or(slot);
                                     let already_tagged =
                                         keywords.iter().any(|k| k.eq_ignore_ascii_case(slot));
-                                    let btn = egui::Button::new(
-                                        RichText::new(short_label).size(9.5).color(
-                                            if already_tagged {
-                                                Color32::WHITE
-                                            } else {
-                                                theme::TEXT_PRIMARY
-                                            },
-                                        ),
-                                    )
-                                    .truncate()
-                                    .fill(if already_tagged {
-                                        theme::ACCENT_INDIGO.gamma_multiply(0.45)
-                                    } else {
-                                        theme::BG_SURFACE
-                                    })
-                                    .stroke(Stroke::new(
-                                        1.0,
-                                        if already_tagged {
-                                            theme::ACCENT_INDIGO
-                                        } else {
-                                            theme::BORDER_HAIRLINE
-                                        },
-                                    ));
+                                    let btn = pill(short_label, already_tagged).truncate();
                                     if ui
                                         .add_sized([slot_w, 22.0], btn)
                                         .on_hover_text(tr_format!(
@@ -477,20 +385,8 @@ pub fn render_library_right_panel(
                                 }
                             });
                     }
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    ui.add_space(8.0);
-
-                    // -- ALBUMS MEMBERSHIP ------------------------------------
-                    ui.label(
-                        RichText::new(tr("ALBUMS"))
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT_MUTED),
-                    );
-                    ui.add_space(4.0);
-
+                });
+                inspector_card(ui, tr("ALBUMS"), |ui| {
                     if albums.is_empty() {
                         ui.label(
                             RichText::new(tr("No albums created yet"))
@@ -512,18 +408,47 @@ pub fn render_library_right_panel(
                         }
                     }
                 });
+            });
 
-            if commit_metadata {
-                action.update_metadata = Some((
-                    e.path.clone(),
-                    clean_optional_text(&state.title_buf),
-                    clean_optional_text(&state.caption_buf),
-                    keywords,
-                ));
-            }
-        });
+        if commit_metadata {
+            action.update_metadata = Some((
+                e.path.clone(),
+                clean_optional_text(&state.title_buf),
+                clean_optional_text(&state.caption_buf),
+                keywords,
+            ));
+        }
+    };
+    if floating {
+        egui::Window::new(tr("Photo details"))
+            .id(egui::Id::unique("floating_library"))
+            .default_size(egui::vec2(270., 570.))
+            .min_width(220.)
+            .show(ui.ctx(), draw);
+    } else {
+        egui::Panel::right("rawr_library_metadata")
+            .default_size(264.0)
+            .size_range(220.0..=340.0)
+            .resizable(true)
+            .show_separator_line(false)
+            .frame(rail_frame())
+            .show(ui, draw);
+    }
 
     action
+}
+
+fn inspector_card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    section_card(ui, |ui| {
+        ui.label(
+            RichText::new(title)
+                .size(11.0)
+                .strong()
+                .color(theme::TEXT_PRIMARY),
+        );
+        ui.add_space(2.0);
+        body(ui);
+    });
 }
 
 fn meta_kv_row(ui: &mut egui::Ui, label: &str, value: &str) {

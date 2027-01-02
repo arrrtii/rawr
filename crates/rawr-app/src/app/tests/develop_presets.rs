@@ -320,6 +320,42 @@ version = 0,
 }
 
 #[test]
+fn color_anchor_pick_history_and_temporary_bypass() {
+    test_app("color_anchor_pick", |app, folder| {
+        let ctx = Context::default();
+        let path = folder.join("color.png");
+        image::RgbImage::from_pixel(48, 48, image::Rgb([180u8, 58, 24]))
+            .save(&path)
+            .unwrap();
+        app.open(folder.to_owned(), &ctx);
+        app.set_mode(WorkspaceMode::Develop, &ctx);
+        app.decoded = Some(Arc::new(DecodeChain::new().decode_path(&path).unwrap()));
+        app.canvas.tool = ActiveCanvasTool::ColorAnchorPicker;
+        app.overlays.show_clipping = true;
+        let pick = CanvasAction::PickColorAnchor { uv: [0.25, 0.6] };
+        app.handle_canvas_action(pick.clone(), &ctx);
+        assert!(app.recipe.color_anchors.is_empty());
+        app.overlays.show_clipping = false;
+        app.handle_canvas_action(pick, &ctx);
+        let anchors = &app.recipe.color_anchors;
+        assert_eq!(anchors.len(), 1);
+        assert_eq!(anchors[0].source_uv, [0.25, 0.6]);
+        assert!(anchors[0].target_rgb[0] > anchors[0].target_rgb[1]);
+        assert_eq!(load_sidecar(&path).active_recipe().color_anchors, *anchors);
+        assert_eq!(app.canvas.tool, ActiveCanvasTool::PanZoom);
+        app.develop_state.bypass = Some("COLOR_ANCHORS");
+        let preview = preview_recipe(&app.recipe, &app.develop_state, app.canvas.tool).unwrap();
+        assert!(preview.color_anchors.is_empty());
+        assert_eq!(app.recipe.color_anchors.len(), 1);
+        app.develop_state.bypass = None;
+        app.undo_redo(false);
+        assert!(app.recipe.color_anchors.is_empty());
+        app.undo_redo(true);
+        assert_eq!(app.recipe.color_anchors.len(), 1);
+    });
+}
+
+#[test]
 fn develop_power_point_color_lens_blur_guided_upright_reference_and_hdr() {
     test_app("develop_power", |app, folder| {
         let ctx = Context::default();

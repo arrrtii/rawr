@@ -79,7 +79,7 @@ impl RawrApp {
             return;
         };
 
-        if self.relocation_busy() {
+        if self.relocation_busy() || self.pending_brush_save.is_some() {
             self.pending_ai_commit = Some(DeferredAiLayerCommit {
                 session_id: self.photo_session_id,
                 target_path: self.selected.clone(),
@@ -275,14 +275,35 @@ impl RawrApp {
             loop {
                 match job.rx.try_recv() {
                     Ok(AiJobMsg::Progress(label)) => {
-                        job.label = label;
+                        if !job
+                            .cancel_flag
+                            .as_ref()
+                            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            job.label = label;
+                        }
                     }
                     Ok(AiJobMsg::Cancelled) => {
                         finished_ai = Some((sid, target_path, Ok(None)));
                         break;
                     }
                     Ok(AiJobMsg::Done(Ok(result))) => {
-                        finished_ai = Some((sid, target_path, Ok(Some(result))));
+                        // Cancel can race a completed detector waiting in the channel.
+                        let discard =
+                            job.cancel_flag.as_ref().is_some_and(|flag| {
+                                flag.load(std::sync::atomic::Ordering::Acquire)
+                            }) && matches!(
+                                result,
+                                AiJobResult::Mask { .. }
+                                    | AiJobResult::LiveMask(_)
+                                    | AiJobResult::DetectedPeople { .. }
+                                    | AiJobResult::AutoRetouchBatch { .. }
+                                    | AiJobResult::RecomputedMasks { .. }
+                                    | AiJobResult::AutoBlemishSpots { .. }
+                                    | AiJobResult::LensBlurDepth(_)
+                                    | AiJobResult::RelightDepth(_)
+                            );
+                        finished_ai = Some((sid, target_path, Ok((!discard).then_some(result))));
                         break;
                     }
                     Ok(AiJobMsg::Done(Err(e))) => {
@@ -303,24 +324,39 @@ impl RawrApp {
         }
         if let Some((sid, target_path, outcome)) = finished_ai {
             self.pending_ai = None;
+            let queued_prompt = self.queued_object_prompt.take();
             if sid == self.photo_session_id && target_path == self.selected {
                 match outcome {
                     Ok(None) => {
                         self.error = None;
-                        self.status_banner = Some(tr("AI Denoise cancelled.").to_owned());
+                        self.status_banner = Some(tr("Cancelled").to_owned());
                     }
+                    Ok(Some(AiJobResult::LiveMask(result))) => self.finish_live_capture(*result),
+                    Ok(Some(AiJobResult::Matte(result))) => self.finish_matting(*result, ctx),
                     Ok(Some(AiJobResult::Mask {
                         generated,
                         custom_name,
                         source,
                         replace_mask_id,
                     })) => {
-                        self.apply_generated_ai_mask_with_source(
-                            generated,
-                            custom_name.as_deref(),
-                            source,
-                            replace_mask_id.as_deref(),
-                        );
+                        if let Some(prompt) = queued_prompt
+                            && matches!(
+                                source,
+                                Some(
+                                    rawr_core::AiMaskSource::ObjectPrompt { .. }
+                                        | rawr_core::AiMaskSource::ObjectBox { .. }
+                                )
+                            )
+                        {
+                            self.run_object_prompt(prompt, replace_mask_id, ctx);
+                        } else {
+                            self.apply_generated_ai_mask_with_source(
+                                generated,
+                                custom_name.as_deref(),
+                                source,
+                                replace_mask_id.as_deref(),
+                            );
+                        }
                     }
                     Ok(Some(AiJobResult::AutoRetouchBatch {
                         preset_name,
@@ -343,10 +379,15 @@ impl RawrApp {
                         self.apply_detected_portrait_people(people, silent, ctx);
                     }
                     Ok(Some(AiJobResult::RecomputedMasks {
+                        request,
                         updates,
                         elapsed_ms,
                     })) => {
-                        self.apply_recomputed_ai_masks(updates, elapsed_ms);
+                        if request == self.mask_refresh() {
+                            self.apply_recomputed_ai_masks(updates, elapsed_ms);
+                        } else {
+                            self.status_banner = Some(tr("Cancelled").to_owned());
+                        }
                     }
                     Ok(Some(AiJobResult::AutoBlemishSpots { spots, elapsed_ms })) => {
                         self.apply_auto_blemish_spots(spots, elapsed_ms);
@@ -375,6 +416,9 @@ impl RawrApp {
                     }
                     Ok(Some(AiJobResult::LensBlurDepth(generated))) => {
                         self.apply_lens_blur_depth(generated);
+                    }
+                    Ok(Some(AiJobResult::RelightDepth(result))) => {
+                        self.finish_relight(*result, ctx);
                     }
                     Ok(Some(AiJobResult::Inpainted {
                         image: inpainted,
@@ -624,6 +668,10 @@ impl RawrApp {
             self.compose_ai_rx = None;
             if sid == self.photo_session_id && target_path == self.selected {
                 match outcome {
+                    Ok(ComposeAiTaskResult::Unavailable(reason)) => {
+                        self.compose.status_note = Some(reason.clone());
+                        self.status_banner = Some(reason);
+                    }
                     Ok(ComposeAiTaskResult::LayerMask {
                         layer_id,
                         kind,

@@ -9,6 +9,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::warn;
 
+pub(crate) fn display_u16(bits: u16) -> u16 {
+    let v = half::f16::from_bits(bits).to_f32();
+    if v.is_finite() {
+        (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+    } else {
+        0
+    }
+}
+
 impl RawrGpuPipeline {
     fn dispatch_followup_histogram(&mut self, device: &wgpu::Device) -> bool {
         let Some(queue) = self.last_queue.clone() else {
@@ -234,6 +243,20 @@ impl RawrGpuPipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Option<(u32, u32, Vec<u16>)> {
+        self.readback_rows(device, queue, 4, |row, halves| {
+            for (dst, &bits) in row.iter_mut().zip(halves) {
+                *dst = display_u16(bits);
+            }
+        })
+    }
+
+    pub(crate) fn readback_rows<T: Send + Clone + Default>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        channels: usize,
+        convert: impl Fn(&mut [T], &[u16]) + Sync,
+    ) -> Option<(u32, u32, Vec<T>)> {
         let img = self.loaded.as_ref()?;
         let width = img.width;
         let height = img.height;
@@ -267,9 +290,9 @@ impl RawrGpuPipeline {
             mapped_at_creation: false,
         });
 
-        let row_u16 = (width as usize).checked_mul(4)?;
-        let total_u16 = row_u16.checked_mul(height as usize)?;
-        let mut out = vec![0u16; total_u16];
+        let row_samples = (width as usize).checked_mul(channels)?;
+        let total_samples = row_samples.checked_mul(height as usize)?;
+        let mut out = vec![T::default(); total_samples];
 
         let stride = padded_row_bytes as usize;
         let row_len = unpadded_row_bytes as usize;
@@ -324,23 +347,15 @@ impl RawrGpuPipeline {
             {
                 let view = slice.get_mapped_range().ok()?;
                 let raw_bytes: &[u8] = &view;
-                let dst_start = (y as usize) * row_u16;
-                let dst_end = dst_start + (strip_h as usize) * row_u16;
+                let dst_start = (y as usize) * row_samples;
+                let dst_end = dst_start + (strip_h as usize) * row_samples;
                 out[dst_start..dst_end]
-                    .par_chunks_exact_mut(row_u16)
+                    .par_chunks_exact_mut(row_samples)
                     .enumerate()
                     .for_each(|(local_y, dst_row)| {
                         let row = &raw_bytes[local_y * stride..local_y * stride + row_len];
                         let halves: &[u16] = bytemuck::cast_slice(row);
-                        for (dst, &bits) in dst_row.iter_mut().zip(halves) {
-                            let v = half::f16::from_bits(bits).to_f32();
-                            let clamped = if v.is_finite() {
-                                v.clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            *dst = (clamped * 65535.0 + 0.5) as u16;
-                        }
+                        convert(dst_row, halves);
                     });
             }
             staging.unmap();
@@ -425,6 +440,64 @@ impl RawrGpuPipeline {
         decoded: &DecodedImage,
         recipe: &EditRecipe,
     ) -> Result<(u32, u32, Vec<u16>), GpuError> {
+        self.render_decoded_at_size(device, queue, decoded, recipe, None)
+    }
+
+    /// Render a reduced working copy for comparison, with the same transforms as export.
+    pub fn try_render_preview_rgba16_srgb(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        decoded: &DecodedImage,
+        recipe: &EditRecipe,
+    ) -> Result<(u32, u32, Vec<u16>), GpuError> {
+        self.try_render_analysis_rgba16_srgb(device, queue, decoded, recipe, 640)
+    }
+
+    /// Render a working copy for analysis, preserving the geometry and color
+    /// transforms used for export. The long edge is capped at 4096 pixels.
+    pub fn try_render_analysis_rgba16_srgb(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        decoded: &DecodedImage,
+        recipe: &EditRecipe,
+        max_edge: u32,
+    ) -> Result<(u32, u32, Vec<u16>), GpuError> {
+        self.render_decoded_at_size(
+            device,
+            queue,
+            decoded,
+            recipe,
+            Some(max_edge.clamp(1, 4096)),
+        )
+    }
+
+    /// Matting gets a fresh, overlay-free render independent of viewport zoom and proxy mode.
+    pub fn render_matting_input(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        decoded: &DecodedImage,
+        recipe: &EditRecipe,
+    ) -> Result<(u32, u32, Vec<u16>), GpuError> {
+        self.render_decoded_at_size(
+            device,
+            queue,
+            decoded,
+            recipe,
+            Some(rawr_core::MAX_MATTE_DIM),
+        )
+    }
+
+    fn render_decoded_at_size(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        decoded: &DecodedImage,
+        recipe: &EditRecipe,
+        working_limit: Option<u32>,
+    ) -> Result<(u32, u32, Vec<u16>), GpuError> {
         let max_dim = device.limits().max_texture_dimension_2d;
         Self::validate_full_res_decoded_for_limit(decoded, max_dim)?;
 
@@ -468,8 +541,7 @@ impl RawrGpuPipeline {
         };
         self.set_cube_lut(device, queue, lut.as_ref());
 
-        // Exports, Print, Book, Slideshow, and AI Readback ALWAYS run at full native sensor resolution
-        // without allocating a lazy `before_tex`.
+        // Only explicit preview and matting requests set a limit. Never allocate a lazy `before_tex`.
         let saved_compare = self.compare_mode;
         self.compare_mode = CompareMode::After;
         self.load_decoded_image_with_proxy_limit(
@@ -478,7 +550,7 @@ impl RawrGpuPipeline {
             decoded,
             recipe,
             OverlayOptions::default(),
-            None,
+            working_limit,
         );
         self.compare_mode = saved_compare;
         self.poll_histogram(device, true);

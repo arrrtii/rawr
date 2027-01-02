@@ -56,6 +56,7 @@ pub enum MacMenuCommand {
     // Help
     ToggleShortcuts = 501,
     ShowQuickStart = 502,
+    CheckUpdates = 503,
 }
 
 impl MacMenuCommand {
@@ -112,6 +113,7 @@ impl MacMenuCommand {
 
             501 => Some(Self::ToggleShortcuts),
             502 => Some(Self::ShowQuickStart),
+            503 => Some(Self::CheckUpdates),
             _ => None,
         }
     }

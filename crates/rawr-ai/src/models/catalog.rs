@@ -14,6 +14,20 @@ use tracing::info;
 impl ModelManager {
     /// Returns the catalog of supported opt-in local ONNX models for the given [`ModelTier`].
     pub fn catalog_for_tier(tier: ModelTier) -> Vec<ModelSpec> {
+        let matte = ModelSpec {
+            kind: AiModelKind::SubjectMatting,
+            tier,
+            name: "ViTMatte Small".to_owned(),
+            filename: "vitmatte_small.onnx".to_owned(),
+            approx_size_mb: 104,
+            description: "Refine hair and fur".to_owned(),
+            download_url: "https://huggingface.co/Xenova/vitmatte-small-composition-1k/resolve/6bc1297f6140f055a227b6d2cfe8c093281f35d2/onnx/model.onnx".to_owned(),
+            input_width: 512,
+            input_height: 512,
+            recommended_tile_size: 512,
+            normalization: InputNormalization::SignedUnit,
+            license: "Apache-2.0".to_owned(),
+        };
         match tier {
             ModelTier::Standard => vec![
                 ModelSpec {
@@ -177,6 +191,7 @@ impl ModelManager {
                     normalization: InputNormalization::UnitRange,
                     license: "BSD-3-Clause".to_owned(),
                 },
+                matte,
             ],
             ModelTier::NvidiaCuda => vec![
                 ModelSpec {
@@ -341,6 +356,7 @@ impl ModelManager {
                     normalization: InputNormalization::UnitRange,
                     license: "BSD-3-Clause".to_owned(),
                 },
+                matte,
             ],
         }
     }

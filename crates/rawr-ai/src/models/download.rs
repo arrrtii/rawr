@@ -2,7 +2,7 @@
 //! and atomic file replacement helpers.
 
 use super::{AiError, AiModelKind, DenoiseModelId, DownloadProgress, ModelManager, ModelTier};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,6 +34,8 @@ impl ModelManager {
 
         let agent = ureq::Agent::new_with_config(
             ureq::config::Config::builder()
+                .https_only(true)
+                .max_redirects(5)
                 .timeout_connect(Some(Duration::from_secs(30)))
                 .timeout_recv_response(Some(Duration::from_secs(60)))
                 .timeout_per_read(Some(Duration::from_secs(60)))
@@ -54,7 +56,19 @@ impl ModelManager {
             validate_download_content_type(content_type, display_name)?;
         }
 
+        let max_bytes: u64 = if kind == AiModelKind::SubjectMatting {
+            256 * 1024 * 1024
+        } else {
+            16 * 1024 * 1024 * 1024
+        };
         let total_bytes = response.body().content_length();
+        if let Some(expected) = total_bytes
+            && expected > max_bytes
+        {
+            return Err(AiError::InvalidModel(format!(
+                "Download for {display_name} exceeds maximum allowed size ({expected} > {max_bytes} bytes)"
+            )));
+        }
         on_progress(DownloadProgress {
             kind,
             tier,
@@ -64,7 +78,10 @@ impl ModelManager {
         });
 
         let mut reader = response.into_body().into_reader();
-        let file = File::create(&part_path)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_path)?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         let mut buf = vec![0u8; 64 * 1024];
         let mut header_bytes = Vec::with_capacity(64);
@@ -88,8 +105,13 @@ impl ModelManager {
                     header_bytes.extend_from_slice(&buf[..take]);
                 }
 
+                bytes_downloaded = bytes_downloaded.saturating_add(n as u64);
+                if bytes_downloaded > max_bytes {
+                    return Err(AiError::InvalidModel(format!(
+                        "Download for {display_name} exceeded maximum allowed size ({max_bytes} bytes)"
+                    )));
+                }
                 writer.write_all(&buf[..n])?;
-                bytes_downloaded += n as u64;
 
                 if bytes_downloaded.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES {
                     last_reported = bytes_downloaded;
@@ -108,10 +130,12 @@ impl ModelManager {
             }
 
             writer.flush()?;
+            let inner = writer
+                .into_inner()
+                .map_err(|e| AiError::Io(e.into_error()))?;
+            inner.sync_all()?;
             Ok(())
         })();
-
-        drop(writer);
 
         if let Err(err) = stream_result {
             let _ = fs::remove_file(&part_path);
@@ -141,6 +165,22 @@ impl ModelManager {
         {
             let _ = fs::remove_file(&part_path);
             return Err(err);
+        }
+
+        if kind == AiModelKind::SubjectMatting {
+            const EXPECTED: [u8; 32] = [
+                191, 40, 210, 224, 190, 44, 7, 50, 134, 232, 141, 96, 173, 100, 157, 113, 35, 218,
+                39, 73, 162, 217, 145, 51, 253, 16, 152, 213, 136, 126, 2, 37,
+            ];
+            let result = rawr_platform::file_sha256_cancellable(&part_path, cancel);
+            if !matches!(result, Ok(Some(EXPECTED))) {
+                let _ = fs::remove_file(&part_path);
+                return Err(match result {
+                    Err(e) => AiError::Io(e),
+                    Ok(None) => AiError::Cancelled,
+                    _ => AiError::InvalidModel("ViTMatte download checksum mismatch".into()),
+                });
+            }
         }
 
         if bytes_downloaded != last_reported {
@@ -189,6 +229,8 @@ impl ModelManager {
 
         let agent = ureq::Agent::new_with_config(
             ureq::config::Config::builder()
+                .https_only(true)
+                .max_redirects(5)
                 .timeout_connect(Some(Duration::from_secs(30)))
                 .timeout_recv_response(Some(Duration::from_secs(60)))
                 .timeout_per_read(Some(Duration::from_secs(60)))
@@ -223,11 +265,22 @@ impl ModelManager {
             }
         }
 
+        const MAX_STAGED_DOWNLOAD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
         let total_bytes = response.body().content_length();
+        if let Some(expected) = total_bytes
+            && expected > MAX_STAGED_DOWNLOAD_BYTES
+        {
+            return Err(AiError::InvalidModel(format!(
+                "Download for {display_name} exceeds maximum allowed size ({expected} > {MAX_STAGED_DOWNLOAD_BYTES} bytes)"
+            )));
+        }
         on_progress(0, total_bytes);
 
         let mut reader = response.into_body().into_reader();
-        let file = File::create(&part_path)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part_path)?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
         let mut buf = vec![0u8; 64 * 1024];
         let mut header_bytes = Vec::with_capacity(64);
@@ -248,8 +301,13 @@ impl ModelManager {
                     let take = (64 - header_bytes.len()).min(n);
                     header_bytes.extend_from_slice(&buf[..take]);
                 }
+                bytes_downloaded = bytes_downloaded.saturating_add(n as u64);
+                if bytes_downloaded > MAX_STAGED_DOWNLOAD_BYTES {
+                    return Err(AiError::InvalidModel(format!(
+                        "Download for {display_name} exceeded maximum allowed size ({MAX_STAGED_DOWNLOAD_BYTES} bytes)"
+                    )));
+                }
                 writer.write_all(&buf[..n])?;
-                bytes_downloaded += n as u64;
                 if bytes_downloaded.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES {
                     last_reported = bytes_downloaded;
                     on_progress(bytes_downloaded, total_bytes);

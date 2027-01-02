@@ -1,7 +1,7 @@
 //! Edit tab optics sections: Lens Blur (AI depth-of-field bokeh) and
 //! Lens Corrections (Lensfun / embedded RAW / Adobe `.lcp` profiles and manual overrides).
 
-use super::sections::{develop_accordion, draw_inline_pill, studio_section, subsection_label};
+use super::sections::{draw_inline_pill, studio_section, subsection_label};
 use super::state::{ActiveCanvasTool, DevelopPanelOutput, DevelopPanelState};
 use crate::i18n::tr;
 use crate::theme;
@@ -21,12 +21,13 @@ pub(super) fn render_lens_blur_section(
     // 6b. LENS BLUR
     let lens_blur_open =
         recipe.lens_blur.enabled || *active_tool == ActiveCanvasTool::LensBlurFocusPicker;
-    develop_accordion(
+    if studio_section(
         ui,
         state,
         "LENS_BLUR",
         tr("Lens Blur"),
         lens_blur_open,
+        Some(recipe.lens_blur != Default::default()),
         |ui, state| {
             ui.horizontal(|ui| {
                 if ui
@@ -187,7 +188,11 @@ pub(super) fn render_lens_blur_section(
                 out.committed = true;
             }
         },
-    );
+    ) {
+        recipe.lens_blur = Default::default();
+        out.changed = true;
+        out.committed = true;
+    }
 }
 
 pub(super) fn render_lens_corrections_section(

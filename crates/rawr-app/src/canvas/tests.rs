@@ -1,4 +1,5 @@
-use super::gestures::{crop_hit, draw_mask, resize_crop};
+use super::brush::BrushStroke;
+use super::gestures::{crop_hit, resize_crop};
 use super::overlays::paint_photo_info;
 use super::types::{ImageRect, MAX_BRUSH_DABS};
 use super::*;
@@ -7,56 +8,69 @@ use egui::{PointerButton, Pos2, Shape, pos2};
 use rawr_core::{BrushDab, LocalMask, MaskCombineOp, PointColorSwatch, SubMask};
 
 #[test]
-fn photo_info_draws_paired_shadows_and_falls_back_to_filename() {
+fn photo_info_keeps_exposure_and_zoom_visible_in_a_bottom_center_pill() {
     let ctx = egui::Context::default();
-    let rect = Rect::from_min_size(pos2(40., 50.), vec2(280., 200.));
+    let rect = Rect::from_min_size(pos2(40., 50.), vec2(320., 200.));
     let render = |meta: &PhotoMetadata| {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            paint_photo_info(ui.painter(), rect, meta)
+            paint_photo_info(ui.painter(), rect, meta, 0.375)
         });
         output.textures_delta.clear();
-        output
+        let pill = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == Color32::from_rgba_unmultiplied(18, 19, 22, 224) => {
+                    Some(r)
+                }
+                _ => None,
+            })
+            .expect("glass HUD");
+        assert_eq!(pill.stroke.color, crate::theme::BORDER_HAIRLINE);
+        assert!(rect.contains_rect(pill.rect));
+        assert_eq!(pill.rect.center().x, rect.center().x);
+        assert_eq!(pill.rect.bottom(), rect.bottom() - 12.);
+        let bounds = pill.rect;
+        let texts = output
             .shapes
             .into_iter()
             .filter_map(|s| match s.shape {
-                Shape::Text(t) => Some(t),
+                Shape::Text(t) => {
+                    assert!(bounds.contains_rect(t.galley.rect.translate(t.pos.to_vec2())));
+                    Some(t)
+                }
                 _ => None,
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        let zoom = texts.last().unwrap();
+        assert_eq!(zoom.galley.text(), "38%");
+        assert_eq!(zoom.fallback_color, crate::theme::ACCENT_COPPER);
+        texts
     };
     let mut meta = PhotoMetadata {
         display_name: "studio.raw".into(),
-        width: 6816,
-        height: 4549,
         shutter_speed: Some("1/125".into()),
         aperture: Some(2.8),
         iso: Some(6400),
-        focal_length_mm: Some(50.),
         ..Default::default()
     };
-    let lines = render(&meta);
-    assert_eq!(lines.len(), 6);
-    assert_eq!(lines[1].pos, rect.left_top() + vec2(14., 12.));
-    for ([shadow, text], (label, gray)) in lines.as_chunks::<2>().0.iter().zip([
-        ("1/125 at f / 2.8", 242),
-        ("ISO 6400   50 mm", 226),
-        ("6816 x 4549", 214),
-    ]) {
-        assert_eq!(shadow.pos, text.pos + vec2(1., 1.));
-        assert_eq!(shadow.fallback_color, Color32::from_black_alpha(190));
-        assert_eq!(text.fallback_color, Color32::from_gray(gray));
-        assert_eq!(text.galley.text(), label);
-    }
+    let texts = render(&meta);
+    assert_eq!(texts.len(), 3);
+    assert_eq!(texts[0].galley.text(), "studio.raw");
+    assert!(!texts[0].galley.elided);
+    assert_eq!(
+        texts[1].galley.text(),
+        "  ·  f/2.8  ·  1/125  ·  ISO 6400  ·  "
+    );
+    meta.display_name = "studio.raw".repeat(60);
+    let long = render(&meta);
+    assert!(long[0].galley.elided);
+    assert_eq!(long[1].galley.text(), texts[1].galley.text());
     meta.shutter_speed = None;
     meta.aperture = None;
     meta.iso = None;
-    meta.focal_length_mm = None;
-    meta.display_name = "studio.raw".repeat(60);
-    let lines = render(&meta);
-    assert_eq!(lines.len(), 4);
-    assert_eq!(lines[1].galley.text(), meta.display_name);
-    assert!(lines[1].galley.elided);
-    assert!(lines[1].galley.size().x <= rect.width() - 28.0);
+    let bare = render(&meta);
+    assert_eq!(bare[1].galley.text(), "  ·  ");
 }
 
 #[test]
@@ -96,24 +110,9 @@ fn fast_brush_moves_fill_gaps_without_joining_separate_strokes() {
         feather: 0.5,
         flow: 0.8,
     };
-    assert!(draw_mask(
-        &mut recipe,
-        tool,
-        1,
-        [0.1, 0.5],
-        [0.8, 0.5],
-        image,
-        true
-    ));
-    assert!(draw_mask(
-        &mut recipe,
-        tool,
-        1,
-        [0.2, 0.1],
-        [0.2, 0.1],
-        image,
-        true
-    ));
+    let mut stroke = BrushStroke::begin(&mut recipe, tool, 1, [0.1, 0.5]).unwrap();
+    assert!(stroke.advance(&mut recipe, image, [0.8, 0.5]));
+    assert!(BrushStroke::begin(&mut recipe, tool, 1, [0.2, 0.1]).is_some());
     let parts = &recipe.masks[0].sub_masks;
     assert_eq!(parts[0], brush);
     let SubMask::Brush { dabs, .. } = &parts[1] else {
@@ -539,6 +538,14 @@ fn guided_upright_ai_object_box_and_pickers_emit_actions_headless() {
     let (_, act, _) = frame(Tool::PointColorPicker, vec![button(p, false)]);
     assert!(matches!(act, Some(CanvasAction::PickPointColor { .. })));
 
+    frame(Tool::ColorAnchorPicker, vec![]);
+    frame(
+        Tool::ColorAnchorPicker,
+        vec![Event::PointerMoved(p), button(p, true)],
+    );
+    let (_, act, _) = frame(Tool::ColorAnchorPicker, vec![button(p, false)]);
+    assert!(matches!(act, Some(CanvasAction::PickColorAnchor { .. })));
+
     // 2. LensBlurFocusPicker click emits PickLensBlurFocus
     frame(Tool::LensBlurFocusPicker, vec![]);
     frame(
@@ -796,17 +803,55 @@ fn brush_dabs_are_capped_at_max_brush_dabs() {
         flow: 0.8,
     };
     // Long stroke that would normally add >100 dabs must stop strictly at MAX_BRUSH_DABS.
-    let _ = draw_mask(&mut recipe, tool, 0, [0.1, 0.5], [0.9, 0.5], image, true);
+    let mut stroke = BrushStroke::begin(&mut recipe, tool, 0, [0.1, 0.5]).unwrap();
+    assert!(stroke.advance(&mut recipe, image, [0.9, 0.5]));
     let SubMask::Brush { dabs, .. } = &recipe.masks[0].sub_masks[0] else {
         unreachable!()
     };
     assert_eq!(dabs.len(), MAX_BRUSH_DABS);
 
     // Further brush calls once capped must be a no-op returning false.
-    let changed = draw_mask(&mut recipe, tool, 0, [0.2, 0.2], [0.8, 0.8], image, true);
-    assert!(!changed);
+    assert!(!stroke.advance(&mut recipe, image, [0.8, 0.8]));
+    assert!(BrushStroke::begin(&mut recipe, tool, 0, [0.2, 0.2]).is_none());
     let SubMask::Brush { dabs, .. } = &recipe.masks[0].sub_masks[0] else {
         unreachable!()
     };
     assert_eq!(dabs.len(), MAX_BRUSH_DABS);
+}
+
+#[test]
+fn eyedropper_only_previews_on_photo_and_never_commits_on_hover() {
+    let ctx = egui::Context::default();
+    let mut recipe = EditRecipe::default();
+    let mut canvas = Canvas::default();
+    let mut frame = |tool, pos| {
+        canvas.tool = tool;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 600.))),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let edit = canvas.show(ui, (96, 64), &PhotoMetadata::default(), &mut recipe, 0);
+            assert!(!edit.changed && !edit.committed);
+        })
+        .textures_delta
+        .clear();
+        assert!(canvas.take_action().is_none());
+        canvas.eyedropper_hover
+    };
+    let center = pos2(400., 300.);
+    frame(Tool::PanZoom, center);
+    for tool in [
+        Tool::WbEyedropper,
+        Tool::PointColorPicker,
+        Tool::ColorAnchorPicker,
+    ] {
+        let (pos, uv) = frame(tool, center).unwrap();
+        assert_eq!(pos, center);
+        assert!(uv.iter().all(|v| (*v - 0.5).abs() < 0.01));
+        assert!(frame(tool, pos2(400., 28.)).is_none());
+        assert!(frame(tool, pos2(8., 540.)).is_none());
+    }
+    assert!(frame(Tool::PanZoom, center).is_none());
 }

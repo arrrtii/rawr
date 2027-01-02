@@ -1,22 +1,21 @@
 //! Bottom filmstrip bar with shared curation filters, slide rendering, and photo context menu.
 
+use super::chrome::pill;
 use super::filter_bar::{filmstrip_preset, reset_catalog_filters};
 use super::{
-    COLOR_PICKED, COLOR_REJECTED, COLOR_STAR_ON, LibraryAction, ThumbnailTextureStore, UV_FULL,
+    COLOR_PICKED, COLOR_REJECTED, COLOR_STAR_ON, LibraryAction, ThumbnailTextureStore,
     aspect_fit_rect, selection_changed,
 };
 use crate::i18n::tr;
 use crate::theme;
 use egui::{
-    Align, Align2, Color32, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
-    TextureHandle, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextureHandle, Vec2,
 };
 use rawr_catalog::{CatalogEntry, CatalogFilter, ThumbnailCache};
 use rawr_core::{ColorLabel, PickFlag};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-
-const COLOR_STAR_OFF: Color32 = Color32::from_gray(96);
 
 /// Standalone filmstrip for callers that supply a single selection and no shared filter.
 #[cfg_attr(not(test), allow(dead_code, reason = "Single-selection filmstrip API"))]
@@ -73,7 +72,8 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
     ui.spacing_mut().icon_width = 10.0;
     let preset = filmstrip_preset(filter);
     egui::ComboBox::from_id_salt("rawr_strip_preset")
-        .width(100.0)
+        .width(106.0)
+        .truncate()
         .selected_text(RichText::new(tr(preset)).size(10.5))
         .show_ui(ui, |ui| {
             for name in ["All", "Picked", "Rated", "Edited"] {
@@ -96,21 +96,21 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
         .rev()
         .filter(|l| *l != ColorLabel::None)
     {
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(13.0, 18.0), Sense::click());
-        let square = Rect::from_center_size(rect.center(), Vec2::splat(8.0));
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(15.0, 20.0), Sense::click());
+        let square = Rect::from_center_size(rect.center(), Vec2::splat(10.0));
         let [r, g, b] = label.rgb();
         let active = filter.color_label == Some(label);
         ui.painter().rect(
             square,
-            0,
+            CornerRadius::same(3),
             Color32::from_rgb(r, g, b),
             Stroke::new(1.0, theme::BG_DEEP),
             StrokeKind::Outside,
         );
         if active || response.hovered() {
             ui.painter().rect_stroke(
-                square.expand(1.0),
-                0,
+                square.expand(1.5),
+                CornerRadius::same(4),
                 Stroke::new(
                     if active { 1.5 } else { 1.0 },
                     if active {
@@ -138,9 +138,15 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
         } else if filter.min_rating >= star {
             COLOR_STAR_ON
         } else {
-            COLOR_STAR_OFF
+            theme::TEXT_MUTED
         };
-        crate::widgets::paint_five_point_star(ui.painter(), rect.center(), 6.0, ink, true);
+        crate::widgets::paint_five_point_star(
+            ui.painter(),
+            rect.center(),
+            6.0,
+            ink,
+            filter.min_rating >= star,
+        );
         if response
             .on_hover_text(tr_format!(
                 "At least {0} stars (click again to clear)",
@@ -158,7 +164,8 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
         let (rect, response) = ui.allocate_exact_size(Vec2::new(16.0, 18.0), Sense::click());
         let active = filter.flag == Some(flag);
         let ink = if active {
-            Color32::WHITE
+            ui.painter().rect_filled(rect, 4, theme::ACCENT_COPPER_SOFT);
+            theme::ACCENT_COPPER
         } else if response.hovered() {
             theme::TEXT_PRIMARY
         } else {
@@ -179,35 +186,69 @@ fn filmstrip_filters(ui: &mut egui::Ui, filter: &mut CatalogFilter) -> bool {
     changed
 }
 
-fn paint_slide_badges(painter: &egui::Painter, well: Rect, entry: &CatalogEntry) {
-    let mut center = well.right_bottom() - Vec2::splat(7.5);
-    let ink = theme::TEXT_PRIMARY;
-    let stroke = Stroke::new(1.0, ink);
-    let bg = Color32::from_black_alpha(185);
-    if entry.in_quick_collection {
-        painter.circle_filled(center, 5.0, bg);
-        painter.circle_filled(center, 2.5, ink);
-        center.x -= 13.0;
+fn paint_slide_badges(painter: &egui::Painter, well: Rect, entry: &CatalogEntry, index: usize) {
+    let backdrop = Color32::from_black_alpha(165);
+    let number = painter.layout_no_wrap(
+        index.to_string(),
+        FontId::proportional(10.0),
+        Color32::WHITE,
+    );
+    let badge = Rect::from_min_size(
+        well.left_top() + Vec2::splat(2.0),
+        Vec2::new((number.size().x + 7.0).max(15.0), 15.0),
+    );
+    painter.rect_filled(badge, CornerRadius::same(3), backdrop);
+    painter.galley(badge.center() - number.size() * 0.5, number, Color32::WHITE);
+
+    if entry.color_label != ColorLabel::None {
+        let [r, g, b] = entry.color_label.rgb();
+        let center = well.right_top() + Vec2::new(-7.0, 7.0);
+        painter.circle_filled(center, 4.0, backdrop);
+        painter.circle_filled(center, 3.0, Color32::from_rgb(r, g, b));
     }
-    if entry.is_edited {
-        // CatalogEntry records edits but does not distinguish crops.
-        painter.rect_filled(Rect::from_center_size(center, Vec2::splat(12.0)), 1, bg);
-        let p = |x, y| center + Vec2::new(x, y);
-        painter.add(egui::Shape::line(
-            vec![p(-2.5, -4.5), p(-2.5, 2.5), p(4.5, 2.5)],
-            stroke,
-        ));
-        painter.add(egui::Shape::line(
-            vec![p(-4.5, -2.5), p(2.5, -2.5), p(2.5, 4.5)],
-            stroke,
-        ));
-        center.x -= 14.0;
-        painter.rect_filled(Rect::from_center_size(center, Vec2::splat(12.0)), 1, bg);
-        let p = |x, y| center + Vec2::new(x, y);
-        painter.line_segment([p(-4.5, -2.0), p(0.0, -2.0)], stroke);
-        painter.line_segment([p(-2.0, -4.5), p(-2.0, 0.0)], stroke);
-        painter.line_segment([p(-3.0, 4.5), p(3.0, -4.5)], stroke);
-        painter.line_segment([p(0.5, 2.5), p(4.5, 2.5)], stroke);
+
+    let y = well.bottom() - 9.0;
+    let rating = entry.rating.min(5);
+    if rating > 0 {
+        let width = f32::from(rating) * 5.0 + 5.0;
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(well.left() + 2.0, y - 5.0),
+                Vec2::new(width, 10.0),
+            ),
+            5,
+            backdrop,
+        );
+        for i in 0..rating {
+            let center = Pos2::new(well.left() + 7.0 + 5.0 * f32::from(i), y);
+            painter.circle_filled(center, 1.65, theme::ACCENT_COPPER);
+        }
+    }
+
+    let mut center = Pos2::new(well.right() - 8.0, y);
+    for (present, color) in [
+        (entry.in_quick_collection, Color32::WHITE),
+        (entry.is_edited, theme::ACCENT_COPPER),
+    ] {
+        if present {
+            painter.circle_filled(center, 4.5, backdrop);
+            painter.circle_filled(center, 2.5, color);
+            center.x -= 11.0;
+        }
+    }
+    if entry.flag != PickFlag::Unflagged {
+        center.x -= 2.0;
+        let ink = if entry.flag == PickFlag::Picked {
+            Color32::WHITE
+        } else {
+            COLOR_REJECTED
+        };
+        painter.rect_filled(
+            Rect::from_center_size(center, Vec2::splat(15.0)),
+            4,
+            backdrop,
+        );
+        paint_vector_flag(painter, center, entry.flag, ink);
     }
 }
 
@@ -222,60 +263,38 @@ fn paint_slide(
 ) {
     let painter = ui.painter();
     let rect = response.rect;
-    let mat = if active {
-        theme::SLIDE_MAT_ACTIVE
+    let border = if active {
+        painter.rect_filled(
+            rect.expand(1.5),
+            CornerRadius::same(6),
+            Color32::from_rgba_unmultiplied(224, 138, 60, 55),
+        );
+        Stroke::new(2.0, theme::appearance(ui).accent())
     } else if selected {
-        Color32::from_gray(138)
+        Stroke::new(1.5, theme::ACCENT_COPPER_HOVER.gamma_multiply(0.55))
+    } else if response.hovered() {
+        Stroke::new(1.0, theme::BORDER_SUBTLE)
     } else {
-        let base = if response.hovered() {
-            Color32::from_gray(98)
-        } else {
-            theme::SLIDE_MAT_IDLE
-        };
-        if entry.color_label == ColorLabel::None {
-            base
-        } else {
-            let [r, g, b] = entry.color_label.rgb();
-            base.lerp_to_gamma(Color32::from_rgb(r, g, b), 0.22)
-        }
+        Stroke::new(1.0, theme::BORDER_HAIRLINE)
     };
     painter.rect(
         rect,
-        0,
-        mat,
-        Stroke::new(1.0, theme::BORDER_HAIRLINE),
+        CornerRadius::same(5),
+        theme::BG_DEEP,
+        border,
         StrokeKind::Inside,
     );
-    let light = active || selected;
-    let ink = if light {
-        theme::BORDER_HAIRLINE
-    } else {
-        theme::TEXT_PRIMARY
-    };
-    painter.text(
-        rect.left_top() + Vec2::new(5.0, 8.0),
-        Align2::LEFT_CENTER,
-        index.to_string(),
-        FontId::proportional(9.5),
-        if light { ink } else { Color32::from_gray(180) },
-    );
-    let well = Rect::from_min_max(
-        rect.left_top() + Vec2::new(4.0, 15.0),
-        rect.right_bottom() - Vec2::new(4.0, 14.0),
-    );
-    painter.rect_filled(well, 0, Color32::from_gray(20));
+    let well = rect.shrink(3.0);
     if let Some(tex) = texture {
         let tint = if entry.flag == PickFlag::Rejected {
             Color32::from_white_alpha(110)
         } else {
             Color32::WHITE
         };
-        painter.image(
-            tex.id(),
-            aspect_fit_rect(well, tex.resolution_vec2()),
-            UV_FULL,
-            tint,
-        );
+        egui::Image::new(tex)
+            .corner_radius(3)
+            .tint(tint)
+            .paint_at(ui, aspect_fit_rect(well, tex.resolution_vec2()));
     } else {
         painter.text(
             well.center(),
@@ -285,28 +304,37 @@ fn paint_slide(
             theme::TEXT_MUTED,
         );
     }
-    paint_slide_badges(painter, well, entry);
-    let y = rect.bottom() - 7.0;
-    for i in 0..entry.rating.min(5) {
-        painter.circle_filled(
-            Pos2::new(rect.left() + 6.0 + 4.0 * f32::from(i), y),
-            1.1,
-            ink,
-        );
+    paint_slide_badges(painter, well, entry, index);
+}
+
+fn secondary_display(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(34.0, 20.0), Sense::click());
+    let tip = format!("{} (F11)", tr("Toggle secondary display"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &tip));
+    let bg = if response.hovered() || response.has_focus() {
+        theme::BG_SURFACE_HOVER
+    } else {
+        theme::BG_CONTROL
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        10,
+        bg,
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+        StrokeKind::Inside,
+    );
+    let stroke = Stroke::new(1.0, theme::TEXT_PRIMARY);
+    for offset in [Vec2::new(3.0, -2.0), Vec2::new(-3.0, 0.0)] {
+        let screen = Rect::from_center_size(rect.center() + offset, Vec2::new(12.0, 8.0));
+        painter.rect(screen, 1, bg, stroke, StrokeKind::Middle);
     }
-    if entry.flag != PickFlag::Unflagged {
-        let p = |x, dy| Pos2::new(rect.right() - 9.0 + x, y + dy);
-        let stroke = Stroke::new(1.25, ink);
-        if entry.flag == PickFlag::Picked {
-            painter.add(egui::Shape::line(
-                vec![p(-3.0, 0.0), p(-1.0, 2.0), p(3.5, -2.5)],
-                stroke,
-            ));
-        } else {
-            painter.line_segment([p(-2.5, -2.5), p(2.5, 2.5)], stroke);
-            painter.line_segment([p(-2.5, 2.5), p(2.5, -2.5)], stroke);
-        }
-    }
+    let base = rect.center() + Vec2::new(-3.0, 5.0);
+    painter.vline(base.x, base.y - 1.0..=base.y + 1.0, stroke);
+    painter.hline(base.x - 3.0..=base.x + 3.0, base.y + 1.0, stroke);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
 }
 
 fn filmstrip_readout(
@@ -317,13 +345,13 @@ fn filmstrip_readout(
     selected: usize,
     filename: &str,
 ) {
-    let status = tr_format!(
-        "   {0} of {1} photos / {2} selected / ",
-        position,
-        total,
-        selected
-    );
-    let font = FontId::proportional(10.5);
+    let position = tr_format!("{0} of {1}", position, total);
+    let status = if filename.is_empty() {
+        format!("  ·  {position}")
+    } else {
+        format!("  ·  {position}  ·  ")
+    };
+    let font = FontId::proportional(11.0);
     let rect = ui.available_rect_before_wrap();
     if rect.width() < 1.0 {
         return;
@@ -343,15 +371,22 @@ fn filmstrip_readout(
         x += size.x;
         x
     };
-    let end = draw(scope, theme::TEXT_MUTED, flexible * 0.55);
-    draw(&status, theme::TEXT_MUTED, counts.size().x);
+    let end = draw(scope, theme::TEXT_MUTED, flexible * 0.45);
+    draw(
+        &status,
+        theme::TEXT_MUTED,
+        counts.size().x.min(rect.width()),
+    );
     draw(
         filename,
         theme::TEXT_PRIMARY,
         (rect.right() - end - counts.size().x).max(0.0),
     );
     ui.allocate_rect(rect, Sense::hover())
-        .on_hover_text(format!("{scope}{status}{filename}"));
+        .on_hover_text(format!(
+            "{scope}{status}{filename}\n{}",
+            tr_format!("{0} selected", selected)
+        ));
 }
 
 /// Filmstrip sharing the catalog's curation filters and complete multi-selection.
@@ -369,15 +404,17 @@ pub fn render_filmstrip_bar_with_filter(
 ) -> LibraryAction {
     let mut action = LibraryAction::default();
     let ctx = ui.ctx().clone();
+    let size_id = egui::Id::unique("strip_size");
+    let height = ui.data(|d| d.get_temp::<f32>(size_id)).unwrap_or(84.);
     egui::Panel::bottom("rawr_filmstrip")
-        .exact_size(120.0)
-        .frame(egui::Frame::new().fill(theme::BG_DEEP))
+        .exact_size(height + 36.)
+        .show_separator_line(false)
+        .frame(egui::Frame::new().fill(theme::BG_TOPBAR))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let (header, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-            ui.painter()
-                .rect_filled(header, 0, theme::BG_SECTION_HEADER);
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+            ui.painter().rect_filled(header, 0, theme::BG_TOPBAR);
             for y in [header.top() + 0.5, header.bottom() - 0.5] {
                 ui.painter().hline(
                     header.x_range(),
@@ -404,39 +441,8 @@ pub fn render_filmstrip_bar_with_filter(
             row.shrink_clip_rect(left);
             row.spacing_mut().item_spacing.x = 4.0;
             row.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
-            row.spacing_mut().interact_size.y = 16.0;
-            for (number, tip) in [
-                ("1", tr("Primary display")),
-                ("2", tr("Toggle secondary display")),
-            ] {
-                let (rect, response) =
-                    row.allocate_exact_size(Vec2::new(18.0, 16.0), Sense::click());
-                row.painter().rect(
-                    rect,
-                    2,
-                    if response.hovered() {
-                        theme::BG_SURFACE_HOVER
-                    } else {
-                        theme::BG_CONTROL
-                    },
-                    Stroke::new(1.0, theme::BORDER_HAIRLINE),
-                    StrokeKind::Inside,
-                );
-                row.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    number,
-                    FontId::proportional(10.5),
-                    theme::TEXT_PRIMARY,
-                );
-                if response.on_hover_text(tip).clicked() {
-                    if number == "2" {
-                        action.toggle_secondary_window = true;
-                    } else {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                }
-            }
+            row.spacing_mut().interact_size.y = 20.0;
+            action.toggle_secondary_window = secondary_display(&mut row).clicked();
 
             // Also support the standalone API, whose input is not filtered by the catalog.
             let shown: Vec<_> = entries
@@ -459,7 +465,9 @@ pub fn render_filmstrip_bar_with_filter(
                 if row
                     .add_enabled(
                         target.is_some(),
-                        egui::Button::new(RichText::new(label).size(12.0)).frame(false),
+                        egui::Button::new(RichText::new(label).size(13.0))
+                            .min_size(Vec2::splat(20.0))
+                            .frame(false),
                     )
                     .on_hover_text(tip)
                     .clicked()
@@ -467,19 +475,8 @@ pub fn render_filmstrip_bar_with_filter(
                     action.select_photo = target.map(|e| e.path.clone());
                 }
             }
-            let advance = egui::Button::new(RichText::new(tr("Auto-Advance")).size(10.5).color(
-                if auto_advance {
-                    theme::TEXT_ON_SELECTED
-                } else {
-                    theme::TEXT_MUTED
-                },
-            ))
-            .fill(if auto_advance {
-                theme::BG_SELECTED_ROW
-            } else {
-                theme::BG_CONTROL
-            })
-            .corner_radius(2);
+            row.spacing_mut().button_padding.x = 8.0;
+            let advance = pill(tr("Auto-Advance"), auto_advance).corner_radius(10);
             if row
                 .add(advance)
                 .on_hover_text(tr(
@@ -512,8 +509,21 @@ pub fn render_filmstrip_bar_with_filter(
                 return;
             }
 
-            const CELL: Vec2 = Vec2::new(104.0, 84.0);
-            const STRIDE: f32 = CELL.x + 4.0;
+            if ui.rect_contains_pointer(ui.max_rect()) {
+                let zoom = ui.input(|i| {
+                    if i.modifiers.ctrl || i.modifiers.command {
+                        i.zoom_delta()
+                    } else {
+                        1.
+                    }
+                });
+                if zoom != 1. {
+                    ui.data_mut(|d| d.insert_temp(size_id, (height * zoom).clamp(60., 176.)));
+                    ui.request_repaint();
+                }
+            }
+            let cell = Vec2::new(height * 104. / 84., height);
+            let stride = cell.x + 4.;
             let mut scroll = ScrollArea::horizontal()
                 .id_salt("rawr_filmstrip_scroll")
                 .auto_shrink([false, false]);
@@ -522,17 +532,17 @@ pub fn render_filmstrip_bar_with_filter(
                 && let Some(i) = active
             {
                 scroll = scroll.horizontal_scroll_offset(
-                    (i as f32 * STRIDE + 6.0 + CELL.x * 0.5 - ui.available_width() * 0.5).max(0.0),
+                    (i as f32 * stride + 6.0 + cell.x * 0.5 - ui.available_width() * 0.5).max(0.0),
                 );
             }
             scroll.show_viewport(ui, |ui, viewport| {
                 let origin = ui.min_rect().min + Vec2::new(6.0, 4.0);
-                ui.set_min_size(Vec2::new(shown.len() as f32 * STRIDE + 8.0, CELL.y + 4.0));
-                let first = ((viewport.left() - 6.0) / STRIDE).floor().max(0.0) as usize;
-                let end = ((viewport.right() / STRIDE).ceil() as usize).min(shown.len());
+                ui.set_min_size(Vec2::new(shown.len() as f32 * stride + 8.0, cell.y + 4.0));
+                let first = ((viewport.left() - 6.0) / stride).floor().max(0.0) as usize;
+                let end = ((viewport.right() / stride).ceil() as usize).min(shown.len());
                 for (i, entry) in shown.iter().enumerate().take(end).skip(first) {
                     let rect =
-                        Rect::from_min_size(origin + Vec2::new(i as f32 * STRIDE, 0.0), CELL);
+                        Rect::from_min_size(origin + Vec2::new(i as f32 * stride, 0.0), cell);
                     let response =
                         ui.interact(rect, ui.scope_id().with(&entry.path), Sense::click());
                     let tex = thumbs.get_or_request(&entry.path, cache, &ctx);

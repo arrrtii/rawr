@@ -2,6 +2,7 @@
 //! Compare View for `rawr` (Phase 1 fast culling & folder-first catalog workflow).
 
 mod actions;
+mod chrome;
 mod compare_survey;
 mod filmstrip;
 mod filter_bar;
@@ -39,7 +40,7 @@ use std::path::{Path, PathBuf};
 
 const COLOR_PICKED: Color32 = Color32::from_rgb(34, 197, 94);
 const COLOR_REJECTED: Color32 = Color32::from_rgb(239, 68, 68);
-const COLOR_STAR_ON: Color32 = Color32::from_rgb(234, 179, 8);
+const COLOR_STAR_ON: Color32 = theme::ACCENT_COPPER;
 const COLOR_LOCK_AMBER: Color32 = Color32::from_rgb(217, 119, 6);
 
 const UV_FULL: Rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));

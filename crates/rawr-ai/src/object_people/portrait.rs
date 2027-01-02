@@ -1,5 +1,5 @@
 use super::{downsample_rgba16_rgb_luma, normalize_box_uv, skin_likelihood};
-use crate::culling::detect_faces_with_models;
+use crate::culling::detect_faces;
 use crate::masks::{
     AiMaskTarget, GeneratedMask, box_blur, compute_target_dims, guided_filter, quantize_u8,
     smoothstep,
@@ -39,33 +39,7 @@ pub fn detect_portrait_people(
         return Vec::new();
     }
 
-    let (pw, ph) = compute_target_dims(width, height, 640);
-    let (rgb, _luma) =
-        downsample_rgba16_rgb_luma(rgba16_srgb, width as usize, height as usize, pw, ph);
-    let mut rgb8 = Vec::with_capacity(pw * ph * 3);
-    for px in &rgb {
-        rgb8.push((px[0].clamp(0.0, 1.0) * 255.0).round() as u8);
-        rgb8.push((px[1].clamp(0.0, 1.0) * 255.0).round() as u8);
-        rgb8.push((px[2].clamp(0.0, 1.0) * 255.0).round() as u8);
-    }
-
-    let (detected, _) = detect_faces_with_models(&rgb8, pw as u32, ph as u32, models);
-    let mut boxes: Vec<([f32; 4], f32)> = detected
-        .into_iter()
-        .map(|f| (normalize_box_uv(f.box_uv), 0.90f32))
-        .collect();
-
-    if boxes.is_empty() {
-        boxes = detect_skin_face_clusters_offline(&rgb, pw, ph);
-    }
-
-    boxes.sort_by(|a, b| {
-        let cx_a: f32 = 0.5 * (a.0[0] + a.0[2]);
-        let cx_b: f32 = 0.5 * (b.0[0] + b.0[2]);
-        cx_a.total_cmp(&cx_b)
-    });
-    boxes.truncate(8);
-
+    let (boxes, _) = portrait_boxes(rgba16_srgb, width, height, models);
     const THUMB_DIM: u32 = 48;
     boxes
         .into_iter()
@@ -88,6 +62,101 @@ pub fn detect_portrait_people(
             }
         })
         .collect()
+}
+
+/// Describe the exact face box used for a People mask. A second detector pass
+/// with another threshold can silently shift every index in a group portrait.
+/// A missing model must never cause a heuristic identity match.
+pub fn portrait_descriptor(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    person: &DetectedPerson,
+    models: &ModelManager,
+) -> Result<Option<Vec<f32>>, crate::AiError> {
+    #[cfg(feature = "onnx")]
+    {
+        let id = crate::FaceModelId::SFaceRecognizer;
+        if models.is_face_model_installed(id) {
+            return crate::onnx_engine::infer_sface_embedding(
+                rgb,
+                width,
+                height,
+                person.face_box_uv,
+                &models.face_model_path(id),
+            )
+            .map(Some);
+        }
+    }
+    #[cfg(not(feature = "onnx"))]
+    let _ = (rgb, width, height, person, models);
+    Ok(None)
+}
+
+pub(super) fn portrait_boxes(
+    rgba16_srgb: &[u16],
+    width: u32,
+    height: u32,
+    models: &ModelManager,
+) -> (Vec<([f32; 4], f32)>, bool) {
+    let (pw, ph) = compute_target_dims(width, height, 640);
+    let (rgb, _luma) =
+        downsample_rgba16_rgb_luma(rgba16_srgb, width as usize, height as usize, pw, ph);
+    let mut rgb8 = Vec::with_capacity(pw * ph * 3);
+    for px in &rgb {
+        rgb8.push((px[0].clamp(0.0, 1.0) * 255.0).round() as u8);
+        rgb8.push((px[1].clamp(0.0, 1.0) * 255.0).round() as u8);
+        rgb8.push((px[2].clamp(0.0, 1.0) * 255.0).round() as u8);
+    }
+
+    let neural = mask_face_boxes(&rgb8, pw, ph, models);
+    let used_detector = neural.is_some();
+    let mut boxes = neural.unwrap_or_else(|| {
+        let detected = detect_faces(&rgb8, pw as u32, ph as u32);
+        if detected.is_empty() {
+            detect_skin_face_clusters_offline(&rgb, pw, ph)
+        } else {
+            detected
+                .into_iter()
+                .map(|f| (normalize_box_uv(f.box_uv), 0.90))
+                .collect()
+        }
+    });
+
+    boxes.sort_by(|a, b| {
+        let cx_a: f32 = 0.5 * (a.0[0] + a.0[2]);
+        let cx_b: f32 = 0.5 * (b.0[0] + b.0[2]);
+        cx_a.total_cmp(&cx_b)
+    });
+    boxes.truncate(8);
+
+    (boxes, used_detector)
+}
+
+// Some(empty) is a valid negative detection. Only missing or failed models need a fallback.
+fn mask_face_boxes(
+    rgb8: &[u8],
+    w: usize,
+    h: usize,
+    models: &ModelManager,
+) -> Option<Vec<([f32; 4], f32)>> {
+    #[cfg(feature = "onnx")]
+    {
+        use crate::models::FaceModelId;
+        if models.is_face_model_installed(FaceModelId::YuNetDetector) {
+            let path = models.face_model_path(FaceModelId::YuNetDetector);
+            // False positives here also shift every subsequent saved person index.
+            match crate::onnx_engine::infer_yunet_boxes(rgb8, w as u32, h as u32, &path, 0.75) {
+                Ok(boxes) => return Some(boxes.into_iter().map(|(score, b)| (b, score)).collect()),
+                Err(err) => {
+                    tracing::warn!("YuNet scan failed ({err}), using offline face detection")
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "onnx"))]
+    let _ = (rgb8, w, h, models);
+    None
 }
 
 fn detect_skin_face_clusters_offline(rgb: &[[f32; 3]], w: usize, h: usize) -> Vec<([f32; 4], f32)> {

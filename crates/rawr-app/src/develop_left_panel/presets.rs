@@ -1,12 +1,13 @@
 use super::{
-    DevelopLeftOutput, ROW_HEIGHT, ROW_HOVER, disclosure, empty_row, section_header, text_action,
+    DevelopLeftOutput, ROW_HEIGHT, disclosure, empty_row, list_body, paint_row, row_rect,
+    section_header, text_action,
 };
 use crate::develop_panel::{self, DevelopPanelState};
 use crate::i18n::tr;
-use crate::theme;
+use crate::{theme, widgets};
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Margin, Rect, Response, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align, Align2, CornerRadius, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use rawr_core::Preset;
 
@@ -50,7 +51,7 @@ pub(super) fn render_presets_section(
         }
     });
 
-    section.show_body_unindented(ui, |ui| {
+    list_body(ui, &mut section, |ui| {
         if state.active_preset_id.is_some() {
             let (changed, committed) =
                 develop_panel::render_preset_amount_row(ui, &mut state.preset_amount, true);
@@ -82,8 +83,7 @@ pub(super) fn render_presets_section(
                     }
                     for up in &state.user_adaptive_presets {
                         let id = ui.make_persistent_id(("left_user_adaptive_item", &up.id));
-                        let (_, row) =
-                            ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
+                        let row = row_rect(ui);
                         let mut apply = row;
                         apply.max.x -= 25.0;
                         let delete = Rect::from_min_max(apply.right_top(), row.max);
@@ -96,26 +96,19 @@ pub(super) fn render_presets_section(
                         let response = ui.interact(apply, id, Sense::click());
                         if ui.is_rect_visible(apply) {
                             let painter = ui.painter().with_clip_rect(apply);
-                            let highlighted = response.hovered() || response.has_focus();
-                            let color = if highlighted {
-                                Color32::WHITE
-                            } else {
-                                theme::TEXT_MUTED
-                            };
-                            if highlighted {
-                                painter.rect_filled(apply, CornerRadius::ZERO, ROW_HOVER);
-                            }
+                            let color = paint_row(ui, &response, false, theme::TEXT_MUTED);
                             let center = apply.left_center() + Vec2::new(26.0, 0.0);
                             painter.circle_stroke(
                                 center,
                                 4.0,
                                 Stroke::new(1.0, theme::ACCENT_INDIGO),
                             );
-                            painter.text(
-                                apply.left_center() + Vec2::new(36.0, 0.0),
+                            widgets::paint_label(
+                                &painter,
+                                apply.with_min_x(apply.left() + 36.0),
                                 Align2::LEFT_CENTER,
                                 &up.name,
-                                FontId::proportional(11.0),
+                                11.0,
                                 color,
                             );
                         }
@@ -212,7 +205,7 @@ fn render_save_form(ui: &mut Ui, state: &mut DevelopPanelState, out: &mut Develo
 
 fn preset_row(ui: &mut Ui, preset: &Preset, active: bool, out: &mut DevelopLeftOutput) -> Response {
     let id = ui.make_persistent_id(("left_preset_item", &preset.id));
-    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
+    let row = row_rect(ui);
     let mut apply = row;
     if !preset.built_in {
         apply.max.x -= 25.0;
@@ -230,15 +223,7 @@ fn preset_row(ui: &mut Ui, preset: &Preset, active: bool, out: &mut DevelopLeftO
     });
     if ui.is_rect_visible(apply) {
         let painter = ui.painter().with_clip_rect(apply);
-        let highlighted = response.hovered() || response.has_focus() || active;
-        let color = if highlighted {
-            Color32::WHITE
-        } else {
-            theme::TEXT_MUTED
-        };
-        if highlighted {
-            painter.rect_filled(apply, CornerRadius::ZERO, ROW_HOVER);
-        }
+        let color = paint_row(ui, &response, active, theme::TEXT_MUTED);
         // A small outlined page with two inset lines, one tree level below the category.
         let page = Rect::from_min_size(
             apply.left_center() + Vec2::new(21.0, -4.0),
@@ -256,14 +241,14 @@ fn preset_row(ui: &mut Ui, preset: &Preset, active: bool, out: &mut DevelopLeftO
             page.top() + 5.0,
             ink,
         );
-        let label = painter.text(
-            apply.left_center() + Vec2::new(36.0, 0.0),
+        if widgets::paint_label(
+            &painter,
+            apply.with_min_x(apply.left() + 36.0),
             Align2::LEFT_CENTER,
             &preset.name,
-            FontId::proportional(11.0),
+            11.0,
             color,
-        );
-        if label.right() > apply.right() {
+        ) {
             return response.on_hover_text(&preset.name);
         }
     }
@@ -273,29 +258,22 @@ fn preset_row(ui: &mut Ui, preset: &Preset, active: bool, out: &mut DevelopLeftO
 fn adaptive_retouch_row(ui: &mut Ui, preset: &rawr_core::AutoRetouchPreset) -> Response {
     let name = tr(preset.name);
     let id = ui.make_persistent_id(("left_adaptive_retouch_item", preset.id));
-    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), ROW_HEIGHT));
+    let row = row_rect(ui);
     let response = ui.interact(row, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     if ui.is_rect_visible(row) {
         let painter = ui.painter().with_clip_rect(row);
-        let highlighted = response.hovered() || response.has_focus();
-        let color = if highlighted {
-            Color32::WHITE
-        } else {
-            theme::TEXT_MUTED
-        };
-        if highlighted {
-            painter.rect_filled(row, CornerRadius::ZERO, ROW_HOVER);
-        }
+        let color = paint_row(ui, &response, false, theme::TEXT_MUTED);
         // Small circular mask glyph distinguishing AI Adaptive Portrait presets from global looks.
         let center = row.left_center() + Vec2::new(26.0, 0.0);
         painter.circle_stroke(center, 4.0, Stroke::new(1.0, theme::ACCENT_INDIGO));
         painter.circle_filled(center, 1.8, color);
-        painter.text(
-            row.left_center() + Vec2::new(36.0, 0.0),
+        widgets::paint_label(
+            &painter,
+            row.with_min_x(row.left() + 36.0),
             Align2::LEFT_CENTER,
             name,
-            FontId::proportional(11.0),
+            11.0,
             color,
         );
     }

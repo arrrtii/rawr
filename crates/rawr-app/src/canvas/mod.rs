@@ -1,8 +1,13 @@
 //! Develop viewport and tools. Pointer positions are logical points, pan and zoom
 //! use physical pixels, and all persisted coordinates are normalized image UVs.
 
+mod brush;
+#[cfg(test)]
+mod brush_tests;
+mod depth;
 mod gestures;
 mod overlays;
+mod relight;
 mod sampling;
 #[cfg(test)]
 mod tests;
@@ -20,7 +25,7 @@ use crate::i18n::tr;
 use crate::widgets::SliderResult;
 use egui::{Align2, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
 use gestures::{crop_hit, hit_spot};
-use overlays::{badge, paint_photo_info};
+use overlays::paint_photo_info;
 use rawr_core::{EditRecipe, ObjectPromptPoint, PhotoMetadata};
 use rawr_gpu::{CompareMode, ViewportCallback};
 use types::{
@@ -29,6 +34,7 @@ use types::{
 };
 
 pub struct Canvas {
+    pub(crate) mask_issue: Option<([f32; 2], f64)>,
     pub tool: Tool,
     pub crop_guide: CropGuideOverlay,
     pub hud: bool,
@@ -47,6 +53,8 @@ pub struct Canvas {
     last_image_size: Vec2,
     gesture: Option<Gesture>,
     pending_action: Option<CanvasAction>,
+    /// Current image hover only. No sample action is emitted until a click.
+    pub(crate) eyedropper_hover: Option<(egui::Pos2, [f32; 2])>,
     remove_strokes: Vec<[f32; 3]>,
     object_prompt_box: Option<[f32; 4]>,
     object_prompt_points: Vec<ObjectPromptPoint>,
@@ -58,6 +66,7 @@ pub struct Canvas {
 impl Default for Canvas {
     fn default() -> Self {
         Self {
+            mask_issue: None,
             tool: Tool::PanZoom,
             crop_guide: CropGuideOverlay::RuleOfThirds,
             hud: true,
@@ -73,6 +82,7 @@ impl Default for Canvas {
             last_image_size: Vec2::ZERO,
             gesture: None,
             pending_action: None,
+            eyedropper_hover: None,
             remove_strokes: Vec::new(),
             object_prompt_box: None,
             object_prompt_points: Vec::new(),
@@ -84,6 +94,11 @@ impl Default for Canvas {
 }
 
 impl Canvas {
+    pub(crate) fn review_point(&self, rect: Rect, pos: egui::Pos2, ppp: f32) -> Option<[f32; 2]> {
+        let image = ImageRect::new(rect, self.pan, self.last_image_size, self.zoom, ppp);
+        (image.0.is_positive() && image.0.contains(pos)).then(|| image.uv(pos))
+    }
+
     pub fn reset(&mut self) {
         *self = Self {
             hud: self.hud,
@@ -307,6 +322,7 @@ impl Canvas {
         sub: usize,
     ) -> SliderResult {
         let mut edit = SliderResult::default();
+        self.eyedropper_hover = None;
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
@@ -320,8 +336,15 @@ impl Canvas {
             Tool::Crop
             | Tool::GuidedUpright
             | Tool::AiObjectRemoveBrush { .. }
+            | Tool::RefineEdge { .. }
+            | Tool::MatteBackground { .. }
+            | Tool::MaskDepth(_)
+            | Tool::Relight(_)
             | Tool::LensBlurFocusPicker => 520.,
-            Tool::WbEyedropper | Tool::TargetedAdjustment(_) | Tool::PointColorPicker => 470.,
+            Tool::WbEyedropper
+            | Tool::TargetedAdjustment(_)
+            | Tool::PointColorPicker
+            | Tool::ColorAnchorPicker => 470.,
             Tool::RedEye { .. } => 410.,
             _ => 346.,
         };
@@ -388,6 +411,7 @@ impl Canvas {
             image,
             ppp,
             split_x,
+            pill,
             on_pill,
             pointer,
             response: &response,
@@ -406,6 +430,40 @@ impl Canvas {
             },
         ));
         let image = ImageRect::new(rect, self.pan, size, self.zoom, ppp);
+        // The viewport shader paints its own gray surround. Cover only the margins,
+        // keeping the one-pixel image border and every source pixel intact.
+        let matte = crate::theme::appearance(ui).canvas();
+        if matte != crate::theme::BG_CANVAS {
+            let outer = image.0.expand(1. / ppp.max(0.1));
+            let bounds = outer.intersect(rect);
+            if bounds.is_positive() {
+                let middle = rect.with_min_y(bounds.top()).with_max_y(bounds.bottom());
+                for margin in [
+                    rect.with_max_y(bounds.top()),
+                    rect.with_min_y(bounds.bottom()),
+                    middle.with_max_x(bounds.left()),
+                    middle.with_min_x(bounds.right()),
+                ] {
+                    if margin.is_positive() {
+                        painter.rect_filled(margin, 0, matte);
+                    }
+                }
+            } else {
+                painter.rect_filled(rect, 0, matte);
+            }
+        }
+        if let Some((uv, until)) = self.mask_issue {
+            let time = ui.input(|i| i.time);
+            let pos = image.point(uv);
+            if time >= until || pointer.is_some_and(|p| p.distance(pos) < 20.) {
+                self.mask_issue = None;
+            } else {
+                painter.circle_stroke(pos, 18., Stroke::new(3., Color32::BLACK));
+                painter.circle_stroke(pos, 18., Stroke::new(1.5, Color32::WHITE));
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(until - time));
+            }
+        }
         if let Some((box_uv, label)) = &self.highlight_person_box {
             let p0 = image.point([box_uv[0], box_uv[1]]);
             let p1 = image.point([box_uv[2], box_uv[3]]);
@@ -423,26 +481,31 @@ impl Canvas {
                     box_rect.left_top() + vec2(0., -4.),
                     Align2::LEFT_BOTTOM,
                     label,
-                    accent,
                 );
             }
         }
-        if self.tool == Tool::PanZoom {
+        if ui.input(|i| i.key_down(egui::Key::Space)) && !ui.ctx().egui_wants_keyboard_input() {
+            ui.ctx().set_cursor_icon(if response.dragged() {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::Grab
+            });
+        } else if self.tool == Tool::PanZoom {
             if self.hud {
-                paint_photo_info(&painter, rect, meta);
+                paint_photo_info(&painter, rect, meta, self.zoom);
             }
             if self.compare != CompareMode::After {
-                badge(
+                paint_pill_badge(
                     &painter,
-                    rect.left_top() + vec2(12., if self.hud { 80. } else { 12. }),
+                    rect.left_top() + vec2(12., 12.),
                     Align2::LEFT_TOP,
                     tr("Before"),
                 );
             }
             if self.compare == CompareMode::Split {
-                badge(
+                paint_pill_badge(
                     &painter,
-                    rect.right_top() + vec2(-12., if self.hud { 80. } else { 12. }),
+                    rect.right_top() + vec2(-12., 12.),
                     Align2::RIGHT_TOP,
                     tr("After"),
                 );
@@ -459,6 +522,13 @@ impl Canvas {
             if let Some(pos) = pointer
                 && !on_pill
             {
+                if matches!(
+                    self.tool,
+                    Tool::WbEyedropper | Tool::PointColorPicker | Tool::ColorAnchorPicker
+                ) && image.0.contains(pos)
+                {
+                    self.eyedropper_hover = Some((pos, image.uv(pos)));
+                }
                 let cursor = match self.tool {
                     Tool::Crop => match crop_hit(image.crop(recipe.geometry.crop_rect), pos) {
                         Some([0, _]) => CursorIcon::ResizeVertical,
@@ -469,14 +539,25 @@ impl Canvas {
                     },
                     Tool::WbEyedropper
                     | Tool::PointColorPicker
+                    | Tool::ColorAnchorPicker
                     | Tool::LensBlurFocusPicker
                     | Tool::GuidedUpright
                     | Tool::RedEye { .. }
                     | Tool::AiObjectBox
                     | Tool::AiObjectBrush
                     | Tool::AiObjectPoints => CursorIcon::Crosshair,
+                    Tool::MaskDepth(_)
+                        if matches!(self.gesture, Some(Gesture::DepthPoint { .. })) =>
+                    {
+                        CursorIcon::None
+                    }
                     Tool::TargetedAdjustment(_) => CursorIcon::ResizeVertical,
-                    Tool::MaskBrush { .. } | Tool::AiObjectRemoveBrush { .. }
+                    Tool::Relight(_) if matches!(self.gesture, Some(Gesture::Light { .. })) => {
+                        CursorIcon::Grabbing
+                    }
+                    Tool::MaskBrush { .. }
+                    | Tool::RefineEdge { .. }
+                    | Tool::AiObjectRemoveBrush { .. }
                         if image.0.contains(pos) =>
                     {
                         CursorIcon::None

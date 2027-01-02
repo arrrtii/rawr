@@ -170,8 +170,28 @@ pub fn tr(key: &str) -> &str {
     current().translate(key)
 }
 
-/// Compact enough for the module strip. Endonyms stay readable even if the
-/// user has accidentally selected a language they don't understand.
+/// Renders the scrollable list of language choices (`System default` + all locales).
+/// Endonyms stay readable even if the user has accidentally selected an unfamiliar language.
+pub fn language_menu_items(ui: &mut egui::Ui, preference: &mut Option<String>) -> bool {
+    let mut changed = false;
+    if ui
+        .selectable_label(preference.is_none(), tr("System default"))
+        .clicked()
+    {
+        changed = preference.take().is_some();
+    }
+    ui.separator();
+    for language in &LANGUAGES {
+        let selected = preference.as_deref() == Some(language.code);
+        if ui.selectable_label(selected, language.name).clicked() && !selected {
+            *preference = Some(language.code.to_owned());
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Compact language combo box used in Quick Start setup.
 pub fn picker(ui: &mut egui::Ui, preference: &mut Option<String>) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt("interface_language")
@@ -181,31 +201,29 @@ pub fn picker(ui: &mut egui::Ui, preference: &mut Option<String>) -> bool {
         .show_ui(ui, |ui| {
             ui.set_min_width(170.0);
             ui.label(egui::RichText::new(tr("Language")).strong());
-            if ui
-                .selectable_label(preference.is_none(), tr("System default"))
-                .clicked()
-            {
-                changed = preference.take().is_some();
-            }
-            ui.separator();
-            for language in &LANGUAGES {
-                let selected = preference.as_deref() == Some(language.code);
-                if ui.selectable_label(selected, language.name).clicked() && !selected {
-                    *preference = Some(language.code.to_owned());
-                    changed = true;
-                }
-            }
+            changed = language_menu_items(ui, preference);
         })
         .response
         .on_hover_text(tr("Choose language"));
     changed
 }
 
+const TOP_BAR_BOLD: &str = "TopBarBold";
+
+pub fn top_bar_font(ui: &egui::Ui, size: f32) -> egui::FontId {
+    let family = egui::FontFamily::Name(TOP_BAR_BOLD.into());
+    if ui.fonts(|fonts| fonts.definitions().families.contains_key(&family)) {
+        egui::FontId::new(size, family)
+    } else {
+        egui::FontId::proportional(size)
+    }
+}
+
 /// Include small offline subsets for every script used by the catalogs.
 /// Prefer the appropriate regional glyph forms for shared CJK code points.
 pub fn install_fonts(ctx: &egui::Context, code: &str) {
     let mut fonts = egui::FontDefinitions::default();
-    let mut fallbacks: [(&str, &[u8]); 7] = [
+    let fallbacks: [(&str, &[u8]); 7] = [
         ("Noto", include_bytes!("../../../assets/fonts/NotoSans.ttf")),
         (
             "hy",
@@ -226,8 +244,19 @@ pub fn install_fonts(ctx: &egui::Context, code: &str) {
         ),
         ("ko", include_bytes!("../../../assets/fonts/NotoSansKR.ttf")),
     ];
-    fallbacks.sort_by_key(|(name, _)| *name != code);
-    for (name, data) in fallbacks {
+    // egui's strong text changes the ink, so use real bold faces for the wordmark and primary actions.
+    // TopBarBold.ttc has one face per script in the original order above.
+    let mut bold = Vec::new();
+    let mut faces: Vec<_> = fallbacks.into_iter().enumerate().collect();
+    faces.sort_by_key(|(_, (name, _))| *name != code);
+    for (index, (name, data)) in faces {
+        let mut face =
+            egui::FontData::from_static(include_bytes!("../../../assets/fonts/TopBarBold.ttc"));
+        face.index = index as u32;
+        let key = format!("{TOP_BAR_BOLD}-{name}");
+        fonts.font_data.insert(key.clone(), face.into());
+        bold.push(key);
+
         fonts
             .font_data
             .insert(name.into(), egui::FontData::from_static(data).into());
@@ -235,6 +264,9 @@ pub fn install_fonts(ctx: &egui::Context, code: &str) {
             family.push(name.into());
         }
     }
+    fonts
+        .families
+        .insert(egui::FontFamily::Name(TOP_BAR_BOLD.into()), bold);
     ctx.set_fonts(fonts);
 }
 

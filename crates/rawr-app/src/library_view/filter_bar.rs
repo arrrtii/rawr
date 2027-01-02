@@ -1,6 +1,7 @@
 //! Top DAM Library filter, sort, EXIF facet, preview builder, and publish/gallery toolbar.
 
-use super::{COLOR_LOCK_AMBER, LibraryAction, LibraryViewState, PainterMode, rating_button};
+use super::chrome::{pill, primary_button};
+use super::{LibraryAction, LibraryViewState, PainterMode, rating_button};
 use crate::i18n::tr;
 use crate::theme;
 use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
@@ -57,7 +58,7 @@ pub fn render_dam_filter_bar(
         .min_size(64.0)
         .frame(
             egui::Frame::new()
-                .fill(theme::BG_PANEL)
+                .fill(theme::BG_TOPBAR)
                 .inner_margin(Margin::symmetric(12, 6))
                 .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
         )
@@ -66,18 +67,15 @@ pub fn render_dam_filter_bar(
 
             // Row 1: Search, Curation Filters, Reset, Sort, Info, Count & Export
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                ui.spacing_mut().button_padding.x = 5.0;
+                let compact = ui.available_width() < 1120.0;
+                ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 5.0 };
+                ui.spacing_mut().button_padding.x = if compact { 4.0 } else { 5.0 };
 
                 // Search box
-                let search_w = if ui.available_width() < 1120.0 {
-                    136.0
-                } else {
-                    185.0
-                };
+                let search_w = if compact { 168.0 } else { 202.0 };
                 let search_resp = ui.add(
                     egui::TextEdit::singleline(&mut filter.search_text)
-                        .hint_text(tr("Search name, camera, keyword..."))
+                        .hint_text(RichText::new(tr("Search name, camera, keyword...")).size(11.0))
                         .desired_width(search_w),
                 );
                 if search_resp.changed() {
@@ -99,12 +97,7 @@ pub fn render_dam_filter_bar(
                 ];
                 for (flag_opt, label) in flag_choices {
                     let selected = filter.flag == flag_opt;
-                    let text = if selected {
-                        RichText::new(label).size(11.5).strong().color(theme::TEXT_ON_SELECTED)
-                    } else {
-                        RichText::new(label).size(11.5).color(theme::TEXT_MUTED)
-                    };
-                    if ui.selectable_label(selected, text).clicked() && !selected {
+                    if ui.add(pill(label, selected)).clicked() && !selected {
                         filter.flag = flag_opt;
                         action.filter_changed = true;
                     }
@@ -113,10 +106,12 @@ pub fn render_dam_filter_bar(
                 ui.separator();
 
                 // Minimum 5-star rating filter
-                ui.add(
-                    egui::Label::new(RichText::new(tr("Rating")).size(11.0).color(theme::TEXT_MUTED))
-                        .extend(),
-                );
+                if !compact {
+                    ui.add(
+                        egui::Label::new(RichText::new(tr("Rating")).size(11.0).color(theme::TEXT_MUTED))
+                            .extend(),
+                    );
+                }
                 for star in 1u8..=5 {
                     let active = filter.min_rating >= star;
                     if rating_button(ui, active)
@@ -181,7 +176,7 @@ pub fn render_dam_filter_bar(
 
                 // Edited-only toggle
                 if ui
-                    .selectable_label(filter.edited_only, RichText::new(tr("Edited")).size(11.5))
+                    .add(pill(tr("Edited"), filter.edited_only))
                     .clicked()
                 {
                     filter.edited_only = !filter.edited_only;
@@ -198,8 +193,9 @@ pub fn render_dam_filter_bar(
 
                 // Sort field & Asc/Desc toggle
                 egui::ComboBox::from_id_salt("rawr_dam_library_sort")
-                    .width(108.0)
-                    .selected_text(tr(filter.sort_by.label()))
+                    .width(if compact { 88.0 } else { 108.0 })
+                    .truncate()
+                    .selected_text(RichText::new(tr(filter.sort_by.label())).size(11.5))
                     .show_ui(ui, |ui| {
                         for field in SortField::ALL {
                             if ui
@@ -225,16 +221,7 @@ pub fn render_dam_filter_bar(
 
                 // Info inspector toggle, shown count, and Export action
                 if ui
-                    .selectable_label(
-                        show_metadata_panel,
-                        RichText::new(tr("Info"))
-                            .size(11.5)
-                            .color(if show_metadata_panel {
-                                theme::TEXT_ON_SELECTED
-                            } else {
-                                theme::TEXT_MUTED
-                            }),
-                    )
+                    .add(pill(tr("Info"), show_metadata_panel))
                     .on_hover_text(tr("Toggle Metadata & Keywords inspector panel"))
                     .clicked()
                 {
@@ -267,7 +254,7 @@ pub fn render_dam_filter_bar(
                     tr("Batch export currently filtered photos")
                 };
                 if ui
-                    .add_enabled(export_enabled, egui::Button::new(tr("Export...")).small())
+                    .add_enabled(export_enabled, primary_button(ui, tr("Export..."), 11.0))
                     .on_hover_text(export_tip)
                     .clicked()
                 {
@@ -281,7 +268,8 @@ pub fn render_dam_filter_bar(
 
             // Row 2: EXIF & Keyword Facets + Stack collapse control
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().button_padding.x = 5.0;
                 ui.label(
                     RichText::new("EXIF")
                         .size(10.5)
@@ -295,7 +283,7 @@ pub fn render_dam_filter_bar(
                     tr("All Cameras"),
                     &mut filter.camera_model,
                     &facets.cameras,
-                    128.0,
+                    113.0,
                 ) {
                     action.filter_changed = true;
                 }
@@ -305,7 +293,7 @@ pub fn render_dam_filter_bar(
                     tr("All Lenses"),
                     &mut filter.lens,
                     &facets.lenses,
-                    128.0,
+                    113.0,
                 ) {
                     action.filter_changed = true;
                 }
@@ -315,7 +303,7 @@ pub fn render_dam_filter_bar(
                     tr("All Keywords"),
                     &mut filter.keyword,
                     &facets.keywords,
-                    112.0,
+                    111.0,
                 ) {
                     action.filter_changed = true;
                 }
@@ -338,10 +326,7 @@ pub fn render_dam_filter_bar(
                     tr("Stacks: Expanded")
                 };
                 if ui
-                    .selectable_label(
-                        !filter.collapse_stacks,
-                        RichText::new(stacks_label).size(11.0),
-                    )
+                    .add(pill(stacks_label, !filter.collapse_stacks))
                     .on_hover_text(tr("Collapse or expand all photo stacks in the grid"))
                     .clicked()
                 {
@@ -357,32 +342,8 @@ pub fn render_dam_filter_bar(
                 } else {
                     tr("Lock")
                 };
-                let lock_btn = egui::Button::new(
-                    RichText::new(lock_label)
-                        .size(11.0)
-                        .strong()
-                        .color(if view_state.filter_locked {
-                            Color32::WHITE
-                        } else {
-                            theme::TEXT_MUTED
-                        }),
-                )
-                .small()
-                .fill(if view_state.filter_locked {
-                    COLOR_LOCK_AMBER
-                } else {
-                    theme::BG_SURFACE
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if view_state.filter_locked {
-                        COLOR_LOCK_AMBER
-                    } else {
-                        theme::BORDER_HAIRLINE
-                    },
-                ));
                 if ui
-                    .add(lock_btn)
+                    .add(pill(lock_label, view_state.filter_locked))
                     .on_hover_text(tr("Lock filter settings across folder and collection switches"))
                     .clicked()
                 {
@@ -391,32 +352,8 @@ pub fn render_dam_filter_bar(
 
                 // Painter tool toggle
                 let painter_active = view_state.painter_mode != PainterMode::Off;
-                let painter_btn = egui::Button::new(
-                    RichText::new(tr("Painter"))
-                        .size(11.0)
-                        .strong()
-                        .color(if painter_active {
-                            Color32::WHITE
-                        } else {
-                            theme::TEXT_PRIMARY
-                        }),
-                )
-                .small()
-                .fill(if painter_active {
-                    theme::ACCENT_INDIGO
-                } else {
-                    theme::BG_SURFACE
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    if painter_active {
-                        theme::ACCENT_INDIGO_HOVER
-                    } else {
-                        theme::BORDER_HAIRLINE
-                    },
-                ));
                 if ui
-                    .add(painter_btn)
+                    .add(pill(tr("Painter"), painter_active))
                     .on_hover_text(
                         tr("Toggle spray-can Painter tool to click-paint ratings, flags, labels, keywords, or presets"),
                     )
@@ -434,16 +371,16 @@ pub fn render_dam_filter_bar(
                 // Background 1:1 / Standard Preview Builder
                 if let Some((done, total)) = view_state.preview_build_status {
                     egui::Frame::new()
-                        .fill(theme::ACCENT_INDIGO.gamma_multiply(0.22))
+                        .fill(theme::ACCENT_COPPER_SOFT)
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(7, 2))
-                        .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.7)))
+                        .stroke(Stroke::new(1.0, theme::ACCENT_COPPER.gamma_multiply(0.45)))
                         .show(ui, |ui| {
                             ui.label(
                                 RichText::new(tr_format!("Previews {0}/{1}", done, total))
                                     .monospace()
                                     .size(10.5)
-                                    .color(Color32::WHITE),
+                                    .color(theme::ACCENT_COPPER_TEXT),
                             );
                         });
                     if ui
@@ -454,16 +391,7 @@ pub fn render_dam_filter_bar(
                         action.cancel_build_previews = true;
                     }
                 } else if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(tr("Build Previews"))
-                                .size(11.0)
-                                .color(theme::TEXT_PRIMARY),
-                        )
-                        .small()
-                        .fill(theme::BG_SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-                    )
+                    .button(RichText::new(tr("Build Previews")).size(11.0))
                     .on_hover_text(
                         tr("Pre-generate high-res standard previews for visible photos in background"),
                     )
@@ -482,11 +410,11 @@ pub fn render_dam_filter_bar(
                                 RichText::new(tr_format!("Publishing {0}/{1}", done, total))
                                     .monospace()
                                     .size(10.5)
-                                    .color(Color32::WHITE),
+                                    .color(theme::ACCENT_COPPER_TEXT),
                             )
                             .small()
-                            .fill(theme::ACCENT_INDIGO.gamma_multiply(0.45))
-                            .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO.gamma_multiply(0.7))),
+                            .fill(theme::ACCENT_COPPER_SOFT)
+                            .stroke(Stroke::new(1.0, theme::ACCENT_COPPER.gamma_multiply(0.45))),
                         );
                     } else {
                         let pending = view_state.active_publish_pending_count;
@@ -495,15 +423,7 @@ pub fn render_dam_filter_bar(
                         } else {
                             tr("Publish All").to_owned()
                         };
-                        let pub_btn = egui::Button::new(
-                            RichText::new(pub_label)
-                                .size(11.0)
-                                .strong()
-                                .color(Color32::WHITE),
-                        )
-                        .small()
-                        .fill(theme::ACCENT_INDIGO)
-                        .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO_HOVER));
+                        let pub_btn = primary_button(ui, &pub_label, 11.0);
                         if ui
                             .add(pub_btn)
                             .on_hover_text(
@@ -519,16 +439,7 @@ pub fn render_dam_filter_bar(
                 // Static HTML Web Gallery export entry
                 ui.separator();
                 if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(tr("Web Gallery..."))
-                                .size(11.0)
-                                .color(theme::TEXT_PRIMARY),
-                        )
-                        .small()
-                        .fill(theme::BG_SURFACE)
-                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-                    )
+                    .button(RichText::new(tr("Web Gallery...")).size(11.0))
                     .on_hover_text(tr("Export visible/selected photos as a static HTML Web Gallery"))
                     .clicked()
                 {
@@ -553,7 +464,15 @@ fn exif_facet_combo(
     egui::ComboBox::from_id_salt(id_salt)
         .width(width)
         .truncate()
-        .selected_text(selected_text)
+        .selected_text(
+            RichText::new(selected_text)
+                .size(11.5)
+                .color(if current.is_some() {
+                    theme::ACCENT_COPPER_TEXT
+                } else {
+                    theme::TEXT_PRIMARY
+                }),
+        )
         .show_ui(ui, |ui| {
             if ui.selectable_label(current.is_none(), all_label).clicked() && current.is_some() {
                 *current = None;

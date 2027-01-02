@@ -367,8 +367,8 @@ fn gpu_uniform_and_storage_struct_layouts_match_wgsl_alignment() {
     assert_eq!(offset_of!(SubMaskGpu, p0), 16);
     assert_eq!(offset_of!(SubMaskGpu, p1), 32);
 
-    // MaskAdjustGpu (96 bytes)
-    assert_eq!(size_of::<MaskAdjustGpu>(), 96);
+    // MaskAdjustGpu (128 bytes)
+    assert_eq!(size_of::<MaskAdjustGpu>(), 128);
     assert_eq!(size_of::<MaskAdjustGpu>() % 16, 0);
     assert!(align_of::<MaskAdjustGpu>() >= 4);
     assert_eq!(offset_of!(MaskAdjustGpu, header), 0);
@@ -377,9 +377,11 @@ fn gpu_uniform_and_storage_struct_layouts_match_wgsl_alignment() {
     assert_eq!(offset_of!(MaskAdjustGpu, adj2), 48);
     assert_eq!(offset_of!(MaskAdjustGpu, adj3), 64);
     assert_eq!(offset_of!(MaskAdjustGpu, adj4), 80);
+    assert_eq!(offset_of!(MaskAdjustGpu, replace_target), 96);
+    assert_eq!(offset_of!(MaskAdjustGpu, replace_source), 112);
 
-    // DevelopUniforms (896 bytes)
-    assert_eq!(size_of::<DevelopUniforms>(), 896);
+    // DevelopUniforms (1200 bytes)
+    assert_eq!(size_of::<DevelopUniforms>(), 1200);
     assert_eq!(size_of::<DevelopUniforms>() % 16, 0);
     assert!(align_of::<DevelopUniforms>() >= 4);
     assert_eq!(offset_of!(DevelopUniforms, dims), 0);
@@ -409,6 +411,10 @@ fn gpu_uniform_and_storage_struct_layouts_match_wgsl_alignment() {
     assert_eq!(offset_of!(DevelopUniforms, pc_src), 384);
     assert_eq!(offset_of!(DevelopUniforms, pc_shift), 512);
     assert_eq!(offset_of!(DevelopUniforms, red_eyes), 640);
+    assert_eq!(offset_of!(DevelopUniforms, scene_meta), 896);
+    assert_eq!(offset_of!(DevelopUniforms, light_positions), 912);
+    assert_eq!(offset_of!(DevelopUniforms, light_colors), 1008);
+    assert_eq!(offset_of!(DevelopUniforms, light_axes), 1104);
 
     // HistUniforms (16 bytes)
     assert_eq!(size_of::<HistUniforms>(), 16);
@@ -529,4 +535,142 @@ fn try_render_decoded_rejects_missing_dcp_and_lut_profiles() {
         ),
         "missing 3D LUT must return ColorTransformLoad error, got: {lut_err:?}"
     );
+}
+
+#[test]
+#[ignore = "hardware-dependent detector snapshot timings"]
+fn measure_mask_readback() {
+    let Some(mut gpu) = require_headless_gpu() else {
+        return;
+    };
+    let img = make_synthetic_linear_image(3840, 2160, |x, y| {
+        [x as f32 / 3840., y as f32 / 2160., 0.24]
+    });
+    gpu.pipeline.load_decoded_image_with_proxy_limit(
+        &gpu.device,
+        &gpu.queue,
+        &img,
+        &EditRecipe::default(),
+        OverlayOptions::default(),
+        None,
+    );
+    gpu.pipeline.poll_histogram(&gpu.device, true);
+    for limit in [640, crate::AUTO_PROXY_MAX_DIM, 4096] {
+        let mut submit_times = Vec::new();
+        let mut total_times = Vec::new();
+        for i in 0..21 {
+            let start = std::time::Instant::now();
+            let snapshot = gpu
+                .pipeline
+                .begin_mask_readback(&gpu.device, &gpu.queue, limit)
+                .unwrap();
+            let submit = start.elapsed().as_secs_f64() * 1000.;
+            let (w, h, pixels) = snapshot.finish().unwrap();
+            assert_eq!(pixels.len(), (w * h * 4) as usize);
+            if i > 0 {
+                submit_times.push(submit);
+                total_times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        submit_times.sort_by(f64::total_cmp);
+        total_times.sort_by(f64::total_cmp);
+        println!(
+            "{} 3840x2160 limit {limit}, submit median {:.2} ms p95 {:.2} ms, with readback median {:.2} ms",
+            gpu.pipeline.adapter_label(),
+            submit_times[10],
+            submit_times[18],
+            total_times[10]
+        );
+    }
+}
+
+#[test]
+fn mask_readback_captures_clicked_frame_and_preserves_aspect_and_padding() {
+    let Some(mut gpu) = require_headless_gpu() else {
+        return;
+    };
+    let img = make_synthetic_linear_image(273, 47, |x, y| [x as f32 / 273., y as f32 / 47., 0.24]);
+    gpu.pipeline.load_decoded_image(
+        &gpu.device,
+        &gpu.queue,
+        &img,
+        &EditRecipe::default(),
+        OverlayOptions::default(),
+    );
+    let expected = gpu
+        .pipeline
+        .readback_after_rgba16_srgb(&gpu.device, &gpu.queue)
+        .unwrap();
+    let full = gpu
+        .pipeline
+        .begin_mask_readback(&gpu.device, &gpu.queue, 512)
+        .unwrap();
+    let proxy = gpu
+        .pipeline
+        .begin_mask_readback(&gpu.device, &gpu.queue, 137)
+        .unwrap();
+    gpu.pipeline.update_develop(
+        &gpu.device,
+        &gpu.queue,
+        &EditRecipe {
+            exposure: 2.,
+            ..Default::default()
+        },
+        OverlayOptions::default(),
+    );
+    let frame = std::thread::spawn(move || full.finish())
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_eq!(frame, expected);
+    let (w, h, pixels) = proxy.finish().unwrap();
+    assert_eq!((w, h), (137, 24));
+    assert_eq!(pixels.len(), (w * h * 4) as usize);
+    assert!(pixels[0] < pixels[136 * 4]);
+    assert!(pixels[1] < pixels[23 * 137 * 4 + 1]);
+    assert!(pixels[3] > 65000);
+}
+
+#[test]
+fn eyedropper_tiles_match_developed_readback_at_edges_and_across_tiles() {
+    use std::task::Poll;
+    let Some(mut gpu) = require_headless_gpu() else {
+        return;
+    };
+    let img = make_synthetic_linear_image(273, 47, |x, y| [x as f32 / 273., y as f32 / 47., 0.24]);
+    gpu.pipeline.load_decoded_image(
+        &gpu.device,
+        &gpu.queue,
+        &img,
+        &EditRecipe::default(),
+        OverlayOptions::default(),
+    );
+    let (w, h, full) = gpu
+        .pipeline
+        .readback_after_rgba16_srgb(&gpu.device, &gpu.queue)
+        .unwrap();
+    let mut tile = None;
+    for (x, y) in [(0, 0), (12, 21), (127, 24), (w - 1, h - 1)] {
+        let uv = [x as f32 / (w - 1) as f32, y as f32 / (h - 1) as f32];
+        let mut sample = |wait| {
+            gpu.pipeline
+                .sample_color_patch(&gpu.device, &gpu.queue, &mut tile, uv, wait)
+        };
+        let hover = sample(false);
+        let Poll::Ready(Some(patch)) = sample(true) else {
+            panic!("missing color patch")
+        };
+        if hover.is_ready() {
+            assert_eq!(hover, Poll::Ready(Some(patch)));
+        }
+        assert_eq!(sample(false), Poll::Ready(Some(patch)));
+        for (dy, row) in patch.iter().enumerate() {
+            for (dx, pixel) in row.iter().enumerate() {
+                let px = (x as i32 + dx as i32 - 4).clamp(0, w as i32 - 1) as u32;
+                let py = (y as i32 + dy as i32 - 4).clamp(0, h as i32 - 1) as u32;
+                let offset = ((py * w + px) * 4) as usize;
+                assert_eq!(pixel, &full[offset..offset + 3]);
+            }
+        }
+    }
 }

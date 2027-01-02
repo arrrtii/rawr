@@ -730,6 +730,12 @@ pub struct EditRecipe {
     pub hsl: HslSettings,
     #[serde(default)]
     pub point_colors: Vec<PointColorSwatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::color_anchors::deserialize"
+    )]
+    pub color_anchors: Vec<crate::ColorAnchor>,
     pub color_grading: ColorGradingSettings,
     pub bw: BwSettings,
     pub detail: DetailSettings,
@@ -738,6 +744,9 @@ pub struct EditRecipe {
     pub effects: EffectsSettings,
     #[serde(default)]
     pub lens_blur: LensBlurSettings,
+    /// Scene-specific lighting and depth stay with this photo, like local edits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relight: Option<Box<crate::Relighting>>,
     pub calibration: CalibrationSettings,
 
     // External Creative LUT / Camera DCP Profile paths (user-provided)
@@ -776,6 +785,7 @@ impl Default for EditRecipe {
             tone_curve: ToneCurveSettings::default(),
             hsl: HslSettings::default(),
             point_colors: Vec::new(),
+            color_anchors: Vec::new(),
             color_grading: ColorGradingSettings::default(),
             bw: BwSettings::default(),
             detail: DetailSettings::default(),
@@ -783,6 +793,7 @@ impl Default for EditRecipe {
             geometry: GeometrySettings::default(),
             effects: EffectsSettings::default(),
             lens_blur: LensBlurSettings::default(),
+            relight: None,
             calibration: CalibrationSettings::default(),
             lut_path: None,
             lut_strength: 100.0,
@@ -875,6 +886,15 @@ impl EditRecipe {
             for m in &mut self.masks {
                 if m.has_ai_source() {
                     m.ai_stale = true;
+                    for sm in &mut m.sub_masks {
+                        if let crate::SubMask::Raster {
+                            subject_edges: Some(edges),
+                            ..
+                        } = sm
+                        {
+                            edges.matte = None;
+                        }
+                    }
                 }
             }
             self.spots = src.spots.clone();

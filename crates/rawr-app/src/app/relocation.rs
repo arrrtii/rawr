@@ -164,6 +164,7 @@ impl RawrApp {
     /// [`ActiveWorkerGuard`] after receiver drops).
     pub(super) fn has_conflicting_photo_jobs(&mut self) -> bool {
         self.relocation_busy()
+            || self.pending_brush_save.is_some()
             || self.import_dialog.is_running()
             || self.import_dialog.scanning
             || self.pending_batch_denoise.is_some()
@@ -353,6 +354,7 @@ impl RawrApp {
         };
 
         // Clear invalidates pending neighbor decodes as well as both sides of any swaps.
+        self.astro.remap_inputs(|path| lookup(path).cloned());
         self.catalog.prefetcher().clear();
         self.bump_scope_session();
         for (old, new) in &pairs {

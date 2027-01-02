@@ -107,6 +107,9 @@ pub enum CanvasAction {
     PickPointColor {
         uv: [f32; 2],
     },
+    PickColorAnchor {
+        uv: [f32; 2],
+    },
     PickLensBlurFocus {
         uv: [f32; 2],
     },
@@ -131,6 +134,16 @@ pub(super) enum Gesture {
     Split,
     Crop([i8; 2]),
     Draw([f32; 2]),
+    DepthPoint {
+        mask: usize,
+        sub: usize,
+    },
+    Light {
+        index: usize,
+        offset: Vec2,
+        aim: bool,
+    },
+    Brush(super::brush::BrushStroke),
     Spot {
         index: usize,
         source: bool,
@@ -164,14 +177,34 @@ pub(super) struct PointerFrame<'a> {
     pub image: ImageRect,
     pub ppp: f32,
     pub split_x: f32,
+    pub pill: Rect,
     pub on_pill: bool,
     pub pointer: Option<Pos2>,
     pub response: &'a egui::Response,
 }
 
+impl PointerFrame<'_> {
+    /// Start direct manipulation on press, before egui's drag threshold.
+    pub(super) fn primary_pressed(&self, ui: &egui::Ui) -> bool {
+        self.response.enabled()
+            && (self.response.is_pointer_button_down_on() || self.response.hovered())
+            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+            && (!ui.input(|i| i.key_down(egui::Key::Space)) || ui.ctx().egui_wants_keyboard_input())
+    }
+
+    pub(super) fn on_photo(&self, pos: Pos2) -> bool {
+        self.image.0.contains(pos) && self.rect.contains(pos) && !self.pill.contains(pos)
+    }
+}
+
 pub(super) fn mask_index(tool: Tool) -> Option<usize> {
     match tool {
-        Tool::MaskLinear(i) | Tool::MaskRadial(i) | Tool::MaskBrush { mask_idx: i, .. } => Some(i),
+        Tool::MaskLinear(i)
+        | Tool::MaskRadial(i)
+        | Tool::MaskDepth(i)
+        | Tool::MatteBackground { mask_idx: i, .. }
+        | Tool::RefineEdge { mask_idx: i, .. }
+        | Tool::MaskBrush { mask_idx: i, .. } => Some(i),
         _ => None,
     }
 }

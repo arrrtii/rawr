@@ -5,24 +5,35 @@
 //! Leica RWL/DNG, Apple ProRAW DNG, Hasselblad 3FR/FFF, Phase One IIQ) as well as
 //! **older DSLR RAWs** (Canon CR2/CRW, Pentax PEF, Minolta MRW, Samsung SRW,
 //! Kodak DCR/KDC, Epson ERF, Sigma X3F, Mamiya MEF, Leaf MOS) and standard RGB
-//! formats (JPEG, PNG, TIFF, WebP).
+//! formats (JPEG, PNG, TIFF, WebP) and astronomical FITS images.
 //!
 //! Decoding is abstracted behind [`RawDecoder`] so the default pure-Rust
 //! [`RawlerBackend`] compiles cleanly on Windows, Linux, and macOS with zero C
 //! dependencies, while an optional `libraw` feature slot is reserved for day-0
 //! proprietary compression fallbacks.
 
+mod dss_tiff;
 pub mod embedded_optics;
 mod exif_meta;
+mod fits;
 mod raw_backend;
 mod standard;
 mod synthetic;
 #[cfg(test)]
 mod tests;
 
+pub use dss_tiff::{
+    DssLinearTiffReader, DssTiffError, DssTiffLinear, TIFF_EXTENSIONS,
+    decode_dss_embedded_tiff_linear, is_tiff_file,
+};
 pub use exif_meta::{
     QuickExif, dms_to_decimal_degrees, extract_quick_exif, normalize_exif_date,
     parse_exif_datetime_to_unix,
+};
+pub use fits::{
+    FITS_EXTENSIONS, FitsBackend, FitsError, FitsLinear, FitsObservation, FitsOutput, FitsProduct,
+    FitsReader, decode_fits_linear, decode_fits_preview, is_fits_file, write_fits_image,
+    write_fits_linear,
 };
 pub use raw_backend::{RawlerBackend, extract_embedded_preview};
 pub use standard::StandardImageBackend;
@@ -45,7 +56,17 @@ pub const RAW_EXTENSIONS: &[&str] = &[
 ];
 
 /// Standard non-RAW photo extensions also supported for mixed-folder editing.
-pub const STANDARD_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "tif", "tiff", "webp"];
+pub const STANDARD_EXTENSIONS: &[&str] = &[
+    "jpg",
+    "jpeg",
+    "png",
+    "tif",
+    "tiff",
+    "webp",
+    FITS_EXTENSIONS[0],
+    FITS_EXTENSIONS[1],
+    FITS_EXTENSIONS[2],
+];
 
 /// Common video extensions recognized for mixed-folder media browsing.
 pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "avi", "mkv"];
@@ -95,6 +116,18 @@ pub enum DecodeError {
     },
     #[error("standard image decode error: {0}")]
     StandardImage(#[from] image::ImageError),
+    #[error("FITS image error in {path}: {source}")]
+    Fits {
+        path: std::path::PathBuf,
+        #[source]
+        source: FitsError,
+    },
+    #[error("DeepSkyStacker TIFF error in {path}: {source}")]
+    DssTiff {
+        path: std::path::PathBuf,
+        #[source]
+        source: DssTiffError,
+    },
 }
 
 /// GPU-ready decoded pixel payload.
@@ -152,8 +185,11 @@ impl Default for DecodeChain {
 
 impl DecodeChain {
     pub fn new() -> Self {
-        let backends: Vec<Box<dyn RawDecoder>> =
-            vec![Box::new(RawlerBackend), Box::new(StandardImageBackend)];
+        let backends: Vec<Box<dyn RawDecoder>> = vec![
+            Box::new(RawlerBackend),
+            Box::new(FitsBackend),
+            Box::new(StandardImageBackend),
+        ];
         Self { backends }
     }
 

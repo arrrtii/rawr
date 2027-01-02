@@ -51,7 +51,7 @@ impl RawrApp {
             );
             return false;
         }
-        true
+        self.flush_pending_brush_save().is_ok()
     }
 
     /// Centralized eligibility gate for starting Batch AI Denoise.
@@ -69,7 +69,7 @@ impl RawrApp {
             );
             return false;
         }
-        true
+        self.flush_pending_brush_save().is_ok()
     }
 
     /// Centralized eligibility gate for starting single-photo cache-producing AI jobs.
@@ -147,6 +147,7 @@ impl RawrApp {
             self.error = Some(msg.clone());
             return Err(msg);
         }
+        self.flush_pending_brush_save()?;
         if self.pending_bulk_edit.is_some() || self.import_dialog.writes_metadata_running() {
             let msg = tr("Wait for the current bulk photo update or import to finish.").to_owned();
             self.error = Some(msg.clone());

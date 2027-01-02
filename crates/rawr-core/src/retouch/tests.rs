@@ -31,6 +31,8 @@ fn compressed_raster_mask_roundtrips_and_accepts_legacy_u8_array() {
         id: "m1".to_owned(),
         name: "Face Skin".to_owned(),
         sub_masks: vec![crate::SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Face Skin".to_owned(),
             width: w,
             height: h,
@@ -82,6 +84,8 @@ fn user_adaptive_preset_captures_and_roundtrips_semantic_masks() {
             enabled: true,
             raster_feather: 0.15,
             sub_masks: vec![crate::SubMask::Raster {
+                subject_edges: None,
+                depth_selection: None,
                 label: "Face Skin".to_owned(),
                 width: 4,
                 height: 4,

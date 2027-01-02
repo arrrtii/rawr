@@ -1,4 +1,4 @@
-use super::{ExportBatchState, ExportDialogState, ExportScope};
+use super::{ExportBatchState, ExportDialogState, ExportScope, MultiCropScopePreview};
 use crate::i18n::tr;
 use crate::theme;
 use egui::{Align, Align2, Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke, Vec2};
@@ -14,12 +14,32 @@ impl ExportDialogState {
     /// Renders the centered `Export Photos` modal window with 3-way scope selection
     /// (`Current`, `Selected`, `AllFiltered`) and text/image watermark controls.
     /// Returns `Some(self.scope)` on the frame the user clicks **Export**.
+    #[cfg(test)]
     pub fn show_export_window_scoped(
         &mut self,
         ctx: &egui::Context,
         active_target_name: &str,
         selected_count: usize,
         filtered_count: usize,
+    ) -> Option<ExportScope> {
+        self.show_export_window_with_preview(
+            ctx,
+            active_target_name,
+            selected_count,
+            filtered_count,
+            None,
+        )
+    }
+
+    /// Like [`Self::show_export_window_scoped`], also supplying optional lightweight preview
+    /// metadata for the Intelligent Multi-Crop studio panel when enabled.
+    pub fn show_export_window_with_preview(
+        &mut self,
+        ctx: &egui::Context,
+        active_target_name: &str,
+        selected_count: usize,
+        filtered_count: usize,
+        multi_crop_preview: Option<&MultiCropScopePreview>,
     ) -> Option<ExportScope> {
         let running = self.is_running();
         let snap = self.progress_snapshot();
@@ -55,7 +75,15 @@ impl ExportDialogState {
             .fill(theme::BG_PANEL)
             .stroke(Stroke::new(1.0, Color32::from_gray(72)));
 
-        let body_max_h = (ctx.content_rect().height() - 290.0).clamp(220.0, 560.0);
+        let body_max_h = (ctx.content_rect().height() - 250.0).clamp(240.0, 620.0);
+        let available_w = (ctx.content_rect().width() - 40.0).max(536.0);
+        let side_by_side = self.multi_crop.enabled && available_w >= 880.0;
+        let win_w = if side_by_side {
+            940.0f32.min(available_w)
+        } else {
+            536.0
+        };
+        let inner_w = (win_w - 20.0).max(516.0);
 
         egui::Window::new(tr("Export Photos"))
             .open(&mut open)
@@ -63,48 +91,77 @@ impl ExportDialogState {
             .collapsible(false)
             .resizable(false)
             .frame(window_frame)
-            .default_width(536.0)
+            .min_width(win_w)
+            .max_width(win_w)
             .default_height(body_max_h + 76.0)
-            .max_height((ctx.content_rect().height() - 100.0).max(320.0))
+            .max_height((ctx.content_rect().height() - 80.0).max(320.0))
             .show(ctx, |ui| {
-                ui.set_min_width(516.0);
-                ui.set_max_width(516.0);
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
 
-                ScrollArea::vertical()
-                    .id_salt("rawr_export_body_scroll")
-                    .max_height(body_max_h)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_width(500.0);
-                        self.render_preset_section(ui);
-                        ui.add_space(8.0);
-                        self.render_scope_section(
-                            ui,
-                            active_target_name,
-                            selected_count,
-                            filtered_count,
-                        );
-                        ui.add_space(8.0);
-                        self.render_format_section(ui);
-                        ui.add_space(8.0);
-                        self.render_sizing_sharpening_metadata_section(ui);
-                        ui.add_space(8.0);
-                        self.render_watermark_section(ui);
-                        ui.add_space(8.0);
-                        self.render_destination_naming_section(ui, active_target_name);
+                let primary_view = PrimaryExportView {
+                    active_target_name,
+                    selected_count,
+                    filtered_count,
+                    running,
+                    snap: &snap,
+                    queued_batches,
+                    last_finished_output_dir: &last_finished_output_dir,
+                };
 
-                        // --- Progress & Error Reporting ---
-                        if running || snap.total > 0 {
-                            ui.add_space(10.0);
-                            self.render_progress_section(
-                                ui,
-                                running,
-                                &snap,
-                                queued_batches,
-                                &last_finished_output_dir,
-                            );
-                        }
-                    });
+                if side_by_side {
+                    let left_w = 480.0f32;
+                    let right_w = (inner_w - left_w - 24.0).max(340.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, body_max_h),
+                        egui::Layout::left_to_right(Align::Min),
+                        |ui| {
+                            ui.set_max_height(body_max_h);
+                            ui.vertical(|ui| {
+                                ui.set_width(left_w);
+                                ui.set_max_height(body_max_h);
+                                ScrollArea::vertical()
+                                    .id_salt("rawr_export_body_scroll")
+                                    .max_height(body_max_h)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(left_w - 14.0);
+                                        self.render_primary_export_sections(ui, &primary_view);
+                                    });
+                            });
+
+                            ui.separator();
+
+                            ui.vertical(|ui| {
+                                ui.set_width(right_w);
+                                ui.set_max_height(body_max_h);
+                                ScrollArea::vertical()
+                                    .id_salt("rawr_export_multi_crop_scroll")
+                                    .max_height(body_max_h)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(right_w - 14.0);
+                                        self.render_multi_crop_panel(ui, multi_crop_preview);
+                                    });
+                            });
+                        },
+                    );
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("rawr_export_body_scroll")
+                        .max_height(body_max_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(500.0);
+                            self.render_primary_export_sections(ui, &primary_view);
+                            if self.multi_crop.enabled {
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                                self.render_multi_crop_panel(ui, multi_crop_preview);
+                            }
+                        });
+                }
 
                 ui.add_space(10.0);
                 ui.separator();
@@ -123,7 +180,9 @@ impl ExportDialogState {
                     ExportScope::Selected => selected_count > 1,
                     ExportScope::AllFiltered => filtered_count > 0,
                 };
-                let can_export = scope_valid && !watermark_logo_missing;
+                let enabled_ratio_count = self.multi_crop.enabled_variants().len();
+                let multi_crop_empty = self.multi_crop.enabled && enabled_ratio_count == 0;
+                let can_export = scope_valid && !watermark_logo_missing && !multi_crop_empty;
 
                 ui.horizontal(|ui| {
                     if watermark_logo_missing {
@@ -131,6 +190,28 @@ impl ExportDialogState {
                             RichText::new(tr("Choose a logo image for the watermark."))
                                 .size(11.0)
                                 .color(Color32::from_rgb(234, 179, 8)),
+                        );
+                    } else if multi_crop_empty {
+                        ui.label(
+                            RichText::new(tr("Enable at least one aspect ratio for Multi-Crop."))
+                                .size(11.0)
+                                .color(Color32::from_rgb(234, 179, 8)),
+                        );
+                    } else if self.multi_crop.enabled {
+                        let photo_count = match self.scope {
+                            ExportScope::Current => usize::from(!active_target_name.is_empty()),
+                            ExportScope::Selected => selected_count,
+                            ExportScope::AllFiltered => filtered_count,
+                        };
+                        let total_files = photo_count.saturating_mul(enabled_ratio_count);
+                        ui.label(
+                            RichText::new(tr_format!(
+                                "Multi-Crop: {0} ratios ({1} files)",
+                                enabled_ratio_count,
+                                total_files
+                            ))
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -191,6 +272,51 @@ impl ExportDialogState {
 
         self.open = open && !close;
         trigger_export
+    }
+
+    fn render_primary_export_sections(&mut self, ui: &mut egui::Ui, view: &PrimaryExportView<'_>) {
+        self.render_preset_section(ui);
+        ui.add_space(8.0);
+        self.render_scope_section(
+            ui,
+            view.active_target_name,
+            view.selected_count,
+            view.filtered_count,
+        );
+        ui.checkbox(
+            &mut self.check_delivery,
+            tr("Review delivery quality before export"),
+        )
+        .on_hover_text(tr(
+            "Check developed previews locally. You choose whether to continue.",
+        ));
+        ui.checkbox(
+            &mut self.multi_crop.enabled,
+            tr("Intelligent Multi-Crop (multiple linked aspect ratios)"),
+        )
+        .on_hover_text(tr(
+            "Export multiple editable aspect-ratio crops from one recipe with smart subject framing and per-ratio overrides.",
+        ));
+        ui.add_space(8.0);
+        self.render_format_section(ui);
+        ui.add_space(8.0);
+        self.render_sizing_sharpening_metadata_section(ui);
+        ui.add_space(8.0);
+        self.render_watermark_section(ui);
+        ui.add_space(8.0);
+        self.render_destination_naming_section(ui, view.active_target_name);
+
+        // --- Progress & Error Reporting ---
+        if view.running || view.snap.total > 0 {
+            ui.add_space(10.0);
+            self.render_progress_section(
+                ui,
+                view.running,
+                view.snap,
+                view.queued_batches,
+                view.last_finished_output_dir,
+            );
+        }
     }
 
     fn render_preset_section(&mut self, ui: &mut egui::Ui) {
@@ -580,6 +706,16 @@ impl ExportDialogState {
                 }
             });
     }
+}
+
+struct PrimaryExportView<'a> {
+    active_target_name: &'a str,
+    selected_count: usize,
+    filtered_count: usize,
+    running: bool,
+    snap: &'a ExportProgress,
+    queued_batches: usize,
+    last_finished_output_dir: &'a Path,
 }
 
 pub(super) fn open_folder_in_file_manager(dir: &Path) {

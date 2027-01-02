@@ -30,7 +30,7 @@ pub fn render_compare_view(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(theme::BG_CANVAS)
+                .fill(theme::appearance(ui).canvas())
                 .inner_margin(Margin::same(10)),
         )
         .show(ui, |ui| {
@@ -173,7 +173,7 @@ fn render_compare_pane(
             painter.rect(
                 view_rect,
                 CornerRadius::same(6),
-                theme::BG_CANVAS,
+                theme::appearance(ui).canvas(),
                 Stroke::new(1.0, theme::BORDER_HAIRLINE),
                 StrokeKind::Inside,
             );
@@ -318,7 +318,7 @@ pub fn render_survey_view(
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
-                .fill(theme::BG_CANVAS)
+                .fill(theme::appearance(ui).canvas())
                 .inner_margin(Margin::same(10)),
         )
         .show(ui, |ui| {
@@ -486,7 +486,11 @@ fn render_survey_tile(
             let (img_rect, img_resp) = ui.allocate_exact_size(img_size, Sense::click());
             let painter = ui.painter();
 
-            painter.rect_filled(img_rect, CornerRadius::same(4), theme::BG_CANVAS);
+            painter.rect_filled(
+                img_rect,
+                CornerRadius::same(4),
+                theme::appearance(ui).canvas(),
+            );
 
             let tint = if entry.flag == PickFlag::Rejected {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 115)

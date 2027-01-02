@@ -101,16 +101,6 @@ impl RawrApp {
         );
     }
 
-    pub(super) fn readback_or_compose_base_rgba16(&mut self) -> Option<(u32, u32, Vec<u16>)> {
-        if let Some(buf) = self.readback_or_fallback_rgba16() {
-            return Some(buf);
-        }
-        self.compose.base_rgba8_slice().map(|(w, h, rgba8)| {
-            let rgba16 = rgba8.iter().map(|&b| u16::from(b) * 257).collect();
-            (w, h, rgba16)
-        })
-    }
-
     pub(super) fn autosave_compose_if_dirty(&mut self) -> Result<(), String> {
         if !self.compose.has_unsaved_edits() {
             return Ok(());
@@ -302,7 +292,7 @@ impl RawrApp {
         let ai_cache_dir = self.ai_cache_dir.clone();
         let recipe = self.recipe.clone();
         let lens_db = Arc::clone(&self.lens_db);
-        let doc = self.compose.doc.clone();
+        let mut doc = self.compose.doc.clone();
         let selected_path = self.selected.clone();
         let mut export_meta = self.build_active_export_metadata();
         let (tx, rx) = mpsc::channel();
@@ -326,6 +316,10 @@ impl RawrApp {
                 &recipe,
                 &mut gpu_opt,
             )
+            .and_then(|base| {
+                Self::resolve_compose_masks(&mut gpu_opt, &recipe, &mut doc)?;
+                Ok(base)
+            })
             .map(|(w, h, rgba16)| {
                 let rgba8: Vec<u8> = rgba16
                     .par_iter()
@@ -495,7 +489,7 @@ impl RawrApp {
         let sidecar = self.sidecar.clone();
         let ai_cache_dir = self.ai_cache_dir.clone();
         let recipe = self.recipe.clone();
-        let doc = self.compose.doc.clone();
+        let mut doc = self.compose.doc.clone();
         let selected_path = self.selected.clone();
         let mut export_meta = self.build_active_export_metadata();
         let lens_db = Arc::clone(&self.lens_db);
@@ -545,6 +539,11 @@ impl RawrApp {
                     }
                 };
             drop(in_memory_decoded);
+            if let Err(err) = Self::resolve_compose_masks(&mut gpu_opt, &recipe, &mut doc) {
+                let _ = tx.send(Err(err));
+                ctx.request_repaint();
+                return;
+            }
             let gpu_pair = gpu_opt.as_ref().map(|g| (&g.device, &g.queue));
             let (out_w, out_h, out_rgba16) = match try_composite_rawrcomp_onto_rgba16_srgb(
                 full_w,
@@ -613,6 +612,9 @@ impl RawrApp {
     }
 
     pub(super) fn handle_compose_output(&mut self, out: ComposeViewOutput, ctx: &Context) {
+        if let Some(request) = out.request_live_mask {
+            self.handle_compose_mask(request, ctx);
+        }
         if let Some((layer_id, kind)) = out.request_ai_mask_for_layer {
             self.start_compose_ai_mask(layer_id, kind, ctx);
         }
@@ -681,6 +683,7 @@ impl RawrApp {
             self.render_image(false);
         }
         self.sync_compose_base();
+        self.refresh_compose_masks(&ctx);
         self.develop_state.ensure_model_status_cache();
         self.compose.gen_fill_installed = [
             self.develop_state
@@ -703,6 +706,9 @@ impl RawrApp {
         });
         let gpu_pair = self.render_state.as_ref().map(|rs| (&rs.device, &rs.queue));
         self.compose.modal_open = self.any_modal_open();
+        self.compose.hide_tools = !self.show_left_panel;
+        self.compose.hide_inspector = !self.show_right_panel;
+        self.compose.float_inspector = self.studio.settings.floating;
         let compose_out = self.compose.show(&ctx, ui, gpu_pair);
         if !compose_out.is_empty() {
             self.handle_compose_output(compose_out, &ctx);

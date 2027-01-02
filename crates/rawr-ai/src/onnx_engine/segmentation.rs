@@ -16,6 +16,63 @@ use std::path::Path;
 use std::time::Instant;
 use tracing::debug;
 
+fn scene_logits(
+    session: &mut ort::session::Session,
+    spec: &ModelSpec,
+    rgba16_srgb: &[u16],
+    src_width: u32,
+    src_height: u32,
+) -> Result<(Vec<i64>, Vec<f32>), AiError> {
+    let (mean, std) = spec.normalization.mean_std();
+    let (in_w, in_h) = resolve_input_hw(
+        session,
+        spec.input_width as usize,
+        spec.input_height as usize,
+    );
+    let input_data = resize_rgba16_to_nchw_f32(
+        rgba16_srgb,
+        src_width as usize,
+        src_height as usize,
+        in_w,
+        in_h,
+        mean,
+        std,
+    );
+
+    let input_tensor = create_input_tensor_for_session(session, [1, 3, in_h, in_w], input_data)?;
+    let outputs = session
+        .run(ort::inputs![input_tensor])
+        .map_err(|e| AiError::Inference(format!("{} run failed: {e}", spec.name)))?;
+
+    if outputs.len() == 0 {
+        return Err(AiError::Inference("Model returned zero outputs".to_owned()));
+    }
+    let (shape, data) = extract_tensor_as_f32(&outputs[0])?;
+    drop(outputs);
+    Ok((shape, data))
+}
+
+/// Confirm an empty portrait scan with an independent, whole-scene detector.
+/// This preserves back-facing or obscured people while rejecting non-portrait objects.
+pub(crate) fn scene_contains_person(
+    rgba16_srgb: &[u16],
+    width: u32,
+    height: u32,
+    spec: &ModelSpec,
+    path: &Path,
+) -> Result<bool, AiError> {
+    let cached = get_or_load_session(path)?;
+    let mut guard = cached
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (shape, data) = scene_logits(&mut guard.session, spec, rgba16_srgb, width, height)?;
+    drop(guard);
+    let (_, _, person) = extract_ade20k_classes_probability_map(&shape, &data, &[12], false)?;
+    // Ignore isolated uncertain responses. Keep small, high-confidence people.
+    Ok(person.iter().any(|&p| p > 0.90)
+        || person.iter().filter(|&&p| p > 0.60).count() >= (person.len() / 1000).max(4))
+}
+
 /// Runs real ONNX semantic mask inference (`Subject`, `Background`, `Sky`, or `Depth`)
 /// using the resolved [`ModelSpec`] and weight file at `model_path`.
 pub fn infer_semantic_mask(
@@ -97,35 +154,9 @@ pub fn infer_semantic_mask(
         | AiMaskTarget::LandscapeWater
         | AiMaskTarget::LandscapeVegetation
         | AiMaskTarget::LandscapeArchitecture => {
-            let (in_w, in_h) = resolve_input_hw(
-                &guard.session,
-                spec.input_width as usize,
-                spec.input_height as usize,
-            );
-            let input_data = resize_rgba16_to_nchw_f32(
-                rgba16_srgb,
-                src_width as usize,
-                src_height as usize,
-                in_w,
-                in_h,
-                mean,
-                std,
-            );
-
-            let input_tensor =
-                create_input_tensor_for_session(&guard.session, [1, 3, in_h, in_w], input_data)?;
-            let outputs = guard
-                .session
-                .run(ort::inputs![input_tensor])
-                .map_err(|e| AiError::Inference(format!("{} run failed: {e}", spec.name)))?;
-
-            if outputs.len() == 0 {
-                return Err(AiError::Inference("Model returned zero outputs".to_owned()));
-            }
-            let (shape, data) = extract_tensor_as_f32(&outputs[0])?;
-            drop(outputs);
+            let (shape, data) =
+                scene_logits(&mut guard.session, spec, rgba16_srgb, src_width, src_height)?;
             drop(guard);
-
             let (out_w, out_h, target_prob) = match target {
                 AiMaskTarget::Sky => extract_sky_probability_map(&shape, &data)?,
                 AiMaskTarget::LandscapeMountains => {
@@ -133,11 +164,11 @@ pub fn infer_semantic_mask(
                     extract_ade20k_classes_probability_map(&shape, &data, &[16, 34, 68], true)?
                 }
                 AiMaskTarget::LandscapeWater => {
-                    // ADE20K classes: water(21), sea(26), river(60), waterfall(113), lake(128).
+                    // ADE20K classes: water, sea, river, swimming pool, waterfall, lake.
                     extract_ade20k_classes_probability_map(
                         &shape,
                         &data,
-                        &[21, 26, 60, 113, 128],
+                        &[21, 26, 60, 109, 113, 128],
                         true,
                     )?
                 }

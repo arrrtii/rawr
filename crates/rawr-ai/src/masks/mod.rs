@@ -164,6 +164,10 @@ impl GeneratedMask {
         source: Option<rawr_core::AiMaskSource>,
     ) -> SubMask {
         SubMask::Raster {
+            subject_edges: matches!(&source, Some(rawr_core::AiMaskSource::Target { target_id })
+                if matches!(target_id.as_str(), "subject" | "background"))
+            .then(Box::default),
+            depth_selection: None,
             label: self.target.label().to_owned(),
             width: self.width,
             height: self.height,

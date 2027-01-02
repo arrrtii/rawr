@@ -44,6 +44,19 @@ pub(crate) fn load_app_icon_data() -> Option<Arc<egui::IconData>> {
 }
 
 fn main() -> eframe::Result {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--astro-batch") {
+        match app::run_astro_batch(args) {
+            Ok(report) => {
+                println!("{report}");
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("RAWr Astro: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -103,6 +116,9 @@ fn main() -> eframe::Result {
         .with_title("RAWr")
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([860.0, 560.0])
+        // macOS draws its traffic lights over the full-size content view.
+        // Other desktops use the window controls in RAWr's own header.
+        .with_decorations(cfg!(target_os = "macos"))
         .with_drag_and_drop(true);
     #[cfg(target_os = "macos")]
     {

@@ -31,6 +31,77 @@ fn synthetic_rgba8(w: u32, h: u32) -> Vec<u8> {
 }
 
 #[test]
+fn compose_rail_shows_the_translated_tools_and_selects_by_name_without_hover() {
+    use crate::i18n::{self, tr};
+    use egui::{Event, Modifiers, PointerButton, Shape};
+
+    let ctx = egui::Context::default();
+    theme::apply_darkroom_theme(&ctx);
+    let mut state = ComposeWorkspaceState::new();
+    for code in ["en", "pl"] {
+        i18n::select(Some(code));
+        i18n::install_fonts(&ctx, code);
+        let frame = |state: &mut ComposeWorkspaceState, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(super::TOOL_RAIL_WIDTH - 10., 500.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| state.render_left_tool_rail(ui),
+            );
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let shapes = frame(&mut state, vec![]);
+        let find = |name: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == name => {
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            s.clip_rect.contains_rect(rect) && !t.galley.elided,
+                            "{name} {rect:?}"
+                        );
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing visible label {name}"))
+        };
+        for tool in ComposeTool::ALL {
+            let label = find(tr(tool.rail_label()));
+            let key = find(tool.shortcut());
+            assert!(label.right() < key.left() && (label.center().y - key.center().y).abs() <= 1.);
+            let pos = label.center();
+            for pressed in [true, false] {
+                frame(
+                    &mut state,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(state.active_tool, tool);
+        }
+        for name in ["Layer Mask", "Quick Mask"] {
+            find(tr(name));
+        }
+    }
+    i18n::select(Some("en"));
+}
+
+#[test]
 fn compose_view_renders_cleanly_at_laptop_and_desktop_widths() {
     let ctx = egui::Context::default();
     theme::apply_darkroom_theme(&ctx);
@@ -1031,4 +1102,36 @@ fn malformed_rawrcomp_reports_load_error_and_blocks_autosave_overwrite() {
     assert_eq!(std::fs::read(&sidecar).unwrap(), bad_bytes);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn studio_tapped_tool_sticks_but_held_tool_returns() {
+    let ctx = egui::Context::default();
+    let mut state = ComposeWorkspaceState::new();
+    let mut frame = |time, key, pressed| {
+        let key_event = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(time),
+                events: vec![key_event],
+                ..Default::default()
+            },
+            |ui| {
+                state.handle_keyboard_shortcuts(ui.ctx());
+            },
+        )
+        .textures_delta
+        .clear();
+        state.active_tool
+    };
+    assert_eq!(frame(1., egui::Key::B, true), ComposeTool::PaintBrush);
+    assert_eq!(frame(1.09, egui::Key::B, false), ComposeTool::PaintBrush);
+    assert_eq!(frame(2., egui::Key::V, true), ComposeTool::MoveTransform);
+    assert_eq!(frame(2.6, egui::Key::V, false), ComposeTool::PaintBrush);
 }

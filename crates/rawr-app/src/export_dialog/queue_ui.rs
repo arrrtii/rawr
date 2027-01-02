@@ -6,10 +6,7 @@ use egui::{Align, Align2, Color32, CornerRadius, Margin, RichText, ScrollArea, S
 use std::path::PathBuf;
 
 impl ExportDialogState {
-    /// Renders a sleek, ultra-compact darkroom studio pill for the 34px top bar.
-    ///
-    /// Uses strictly ASCII text so it never wraps or hits missing Unicode glyphs.
-    /// Clicking toggles the floating Export Queue panel.
+    /// Keep the queue accessible as a status dot if the localized summary won't fit.
     pub fn render_top_bar_pill(&mut self, ui: &mut egui::Ui) {
         let batches = self.batch_statuses();
         let running = batches
@@ -116,7 +113,9 @@ impl ExportDialogState {
         let dot_diameter = 6.0;
         let dot_gap = 6.0;
         let right_pad = 8.0;
-        let pill_width = left_pad + dot_diameter + dot_gap + galley.size().x + right_pad;
+        let full_width = left_pad + dot_diameter + dot_gap + galley.size().x + right_pad;
+        let compact = full_width > ui.available_width();
+        let pill_width = if compact { pill_height } else { full_width };
 
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(pill_width, pill_height), egui::Sense::click());
@@ -163,7 +162,15 @@ impl ExportDialogState {
             rect.left() + left_pad + dot_diameter + dot_gap,
             rect.center().y - galley.size().y * 0.5,
         );
-        painter.galley(text_pos, galley, text_color);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), galley.text())
+        });
+        let hover_text = if compact {
+            format!("{}\n{hover_text}", galley.text())
+        } else {
+            painter.galley(text_pos, galley, text_color);
+            hover_text
+        };
 
         if response.on_hover_text(hover_text).clicked() {
             self.set_queue_popover_open(!self.queue_popover_open);

@@ -1,24 +1,30 @@
 mod ai_caches_jobs;
 mod ai_masks_models;
+mod ai_matting;
+mod brush_save;
 mod bulk_async;
 mod color_proof_canvas;
 mod compose_merge;
+mod depth_mask;
 mod develop_presets;
 mod export_publish_modules;
 mod layout_screenshots;
 mod library_workflows;
 mod pass6_regressions;
+mod relight;
 mod session_persistence;
+mod studio;
 mod ui_shortcuts_modals;
+#[cfg(not(target_os = "macos"))]
+mod window_frame;
 
 use super::RawrApp;
-use egui::{Color32, Rect, vec2};
 use rawr_ai::ModelManager;
 use rawr_catalog::{CatalogService, OsmTileCache};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn test_app(name: &str, run: impl FnOnce(&mut RawrApp, &Path)) {
+pub(super) fn test_app(name: &str, run: impl FnOnce(&mut RawrApp, &Path)) {
     let root = std::env::temp_dir().join(format!(
         "rawr_{name}_{}_{}",
         std::process::id(),
@@ -51,12 +57,6 @@ fn test_app(name: &str, run: impl FnOnce(&mut RawrApp, &Path)) {
             Err(_) => break,
         }
     }
-}
-
-fn is_matching_shadow(rect: Rect, label: &str, other: Rect, title: &str, ink: Color32) -> bool {
-    ink == Color32::from_black_alpha(190)
-        && title == label
-        && other == rect.translate(vec2(1.0, 1.0))
 }
 
 fn wait_for_relocation(app: &mut RawrApp, ctx: &egui::Context) {

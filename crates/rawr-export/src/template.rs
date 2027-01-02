@@ -28,6 +28,60 @@ pub fn render_filename_template_with_date(
     sequence_index: usize,
     date_ymd: &str,
 ) -> String {
+    render_filename_template_internal(template, source_name, sequence_index, date_ymd, None)
+}
+
+/// Renders an export filename stem for a Multi-Crop deliverable identified by `crop_tag`
+/// (e.g. `"16x9"`, `"4x5"`, `"1x1"`).
+///
+/// If `template` contains `{crop}` or `{ratio}`, the sanitized `crop_tag` replaces that token;
+/// otherwise `_{crop_tag}` is appended automatically so every aspect ratio produces a distinct stem.
+pub fn render_multi_crop_filename_template(
+    template: &str,
+    source_name: &str,
+    sequence_index: usize,
+    crop_tag: &str,
+) -> String {
+    let date_ymd = current_utc_date_ymd();
+    render_multi_crop_filename_template_with_date(
+        template,
+        source_name,
+        sequence_index,
+        crop_tag,
+        &date_ymd,
+    )
+}
+
+/// Deterministic variant of [`render_multi_crop_filename_template`] accepting an explicit `date_ymd`.
+pub fn render_multi_crop_filename_template_with_date(
+    template: &str,
+    source_name: &str,
+    sequence_index: usize,
+    crop_tag: &str,
+    date_ymd: &str,
+) -> String {
+    let clean_tag = crate::multi_crop::sanitize_crop_tag(crop_tag);
+    let effective_tag = if clean_tag.is_empty() {
+        "crop"
+    } else {
+        clean_tag.as_str()
+    };
+    render_filename_template_internal(
+        template,
+        source_name,
+        sequence_index,
+        date_ymd,
+        Some(effective_tag),
+    )
+}
+
+fn render_filename_template_internal(
+    template: &str,
+    source_name: &str,
+    sequence_index: usize,
+    date_ymd: &str,
+    crop_tag: Option<&str>,
+) -> String {
     let orig_stem = extract_source_stem(source_name);
     let effective_template = if template.trim().is_empty() {
         "{orig}"
@@ -35,22 +89,28 @@ pub fn render_filename_template_with_date(
         template
     };
 
-    let mut out = String::with_capacity(effective_template.len() + orig_stem.len() + 16);
+    let mut out = String::with_capacity(effective_template.len() + orig_stem.len() + 24);
+    let mut used_crop_token = false;
     let bytes = effective_template.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'{'
             && let Some(rel_end) = effective_template[i + 1..].find('}')
-            && let Some(replacement) = resolve_token(
-                &effective_template[i + 1..i + 1 + rel_end],
-                &orig_stem,
-                sequence_index,
-                date_ymd,
-            )
         {
-            out.push_str(&replacement);
-            i += rel_end + 2;
-            continue;
+            let token = &effective_template[i + 1..i + 1 + rel_end];
+            if let Some(tag) = crop_tag
+                && matches!(token, "crop" | "ratio")
+            {
+                out.push_str(tag);
+                used_crop_token = true;
+                i += rel_end + 2;
+                continue;
+            }
+            if let Some(replacement) = resolve_token(token, &orig_stem, sequence_index, date_ymd) {
+                out.push_str(&replacement);
+                i += rel_end + 2;
+                continue;
+            }
         }
         // Advance by one valid UTF-8 char.
         let Some(ch) = effective_template[i..].chars().next() else {
@@ -60,9 +120,21 @@ pub fn render_filename_template_with_date(
         i += ch.len_utf8();
     }
 
+    if let Some(tag) = crop_tag
+        && !used_crop_token
+    {
+        if !out.is_empty() && !out.ends_with('_') && !out.ends_with('-') {
+            out.push('_');
+        }
+        out.push_str(tag);
+    }
+
     let sanitized = sanitize_filename_stem(&out);
     if sanitized.is_empty() {
-        format!("export_{sequence_index:04}")
+        match crop_tag {
+            Some(tag) => format!("export_{sequence_index:04}_{tag}"),
+            None => format!("export_{sequence_index:04}"),
+        }
     } else {
         sanitized
     }

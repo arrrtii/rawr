@@ -6,27 +6,40 @@
 //! for 16-bit Lanczos3 resizing, output sharpening, `moxcms` ICC conversion, EXIF/XMP
 //! metadata embedding, and atomic writes.
 
+mod multi_crop_canvas;
+mod multi_crop_preview;
+mod multi_crop_ui;
 mod queue;
 mod queue_ui;
 mod ui;
 mod ui_sections;
 mod worker;
+pub use multi_crop_preview::{MultiCropPreviewItem, MultiCropScopePreview};
+pub(crate) use multi_crop_preview::{
+    MultiCropPreviewResult, PREVIEW_MAX_EDGE, analyze_smart_focal_rgba8,
+    analyze_smart_focal_rgba16, rgba8_to_preview_color_image, rgba16_to_preview_color_image,
+};
 pub(crate) use worker::load_enabled_ai_caches;
 
+#[cfg(test)]
+mod multi_crop_tests;
 #[cfg(test)]
 mod tests;
 
 pub use worker::try_composite_rawrcomp_onto_rgba16_srgb;
 
+use multi_crop_preview::MultiCropPreviewCache;
+use multi_crop_ui::MultiCropUiState;
 use queue::ExportQueueShared;
 use rawr_core::EditRecipe;
 use rawr_decode::DecodedImage;
 use rawr_export::{
-    ExportPreset, ExportProgress, ExportSettings, ExportSourceMetadata, all_export_presets,
+    ExportPreset, ExportProgress, ExportSettings, ExportSourceMetadata, MultiCropPlan,
+    all_export_presets,
 };
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// Single photo export work item (disk RAW/image or in-memory synthetic RAW).
 pub struct ExportJobTarget {
@@ -119,9 +132,11 @@ impl ExportBatchStatus {
 /// Modal state & non-blocking multi-batch background queue handle for the Export Photos dialog.
 pub struct ExportDialogState {
     pub open: bool,
+    pub check_delivery: bool,
     pub settings: ExportSettings,
     pub include_compose_layers: bool,
     pub scope: ExportScope,
+    pub multi_crop: MultiCropPlan,
     pub presets_dir: PathBuf,
     pub export_presets: Vec<ExportPreset>,
     pub active_preset_id: Option<String>,
@@ -133,6 +148,8 @@ pub struct ExportDialogState {
     is_running: bool,
     queue: Arc<Mutex<ExportQueueShared>>,
     queue_popover_open: bool,
+    multi_crop_ui: MultiCropUiState,
+    multi_crop_preview: MultiCropPreviewCache,
 }
 
 impl Default for ExportDialogState {
@@ -150,9 +167,11 @@ impl ExportDialogState {
 
         Self {
             open: false,
+            check_delivery: false,
             settings: ExportSettings::default(),
             include_compose_layers: true,
             scope: ExportScope::Current,
+            multi_crop: MultiCropPlan::default(),
             presets_dir,
             export_presets,
             active_preset_id: None,
@@ -164,7 +183,43 @@ impl ExportDialogState {
             is_running: false,
             queue: Arc::new(Mutex::new(ExportQueueShared::new())),
             queue_popover_open: false,
+            multi_crop_ui: MultiCropUiState::default(),
+            multi_crop_preview: MultiCropPreviewCache::default(),
         }
+    }
+
+    /// Returns a cloned snapshot of `self.multi_crop` when Multi-Crop mode is enabled.
+    pub fn snapshot_multi_crop_plan(&self) -> Option<MultiCropPlan> {
+        self.multi_crop.enabled.then(|| self.multi_crop.clone())
+    }
+
+    pub(crate) fn multi_crop_preview_index(&self) -> usize {
+        self.multi_crop_ui.preview_index
+    }
+
+    pub(crate) fn clamp_multi_crop_preview_index(&mut self, total: usize) {
+        self.multi_crop_ui.clamp_preview_index(total);
+    }
+
+    pub(crate) fn poll_multi_crop_preview(&mut self, ctx: &egui::Context) {
+        self.multi_crop_preview.poll(ctx);
+    }
+
+    pub(crate) fn clear_multi_crop_inflight(&mut self) {
+        self.multi_crop_preview.clear_inflight();
+    }
+
+    pub(crate) fn multi_crop_preview_needs_request(&self, request_key: &str) -> bool {
+        self.multi_crop_preview.needs_request(request_key)
+    }
+
+    pub(crate) fn begin_multi_crop_preview_request(
+        &mut self,
+        request_key: String,
+        photo_key: String,
+    ) -> (u64, mpsc::Sender<MultiCropPreviewResult>) {
+        self.multi_crop_preview
+            .begin_request(request_key, photo_key)
     }
 
     /// Reloads built-in and user-saved named export presets from `self.presets_dir`.

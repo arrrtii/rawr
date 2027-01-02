@@ -1,10 +1,10 @@
 //! Studio DAM sidebar Folders section: active folder card, recursive toggle, and subfolder CRUD.
 
-use super::sidebar::sidebar_header;
+use super::sidebar::{scope_row, sidebar_header};
 use super::{LibraryAction, LibrarySidebarState};
 use crate::i18n::tr;
 use crate::theme;
-use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Sense, Stroke};
+use egui::{RichText, ScrollArea};
 use rawr_catalog::CatalogScope;
 use std::path::{Path, PathBuf};
 
@@ -86,35 +86,15 @@ pub(super) fn render_folders_section(
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| folder.display().to_string());
 
-            let card_stroke = Stroke::new(1.0, theme::BORDER_HAIRLINE);
-            let card_fill = if folder_active {
-                Color32::from_gray(68)
-            } else {
-                theme::BG_CANVAS
-            };
-            let card_resp = egui::Frame::new()
-                .fill(card_fill)
-                .corner_radius(2)
-                .inner_margin(Margin::symmetric(8, 6))
-                .stroke(card_stroke)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(&folder_name)
-                            .strong()
-                            .size(12.0)
-                            .color(Color32::WHITE),
-                    );
-                    ui.label(
-                        RichText::new(truncate_path(folder, 30))
-                            .size(10.0)
-                            .monospace()
-                            .color(theme::TEXT_MUTED),
-                    );
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text(folder.display().to_string());
+            let card_resp = scope_row(
+                ui,
+                &folder_name,
+                folder_active,
+                None,
+                0,
+                Some(&truncate_path(folder, 30)),
+            )
+            .on_hover_text(folder.display().to_string());
 
             if card_resp.clicked() && !folder_active {
                 let scope = if include_subfolders {
@@ -203,18 +183,9 @@ pub(super) fn render_folders_section(
                                 active_scope,
                                 CatalogScope::Folder(p) | CatalogScope::FolderRecursive(p) if p == sub
                             );
-                            let sub_resp = ui
-                                .selectable_label(
-                                    sub_active,
-                                    RichText::new(format!(">  {name}")).size(11.5).color(
-                                        if sub_active {
-                                            theme::TEXT_ON_SELECTED
-                                        } else {
-                                            theme::TEXT_PRIMARY
-                                        },
-                                    ),
-                                )
-                                .on_hover_text(sub.display().to_string());
+                            let sub_resp =
+                                scope_row(ui, &format!(">  {name}"), sub_active, None, 0, None)
+                                    .on_hover_text(sub.display().to_string());
                             if sub_resp.clicked() {
                                 action.navigate_folder = Some(sub.clone());
                             }
@@ -240,25 +211,17 @@ pub(super) fn render_folders_section(
                 }
             }
         } else {
-            egui::Frame::new()
-                .fill(theme::BG_CANVAS)
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::same(8))
-                .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(tr("No folder open"))
-                            .strong()
-                            .size(11.5)
-                            .color(theme::TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new(tr("Open a folder or import photos to begin."))
-                            .size(10.5)
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
+            ui.label(
+                RichText::new(tr("No folder open"))
+                    .strong()
+                    .size(11.5)
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.label(
+                RichText::new(tr("Open a folder or import photos to begin."))
+                    .size(10.5)
+                    .color(theme::TEXT_MUTED),
+            );
         }
     }
 }

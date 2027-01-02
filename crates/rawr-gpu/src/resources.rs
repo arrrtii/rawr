@@ -1,9 +1,39 @@
-use crate::{MAX_RASTER_MASK_LAYERS, RawrGpuPipeline};
+use crate::RawrGpuPipeline;
 use egui_wgpu::wgpu;
 use rawr_color::{Lut3D, Mat3, SoftProofLut};
 use tracing::warn;
 
 impl RawrGpuPipeline {
+    /// The view retains the texture. A lighting drag only changes uniforms.
+    pub(crate) fn update_relight_depth(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: Option<&rawr_core::Relighting>,
+    ) {
+        let Some(scene) = scene else {
+            if self.uploaded_relight_depth.take().is_some() {
+                self.relight_depth_view = self.lens_blur_depth_view.clone();
+                self.rebuild_develop_bind_group(device);
+            }
+            return;
+        };
+        let depth = &scene.depth;
+        if self
+            .uploaded_relight_depth
+            .as_ref()
+            .is_some_and(|prev| prev.shares_storage(depth))
+        {
+            return;
+        }
+        let [w, h] = depth.size();
+        let tex = Self::create_depth_r8_texture(device, "rawr_relight_depth", w, h);
+        Self::write_depth_r8_data(queue, &tex, w, h, depth.pixels());
+        self.relight_depth_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.uploaded_relight_depth = Some(depth.clone());
+        self.rebuild_develop_bind_group(device);
+    }
+
     /// Uploads a dedicated single-channel `R8Unorm` depth map (`0` = far, `255` = near)
     /// for GPU-accelerated AI Lens Blur (`@binding(10)`).
     pub fn set_lens_blur_depth_map(
@@ -270,15 +300,11 @@ impl RawrGpuPipeline {
 
     pub(crate) fn create_ai_masks_texture(
         device: &wgpu::Device,
-        dim: u32,
+        size: wgpu::Extent3d,
     ) -> (wgpu::Texture, wgpu::TextureView) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rawr_ai_masks_tex"),
-            size: wgpu::Extent3d {
-                width: dim.max(1),
-                height: dim.max(1),
-                depth_or_array_layers: MAX_RASTER_MASK_LAYERS,
-            },
+            size,
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -355,11 +381,14 @@ impl RawrGpuPipeline {
                 &self.lut3d_view,
                 &self.linear_sampler,
                 &loaded.develop_uniform_buf,
+                &loaded.color_anchor_buf,
                 &loaded.mask_adjs_buf,
                 &loaded.sub_masks_buf,
                 &loaded.after_view,
                 &self.ai_masks_view,
+                &self.strands.view,
                 &self.lens_blur_depth_view,
+                &self.relight_depth_view,
                 "rawr_develop_bg",
             );
         }

@@ -12,13 +12,20 @@ impl ComposeWorkspaceState {
         ui.spacing_mut().slider_width = 60.0;
 
         ui.horizontal_centered(|ui| {
-            ui.label(
-                RichText::new(self.active_tool.badge())
-                    .strong()
-                    .monospace()
-                    .size(11.0)
-                    .color(Color32::WHITE),
+            let (icon_rect, icon_resp) =
+                ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+            super::tool_icons::paint_tool_icon(
+                ui.painter(),
+                icon_rect.center(),
+                self.active_tool,
+                theme::ACCENT_COPPER,
+                0.92,
             );
+            icon_resp.on_hover_text(format!(
+                "{} ({})",
+                tr(self.active_tool.label()),
+                self.active_tool.shortcut()
+            ));
             ui.separator();
 
             match self.active_tool {
@@ -203,7 +210,7 @@ impl ComposeWorkspaceState {
                             self.mask_paint_white = !self.mask_paint_white;
                         }
                     } else if self.active_tool == ComposeTool::PaintBrush {
-                        ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
+                        super::eyedropper::edit_paint_color(ui, &mut self.fg_color);
                     }
                 }
                 ComposeTool::Gradient => {
@@ -223,7 +230,7 @@ impl ComposeWorkspaceState {
                     if ui.small_button(gmode).clicked() {
                         self.gradient_to_transparent = !self.gradient_to_transparent;
                     }
-                    ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
+                    super::eyedropper::edit_paint_color(ui, &mut self.fg_color);
                     ui.label(
                         RichText::new(tr("Drag vector on canvas"))
                             .size(10.0)
@@ -231,7 +238,7 @@ impl ComposeWorkspaceState {
                     );
                 }
                 ComposeTool::PaintBucket => {
-                    ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
+                    super::eyedropper::edit_paint_color(ui, &mut self.fg_color);
                     ui.label(RichText::new(tr("Tol")).size(10.5).color(theme::TEXT_MUTED));
                     ui.add(
                         egui::DragValue::new(&mut self.bucket_tolerance)
@@ -359,7 +366,7 @@ impl ComposeWorkspaceState {
                             .size(10.5)
                             .color(theme::TEXT_MUTED),
                     );
-                    ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
+                    super::eyedropper::edit_paint_color(ui, &mut self.fg_color);
                 }
                 ComposeTool::Shape => {
                     let labels = [tr("Rectangle"), tr("Ellipse"), tr("Line")];
@@ -371,7 +378,7 @@ impl ComposeWorkspaceState {
                                 ui.selectable_value(&mut self.shape_kind_idx, i, *lbl);
                             }
                         });
-                    ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
+                    super::eyedropper::edit_paint_color(ui, &mut self.fg_color);
                     ui.label(
                         RichText::new(tr("Drag to draw"))
                             .size(10.0)
@@ -379,7 +386,7 @@ impl ComposeWorkspaceState {
                     );
                 }
                 ComposeTool::Eyedropper => {
-                    ui.color_edit_button_rgba_unmultiplied(&mut self.fg_color);
+                    super::eyedropper::edit_paint_color(ui, &mut self.fg_color);
                     ui.label(
                         RichText::new(format!(
                             "RGB({},{},{})",

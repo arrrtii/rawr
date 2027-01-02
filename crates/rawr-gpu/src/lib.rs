@@ -31,14 +31,18 @@ pub mod compose;
 pub use compose::*;
 
 mod bindings;
+mod color_anchors;
+mod color_sample;
 mod develop;
 mod headless;
 mod init;
 mod load;
+mod mask_readback;
 mod masks_pack;
 mod optics_pack;
 mod readback;
 mod resources;
+mod strands;
 mod types;
 mod uniforms;
 mod viewport;
@@ -54,8 +58,11 @@ use rawr_optics::{LensDatabase, OpticsMatchInfo};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use color_anchors::{anchor_preview_uv, anchor_source_uv};
+pub use color_sample::{ColorPatch, ColorSampleTile};
 pub use egui_wgpu::wgpu;
 pub use headless::HeadlessGpu;
+pub use mask_readback::MaskReadback;
 pub use types::{
     AUTO_PROXY_MAX_DIM, CompareMode, GpuError, GpuHistogram, OverlayOptions, ViewportProxyMode,
     is_hdr_surface_format, preferred_surface_format, wgpu_backends_for_pref,
@@ -130,6 +137,7 @@ struct LoadedGpuImage {
 
     // Stage B (Develop + Local Masks + Histogram)
     develop_uniform_buf: wgpu::Buffer,
+    color_anchor_buf: wgpu::Buffer,
     mask_adjs_buf: wgpu::Buffer,
     sub_masks_buf: wgpu::Buffer,
     sub_masks_capacity: usize,
@@ -189,6 +197,7 @@ pub struct RawrGpuPipeline {
 
     // AI / semantic raster mask layers (lazily upgraded from 1x1x16 placeholder to
     // 1024x1024x16 R8Unorm texture_2d_array on first raster mask upload)
+    strands: strands::StrandCache,
     ai_masks_tex: wgpu::Texture,
     ai_masks_view: wgpu::TextureView,
     ai_masks_allocated_full: bool,
@@ -200,6 +209,8 @@ pub struct RawrGpuPipeline {
     lens_blur_depth_view: wgpu::TextureView,
     lens_blur_depth_initialized: bool,
     has_lens_blur_depth_map: bool,
+    relight_depth_view: wgpu::TextureView,
+    uploaded_relight_depth: Option<rawr_core::RelightDepth>,
 
     // Display ICC Monitor LUT + Soft Proofing + Out-of-Gamut 3D LUTs
     display_lut_tex: wgpu::Texture,
@@ -324,7 +335,7 @@ impl RawrGpuPipeline {
         self.has_lens_blur_depth_map
     }
 
-    /// Returns `true` once the full `1024x1024x16` `ai_masks_tex` array has been lazily allocated.
+    /// Returns `true` once the working raster mask texture array has been lazily allocated.
     pub fn has_full_ai_masks_texture(&self) -> bool {
         self.ai_masks_allocated_full
     }

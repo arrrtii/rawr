@@ -97,7 +97,7 @@ pub(super) fn create_mask(
     };
     let num = idx + 1;
     recipe.masks.push(LocalMask {
-        id: format!("mask_{num}"),
+        id: LocalMask::fresh_id(),
         name: format!("{name_prefix} {num}"),
         enabled: true,
         inverted: false,
@@ -143,8 +143,21 @@ pub(super) fn render_masks_tab(
     render_auto_retouch_section(ui, state, recipe, out);
     render_onnx_models_drawer(ui, state, out);
 
-    // Create New Mask buttons
     widgets::section_header(ui, tr("Create New Mask"));
+    ui.add_enabled_ui(!at_limit && state.ai_busy_label.is_none(), |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(tr("Edit Object"))
+                .on_hover_text(tr("Click a region for local adjustments (Shift+E)"))
+                .clicked()
+            {
+                out.edit_object = Some(false);
+            }
+            if ui.button(tr("Replace Color")).clicked() {
+                out.edit_object = Some(true);
+            }
+        });
+    });
     ui.add_enabled_ui(!at_limit, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (label, kind) in [
@@ -290,7 +303,14 @@ pub(super) fn render_masks_tab(
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add(egui::Button::new("x").small())
+                            .add_enabled(
+                                !recipe
+                                    .masks
+                                    .iter()
+                                    .any(|m| m.references(&recipe.masks[idx].id)),
+                                egui::Button::new("x").small(),
+                            )
+                            .on_disabled_hover_text(tr("Remove or detach dependent links first."))
                             .on_hover_text(tr("Delete mask"))
                             .clicked()
                         {
@@ -326,6 +346,9 @@ pub(super) fn render_masks_tab(
             *active_tool,
             ActiveCanvasTool::MaskLinear(_)
                 | ActiveCanvasTool::MaskRadial(_)
+                | ActiveCanvasTool::MaskDepth(_)
+                | ActiveCanvasTool::MatteBackground { .. }
+                | ActiveCanvasTool::RefineEdge { .. }
                 | ActiveCanvasTool::MaskBrush { .. }
         ) {
             *active_tool = ActiveCanvasTool::PanZoom;
@@ -343,7 +366,11 @@ pub(super) fn render_masks_tab(
         return;
     }
 
+    if super::masks_live::show(ui, state, recipe, overlays, active_tool, out, sel_idx) {
+        return;
+    }
     let mask = &mut recipe.masks[sel_idx];
+    super::masks_inspector::show(ui, state, mask, sel_idx, active_tool, overlays, out);
 
     ui.add_space(6.0);
     let mut opacity_pct = mask.opacity * 100.0;
@@ -362,7 +389,7 @@ pub(super) fn render_masks_tab(
     }
     out.apply_slider(r);
 
-    render_mask_components(ui, state, mask, sel_idx, active_tool, out);
+    render_mask_components(ui, state, mask, sel_idx, active_tool, overlays, out);
     render_ai_mask_refine(ui, mask, out);
     render_local_adjustments(ui, &mut mask.adjustments, out);
 }

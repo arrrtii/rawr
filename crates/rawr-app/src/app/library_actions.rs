@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 impl RawrApp {
     pub(super) fn library(&mut self, ui: &mut Ui) -> LibraryAction {
+        self.library_navigation(ui);
+        self.library_view_state.floating = self.studio.settings.floating;
         let mut a = library_view::render_dam_filter_bar(
             ui,
             &mut self.filter,
@@ -66,7 +68,6 @@ impl RawrApp {
                 self.selected_paths.len().max(1),
             ));
         }
-        self.render_side_panel_toggles(ui);
         a.merge(library_view::render_dam_grid(
             ui,
             &self.entries,
@@ -80,6 +81,7 @@ impl RawrApp {
             self.catalog.thumbnail_cache(),
             self.clipboard.is_some(),
         ));
+        self.finish_navigation(ui);
         a
     }
 
@@ -340,6 +342,11 @@ impl RawrApp {
             } else {
                 self.select(Some(path), ctx);
             }
+            // A grid click should leave the row under the pointer, even when
+            // Ctrl-click promotes a different photo to the active selection.
+            self.library_view_state
+                .grid_active_path
+                .clone_from(&self.selected);
         }
         if a.select_all_visible {
             let next_selection: HashSet<PathBuf> =

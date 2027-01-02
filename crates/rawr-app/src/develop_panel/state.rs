@@ -40,7 +40,9 @@ pub enum ActiveCanvasTool {
     WbEyedropper,
     TargetedAdjustment(TatTarget),
     PointColorPicker,
+    ColorAnchorPicker,
     LensBlurFocusPicker,
+    Relight(usize),
     GuidedUpright,
     RedEye {
         radius: f32,
@@ -53,7 +55,18 @@ pub enum ActiveCanvasTool {
     },
     MaskLinear(usize),
     MaskRadial(usize),
+    MaskDepth(usize),
+    MatteBackground {
+        mask_idx: usize,
+        radius: f32,
+    },
     MaskBrush {
+        mask_idx: usize,
+        radius: f32,
+        feather: f32,
+        flow: f32,
+    },
+    RefineEdge {
         mask_idx: usize,
         radius: f32,
         feather: f32,
@@ -74,6 +87,12 @@ impl ActiveCanvasTool {
             Self::AiObjectBox | Self::AiObjectBrush | Self::AiObjectPoints
         )
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RelightAction {
+    Start(rawr_core::LightStyle),
+    Refresh,
 }
 
 /// Active sub-tab inside the Develop inspector.
@@ -127,17 +146,26 @@ pub struct DevelopPanelState {
     pub hsl_tab: usize,
     /// Currently selected local mask index inside `recipe.masks`.
     pub selected_mask: Option<usize>,
+    pub(crate) inspection: Option<super::masks_inspector::Inspection>,
     pub active_submask: usize,
+    pub reveal_depth_controls: bool,
+    pub reveal_subject_controls: bool,
     /// Input buffer for naming a new snapshot.
     pub new_snapshot_name: String,
     /// Preset currently hovered in the Presets tab for live GPU preview.
     pub hover_preview_preset: Option<Preset>,
+    pub bypass: Option<&'static str>,
+    pub reveal_section: Option<&'static str>,
+    pub modified_only: bool,
+    pub pinned_only: bool,
+    pub pinned_groups: std::collections::BTreeSet<String>,
     /// Live preset strength multiplier (`0.0..=2.0`, corresponding to `0%..=200%`).
     pub preset_amount: f32,
     /// ID of the currently applied preset being scaled by `preset_amount`, if any.
     pub active_preset_id: Option<String>,
     /// Active brush parameters for newly activated mask brushes.
     pub brush_radius: f32,
+    pub matte_sample_radius: f32,
     pub brush_feather: f32,
     pub brush_flow: f32,
     /// Active spot heal/clone tool parameters.
@@ -188,6 +216,7 @@ pub struct DevelopPanelState {
     pub lensfun_updating: bool,
     /// Currently selected Point Color swatch index inside `recipe.point_colors`.
     pub selected_point_color: Option<usize>,
+    pub selected_color_anchor: usize,
     /// Active Red-Eye removal tool radius (normalized image height fraction).
     pub red_eye_radius: f32,
     /// Active AI Content-Aware Remove brush radius (normalized image height fraction).
@@ -199,6 +228,7 @@ pub struct DevelopPanelState {
     pub reflection_remove_strength: f32,
     /// Whether an AI depth map is cached and ready for Lens Blur on the active photo.
     pub has_lens_blur_depth: bool,
+    pub active_light: usize,
     /// Whether split Reference View mode is currently active.
     pub reference_view_active: bool,
     /// Strength multiplier for automatic studio portrait retouch presets (`0.25..=1.50`).
@@ -249,12 +279,21 @@ impl Default for DevelopPanelState {
             curve_channel: 0,
             hsl_tab: 0,
             selected_mask: None,
+            inspection: None,
             active_submask: 0,
+            reveal_depth_controls: false,
+            reveal_subject_controls: false,
             new_snapshot_name: String::new(),
             hover_preview_preset: None,
+            bypass: None,
+            reveal_section: None,
+            modified_only: false,
+            pinned_only: false,
+            pinned_groups: Default::default(),
             preset_amount: 1.0,
             active_preset_id: None,
             brush_radius: 0.04,
+            matte_sample_radius: 0.04,
             brush_feather: 0.5,
             brush_flow: 0.85,
             spot_is_heal: true,
@@ -282,11 +321,13 @@ impl Default for DevelopPanelState {
             show_manual_profile_picker: false,
             lensfun_updating: false,
             selected_point_color: None,
+            selected_color_anchor: 0,
             red_eye_radius: 0.018,
             remove_brush_radius: 0.035,
             remove_use_generative_ai: true,
             reflection_remove_strength: 0.65,
             has_lens_blur_depth: false,
+            active_light: 0,
             reference_view_active: false,
             retouch_strength: 1.0,
             suite_amount: 1.0,
@@ -452,8 +493,14 @@ impl DevelopPanelState {
 /// Action signals emitted by [`super::render_develop_inspector`] for `app.rs` to execute.
 #[derive(Debug, Default)]
 pub struct DevelopPanelOutput {
+    pub inspect_mask: Option<usize>,
+    /// (source, duplicate instead of replacing)
+    pub freeze_mask: Option<(usize, bool)>,
+    pub focus_issue: Option<[f32; 2]>,
     pub changed: bool,
     pub committed: bool,
+    pub mask_commit: Option<&'static str>,
+    pub run_matting: Option<(usize, usize)>,
     pub curation_changed: bool,
     pub overlays_changed: bool,
     pub load_lut_requested: bool,
@@ -499,6 +546,11 @@ pub struct DevelopPanelOutput {
     pub clear_lcp_file_requested: bool,
     pub update_lensfun_db_requested: bool,
     pub generate_lens_blur_depth: bool,
+    pub relight: Option<RelightAction>,
+    pub map_existing_light: bool,
+    pub open_atmosphere: bool,
+    pub open_history_branches: bool,
+    pub edit_object: Option<bool>,
     pub run_auto_upright: bool,
     pub solve_guided_upright: bool,
     pub generate_people_mask: Option<PeopleMaskPart>,

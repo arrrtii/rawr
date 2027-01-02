@@ -15,6 +15,10 @@ pub(super) fn render_versions_tab(
     has_clipboard: bool,
     out: &mut DevelopPanelOutput,
 ) {
+    if ui.button(tr("History Branches…")).clicked() {
+        out.open_history_branches = true;
+    }
+
     // Virtual Copies
     widgets::section_header(ui, tr("Virtual Copies"));
 

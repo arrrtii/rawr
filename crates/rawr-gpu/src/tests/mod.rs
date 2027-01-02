@@ -1,9 +1,16 @@
+mod brush;
+mod color_anchors;
 mod color_profiles;
+mod color_replacement;
+mod depth_edges;
 mod develop_core;
 mod hdr_viewport;
+mod live_masks;
 mod masks_raster;
 mod masks_vector;
 mod pipeline_safety;
+mod relight;
+mod strands;
 
 use crate::{GpuError, HeadlessGpu};
 use rawr_core::PhotoMetadata;

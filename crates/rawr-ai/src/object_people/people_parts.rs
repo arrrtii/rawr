@@ -129,22 +129,6 @@ pub(crate) fn refine_people_subpart_prob(
             out
         }
         PeopleMaskPart::FacialHair => {
-            let mut min_y = h;
-            let mut max_y = 0usize;
-            for y in 0..h {
-                for x in 0..w {
-                    if base_prob[y * w + x] > 0.30 {
-                        min_y = min_y.min(y);
-                        max_y = max_y.max(y);
-                    }
-                }
-            }
-            if max_y <= min_y {
-                return vec![0.0; n];
-            }
-            let span_y = (max_y - min_y) as f32;
-            let lower_start = min_y as f32 + span_y * 0.54;
-            let lower_full = min_y as f32 + span_y * 0.68;
             let luma: Vec<f32> = rgb
                 .iter()
                 .map(|c| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2])
@@ -152,10 +136,6 @@ pub(crate) fn refine_people_subpart_prob(
             let blur = box_blur(&luma, w, h, (w.min(h) / 48).clamp(1, 3));
             let mut out = vec![0.0f32; n];
             for y in 0..h {
-                let lower_w = smoothstep(lower_start, lower_full, y as f32);
-                if lower_w <= 1e-3 {
-                    continue;
-                }
                 for x in 0..w {
                     let i = y * w + x;
                     let p = base_prob[i];
@@ -169,14 +149,54 @@ pub(crate) fn refine_people_subpart_prob(
                     let not_lip = 1.0 - smoothstep(0.14, 0.28, r - g);
                     let beard_cue =
                         (0.50 * dark_beard + 0.30 * (1.0 - skin_p) + 0.20 * tex).clamp(0.0, 1.0);
-                    out[i] =
-                        (p * lower_w * not_lip * smoothstep(0.32, 0.65, beard_cue)).clamp(0.0, 1.0);
+                    out[i] = (p * not_lip * smoothstep(0.32, 0.65, beard_cue)).clamp(0.0, 1.0);
                 }
             }
             out
         }
         _ => base_prob[..n].to_vec(),
     }
+}
+
+/// Filter only the occupied region of sparse face maps. Two box passes spread
+/// nonzero alpha by 2r and require a further 2r of guide samples at its edges.
+#[cfg(feature = "onnx")]
+fn refine_part_edges(rgb: &[[f32; 3]], prob: &[f32], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (y, row) in prob.chunks_exact(w).enumerate() {
+        let visible = |&v: &f32| v >= 0.5 / 255.0;
+        if let Some(first) = row.iter().position(visible) {
+            x0 = x0.min(first);
+            x1 = x1.max(row.iter().rposition(visible).unwrap_or(first) + 1);
+            y0 = y0.min(y);
+            y1 = y + 1;
+        }
+    }
+    if x0 >= x1 {
+        return vec![0; w * h];
+    }
+    let margin = radius * 4;
+    x0 = x0.saturating_sub(margin);
+    y0 = y0.saturating_sub(margin);
+    x1 = (x1 + margin).min(w);
+    y1 = (y1 + margin).min(h);
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    if cw * ch > w * h * 3 / 4 {
+        return quantize_u8(&guided_filter_rgb(rgb, prob, w, h, radius, 0.0015));
+    }
+    let mut guide = Vec::with_capacity(cw * ch);
+    let mut crop = Vec::with_capacity(cw * ch);
+    for y in y0..y1 {
+        guide.extend_from_slice(&rgb[y * w + x0..y * w + x1]);
+        crop.extend_from_slice(&prob[y * w + x0..y * w + x1]);
+    }
+    let alpha = quantize_u8(&guided_filter_rgb(&guide, &crop, cw, ch, radius, 0.0015));
+    let mut result = vec![0; w * h];
+    for (y, row) in alpha.chunks_exact(cw).enumerate() {
+        let start = (y + y0) * w + x0;
+        result[start..start + cw].copy_from_slice(row);
+    }
+    result
 }
 
 /// Generates a soft portrait/people semantic mask for a specific [`PeopleMaskPart`]
@@ -278,6 +298,51 @@ pub fn generate_people_parts_batch_for_person(
         let face_model = models.resolve_installed(AiModelKind::PeopleSegment);
         let human_model = models.resolve_installed(AiModelKind::HumanParsing);
 
+        let faces = if let Some(b) = person_box_uv {
+            vec![b]
+        } else if face_model.is_some() || human_model.is_some() {
+            let (boxes, neural) =
+                super::portrait::portrait_boxes(rgba16_srgb, width, height, models);
+            // The portrait parsers assume a person is present. A valid negative from
+            // both detectors is stronger evidence than parsing the entire background.
+            if neural
+                && boxes.is_empty()
+                && let Some((scene_spec, path)) =
+                    models.resolve_installed(AiModelKind::SkySegmentation)
+                && let Ok(false) = crate::onnx_engine::scene_contains_person(
+                    rgba16_srgb,
+                    width,
+                    height,
+                    &scene_spec,
+                    &path,
+                )
+            {
+                let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
+                return unique_parts
+                    .into_iter()
+                    .map(|part| {
+                        (
+                            part,
+                            GeneratedMask {
+                                target: AiMaskTarget::Subject,
+                                width: mask_w as u32,
+                                height: mask_h as u32,
+                                alpha_r8: vec![0; mask_w * mask_h],
+                                engine_label: format!(
+                                    "ONNX YuNet + {} (No People)",
+                                    scene_spec.name
+                                ),
+                                elapsed_ms,
+                            },
+                        )
+                    })
+                    .collect();
+            }
+            boxes.into_iter().map(|(b, _)| b).collect()
+        } else {
+            Vec::new()
+        };
+
         let mut face_parts: Vec<PeopleMaskPart> = Vec::new();
         let mut human_parts: Vec<PeopleMaskPart> = Vec::new();
 
@@ -322,7 +387,7 @@ pub fn generate_people_parts_batch_for_person(
                 mask_h,
                 spec,
                 model_path,
-                models,
+                &faces,
             ) {
                 Ok(maps) => face_maps = maps,
                 Err(err) => {
@@ -355,7 +420,7 @@ pub fn generate_people_parts_batch_for_person(
                 mask_h,
                 spec,
                 model_path,
-                models,
+                &faces,
             ) {
                 Ok(maps) => human_maps = maps,
                 Err(err) => {
@@ -370,8 +435,6 @@ pub fn generate_people_parts_batch_for_person(
         if !face_maps.is_empty() || !human_maps.is_empty() {
             let rgb_guide =
                 extract_rgb_preview(rgba16_srgb, width as usize, height as usize, mask_w, mask_h);
-            let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
-
             for &part in &unique_parts {
                 let prob_and_label: Option<(Vec<f32>, String)> = match part {
                     PeopleMaskPart::BodySkin | PeopleMaskPart::EntirePerson => {
@@ -406,20 +469,19 @@ pub fn generate_people_parts_batch_for_person(
                         | PeopleMaskPart::IrisPupil
                         | PeopleMaskPart::Eyebrows
                         | PeopleMaskPart::Lips
-                        | PeopleMaskPart::Teeth => (mask_w.min(mask_h) / 96).clamp(2, 5),
+                        | PeopleMaskPart::Teeth => (mask_w.min(mask_h) / 200).clamp(1, 4),
                         _ => (mask_w.min(mask_h) / 64).clamp(3, 10),
                     };
-                    let refined =
-                        guided_filter_rgb(&rgb_guide, &sub_prob, mask_w, mask_h, radius, 0.0015);
+                    let alpha_r8 = refine_part_edges(&rgb_guide, &sub_prob, mask_w, mask_h, radius);
                     resolved.insert(
                         part,
                         GeneratedMask {
                             target: AiMaskTarget::Subject,
                             width: mask_w as u32,
                             height: mask_h as u32,
-                            alpha_r8: quantize_u8(&refined),
+                            alpha_r8,
                             engine_label,
-                            elapsed_ms,
+                            elapsed_ms: start.elapsed().as_secs_f32() * 1000.0,
                         },
                     );
                 }
@@ -473,4 +535,31 @@ pub fn generate_people_parts_batch_for_person(
         .into_iter()
         .filter_map(|p| resolved.remove(&p).map(|m| (p, m)))
         .collect()
+}
+
+#[cfg(feature = "onnx")]
+#[test]
+fn sparse_face_filter_matches_full_frame_even_at_the_border() {
+    let (w, h) = (147, 93);
+    let rgb: Vec<_> = (0..w * h)
+        .map(|i| {
+            [
+                (i % w) as f32 / w as f32,
+                (i / w) as f32 / h as f32,
+                ((i * 17) % 137) as f32 / 137.,
+            ]
+        })
+        .collect();
+    for (x, y) in [(0, 0), (63, 29), (w - 9, h - 7)] {
+        let mut p = vec![0.0; w * h];
+        for row in y..y + 7 {
+            p[row * w + x..row * w + x + 9].fill(0.82);
+        }
+        for r in [1, 4, 10] {
+            let full = quantize_u8(&guided_filter_rgb(&rgb, &p, w, h, r, 0.0015));
+            let sparse = refine_part_edges(&rgb, &p, w, h, r);
+            assert_eq!(sparse.len(), full.len());
+            assert!(sparse.iter().zip(full).all(|(&a, b)| a.abs_diff(b) <= 1));
+        }
+    }
 }

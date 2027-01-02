@@ -1,4 +1,3 @@
-use super::paint_disclosure_triangle;
 use crate::i18n::tr;
 use crate::theme;
 use egui::{
@@ -6,9 +5,14 @@ use egui::{
 };
 use rawr_gpu::GpuHistogram;
 
-/// Draws the GPU-computed RGB + Luminance histogram with shadow/highlight clipping triangles.
-pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bool) -> Response {
-    let desired = Vec2::new(ui.available_width(), 96.0);
+/// Draws the GPU-computed RGB + Luminance histogram with shadow/highlight clipping LEDs.
+pub fn histogram_widget(
+    ui: &mut Ui,
+    hist: &GpuHistogram,
+    show_clipping: &mut bool,
+    height: f32,
+) -> Response {
+    let desired = Vec2::new(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
 
     if response.clicked() {
@@ -18,7 +22,7 @@ pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bo
         let painter = ui.painter();
         painter.rect(
             rect,
-            CornerRadius::same(2),
+            CornerRadius::same(5),
             theme::BG_DEEP,
             Stroke::new(1.0, theme::BORDER_HAIRLINE),
             StrokeKind::Inside,
@@ -33,7 +37,7 @@ pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bo
             let x = inner.left() + w * (i as f32 / 5.0);
             painter.line_segment(
                 [Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())],
-                Stroke::new(1.0, Color32::from_white_alpha(14)),
+                Stroke::new(1.0, Color32::from_white_alpha(10)),
             );
         }
 
@@ -90,56 +94,7 @@ pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bo
             );
         }
 
-        // Keep both buttons inside the Develop panel's 20-point clipping hit areas.
-        for (x, clipped, color, shadows) in [
-            (
-                rect.left() + 10.0,
-                hist.shadow_clip_pct,
-                Color32::from_rgb(74, 222, 128),
-                true,
-            ),
-            (
-                rect.right() - 10.0,
-                hist.highlight_clip_pct,
-                Color32::from_rgb(248, 113, 113),
-                false,
-            ),
-        ] {
-            let center = Pos2::new(x, rect.top() + 10.0);
-            let button = Rect::from_center_size(center, Vec2::splat(14.0));
-            let border = if *show_clipping {
-                theme::TEXT_MUTED
-            } else {
-                theme::BORDER_SUBTLE
-            };
-            painter.rect(
-                button,
-                CornerRadius::same(1),
-                Color32::from_gray(18),
-                Stroke::new(1.0, border),
-                StrokeKind::Inside,
-            );
-            let fill = if clipped > 0.1 {
-                color
-            } else if *show_clipping {
-                Color32::WHITE
-            } else {
-                Color32::from_gray(112)
-            };
-            if shadows {
-                paint_disclosure_triangle(painter, center, 8.0, true, fill);
-            } else {
-                painter.add(Shape::convex_polygon(
-                    vec![
-                        center + Vec2::new(0.0, -2.8),
-                        center + Vec2::new(4.0, 2.8),
-                        center + Vec2::new(-4.0, 2.8),
-                    ],
-                    fill,
-                    Stroke::NONE,
-                ));
-            }
-        }
+        paint_clipping_leds(painter, rect, hist, *show_clipping);
     }
 
     response.on_hover_text(tr_format!(
@@ -147,4 +102,33 @@ pub fn histogram_widget(ui: &mut Ui, hist: &GpuHistogram, show_clipping: &mut bo
         format_args!("{:.2}", hist.shadow_clip_pct),
         format_args!("{:.2}", hist.highlight_clip_pct)
     ))
+}
+
+fn paint_clipping_leds(painter: &egui::Painter, rect: Rect, hist: &GpuHistogram, overlay: bool) {
+    // Keep the entire halo inside each of the Develop panel's 20-point hit areas.
+    for (x, clipped_pct, color) in [
+        (
+            rect.left() + 10.0,
+            hist.shadow_clip_pct,
+            Color32::from_rgb(56, 189, 248),
+        ),
+        (
+            rect.right() - 10.0,
+            hist.highlight_clip_pct,
+            Color32::from_rgb(248, 113, 113),
+        ),
+    ] {
+        let center = Pos2::new(x, rect.top() + 10.0);
+        painter.circle_filled(center, 7.5, theme::BG_DEEP);
+        if clipped_pct > 0.1 {
+            painter.circle_filled(center, 7.0, color.gamma_multiply(0.12));
+            painter.circle_filled(center, 5.0, color.gamma_multiply(0.25));
+            painter.circle_filled(center, 3.5, color);
+        } else {
+            painter.circle_filled(center, 3.5, theme::BORDER_SUBTLE);
+        }
+        if overlay {
+            painter.circle_stroke(center, 6.5, Stroke::new(1.0, color.gamma_multiply(0.65)));
+        }
+    }
 }

@@ -370,7 +370,7 @@ fn nlm_denoise_reduces_synthetic_noise_while_preserving_edge() {
 
 #[test]
 fn model_manager_lists_expected_models() {
-    assert_eq!(AiModelKind::ALL.len(), 9);
+    assert_eq!(AiModelKind::ALL.len(), 10);
     assert!(AiModelKind::ALL.contains(&AiModelKind::HumanParsing));
     assert_eq!(
         AiModelKind::HumanParsing.label(),
@@ -378,7 +378,7 @@ fn model_manager_lists_expected_models() {
     );
 
     let std_catalog = ModelManager::catalog_for_tier(ModelTier::Standard);
-    assert_eq!(std_catalog.len(), 9);
+    assert_eq!(std_catalog.len(), 10);
     assert_eq!(std_catalog, ModelManager::catalog());
 
     let std_filenames: Vec<&str> = std_catalog.iter().map(|s| s.filename.as_str()).collect();
@@ -393,7 +393,7 @@ fn model_manager_lists_expected_models() {
     assert!(std_filenames.contains(&"realesrgan_x2_compact.onnx"));
 
     let cuda_catalog = ModelManager::catalog_for_tier(ModelTier::NvidiaCuda);
-    assert_eq!(cuda_catalog.len(), 9);
+    assert_eq!(cuda_catalog.len(), 10);
 
     let cuda_filenames: Vec<&str> = cuda_catalog.iter().map(|s| s.filename.as_str()).collect();
     assert!(cuda_filenames.contains(&"ben2_fp16.onnx"));
@@ -1964,7 +1964,7 @@ fn webgpu_collects_wide_split_nodes_for_cpu_fallback() {
 #[test]
 fn face_model_catalog_and_neural_clustering() {
     // Verify FaceModelId specs & Hugging Face URLs without altering ModelManager::catalog().
-    assert_eq!(ModelManager::catalog().len(), 9);
+    assert_eq!(ModelManager::catalog().len(), 10);
 
     let face_catalog = ModelManager::face_catalog();
     assert_eq!(face_catalog.len(), 2);
@@ -2923,6 +2923,28 @@ fn denoise_highlight_reconstruction_eliminates_magenta_clipping_and_preserves_co
 }
 
 #[test]
+fn mask_blur_matches_clamped_kernel_for_narrow_and_landscape_inputs() {
+    for (w, h, r) in [(1usize, 19usize, 4isize), (9, 1, 6), (37, 17, 3), (6, 3, 8)] {
+        let input: Vec<_> = (0..w * h).map(|i| ((i * 37) % 109) as f32 / 109.).collect();
+        let blurred = masks::box_blur(&input, w, h, r as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = 0.0f64;
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        let yy = y.saturating_add_signed(dy).min(h - 1);
+                        let xx = x.saturating_add_signed(dx).min(w - 1);
+                        sum += f64::from(input[yy * w + xx]);
+                    }
+                }
+                let expected = sum / (2 * r + 1).pow(2) as f64;
+                assert!((f64::from(blurred[y * w + x]) - expected).abs() < 1e-5);
+            }
+        }
+    }
+}
+
+#[test]
 fn guided_filter_rgb_preserves_chromatic_edge_with_equal_luminance() {
     let w = 64usize;
     let h = 32usize;
@@ -3084,6 +3106,28 @@ fn people_part_class_maps_match_verified_face_parsing_and_clothes_configs() {
 }
 
 #[test]
+fn missing_person_cannot_turn_into_an_all_people_adjustment() {
+    let models = ModelManager::new(PathBuf::from("nonexistent-portrait-test-models"));
+    let sources = [
+        rawr_core::AiMaskSource::People {
+            parts: vec![PeopleMaskPart::FaceSkin],
+            person_index: Some(2),
+        },
+        rawr_core::AiMaskSource::UnderEyes {
+            person_index: Some(2),
+        },
+    ];
+    let rgba = [45000, 32000, 24000, 65535].repeat(64 * 32);
+    let masks =
+        recompute_ai_masks_from_sources(&rgba, 64, 32, &[&sources[0], &sources[1]], 64, &models);
+    assert_eq!(masks.len(), 2);
+    for m in masks {
+        assert_eq!((m.width, m.height), (64, 32));
+        assert!(m.alpha_r8.iter().all(|&a| a == 0));
+    }
+}
+
+#[test]
 fn recompute_stale_ai_masks_for_recipe_regenerates_in_place() {
     // Synthetic portrait frame (skin oval on cool studio background).
     let w = 96u32;
@@ -3110,6 +3154,8 @@ fn recompute_stale_ai_masks_for_recipe_regenerates_in_place() {
     let mut mask = rawr_core::LocalMask {
         name: "Face Skin".to_owned(),
         sub_masks: vec![rawr_core::SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Face Skin".to_owned(),
             width: 1,
             height: 1,
@@ -3251,6 +3297,8 @@ fn object_prompt_positive_and_negative_points_separate_foreground_from_excluded_
     recipe.masks.push(rawr_core::LocalMask {
         name: "Interactive Object".to_owned(),
         sub_masks: vec![SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Object".to_owned(),
             width: 1,
             height: 1,

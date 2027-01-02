@@ -6,9 +6,8 @@ use crate::i18n::tr;
 use crate::library_view::{self, WorkspaceMode};
 use crate::modules_view::{self, ModulesAction};
 use crate::quick_start;
-use crate::theme;
 use crate::web_gallery_dialog;
-use egui::{Align, Color32, Layout, Rect, RichText, Stroke, Ui, Vec2};
+use egui::{Align, Color32, Layout, RichText, Ui};
 use rawr_catalog::{CatalogFilter, CatalogScope};
 use rawr_core::PickFlag;
 
@@ -55,69 +54,27 @@ impl RawrApp {
         }
     }
 
-    fn render_panel_edge_toggles(&mut self, ui: &mut Ui) {
-        if self.any_modal_open() || self.lights_out != 0 {
-            return;
-        }
-        let mut changed = panel_rail(
-            ui,
-            egui::Panel::top("rawr_edge_toggle_top"),
-            Vec2::UP,
-            &mut self.show_top_bar,
-            tr("Top Bar (F5)"),
-        );
-        if !matches!(self.mode, WorkspaceMode::Library | WorkspaceMode::Slideshow) {
-            changed |= panel_rail(
-                ui,
-                egui::Panel::bottom("rawr_edge_toggle_bottom"),
-                Vec2::DOWN,
-                &mut self.show_filmstrip,
-                tr("Filmstrip (F6)"),
-            );
-        }
-        if changed {
-            self.save_preferences();
-        }
-    }
-
-    pub(super) fn render_side_panel_toggles(&mut self, ui: &mut Ui) {
-        if self.any_modal_open() || self.lights_out != 0 {
-            return;
-        }
-        let mut changed = panel_rail(
-            ui,
-            egui::Panel::left("rawr_edge_toggle_left"),
-            Vec2::LEFT,
-            &mut self.show_left_panel,
-            tr("Left Panel (F7)"),
-        );
-        if self.mode == WorkspaceMode::Develop || self.show_metadata_panel {
-            changed |= panel_rail(
-                ui,
-                egui::Panel::right("rawr_edge_toggle_right"),
-                Vec2::RIGHT,
-                &mut self.show_right_panel,
-                tr("Right Panel (F8)"),
-            );
-        }
-        if changed {
-            self.save_preferences();
-        }
-    }
-
     pub(super) fn frame(&mut self, ui: &mut Ui) {
+        self.studio_frame(ui);
+        self.workspace_frame(ui);
+        #[cfg(not(target_os = "macos"))]
+        super::window_frame::show(ui, self.show_top_bar, self.relocation_busy());
+    }
+
+    fn workspace_frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if self.relocation_busy() && ctx.input(|i| i.viewport().close_requested()) {
             self.cancel_relocation();
             self.import_dialog.cancel_ingest();
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && !self.flush_active_photo_edits_before_transition()
+            && (!self.flush_active_photo_edits_before_transition() || self.astro.confirm_exit())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.last_viewport_rect = None;
         self.poll(&ctx);
+        self.poll_astro();
         if self.relocation_busy() {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -137,6 +94,7 @@ impl RawrApp {
         if self.show_top_bar {
             self.top_bar(ui);
         }
+        self.activity_line(ui);
         let transfer = self.model_transfer();
         if let Some(transfer) = &transfer
             && !self.any_modal_open()
@@ -160,7 +118,8 @@ impl RawrApp {
             let has_unsaved = self.has_unsaved_sidecar_edits()
                 || self.sidecar_load_error.is_some()
                 || self.compose.has_unsaved_edits()
-                || self.compose.sidecar_load_error.is_some();
+                || self.compose.sidecar_load_error.is_some()
+                || self.history_branches.has_unsaved_store();
             let (close, retry_save, discard_unsaved) = egui::Panel::bottom("error")
                 .show(ui, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -202,10 +161,14 @@ impl RawrApp {
             }
         }
         if let Some(status) = &self.status_banner {
+            let mut undo = false;
             let close = egui::Panel::bottom("status_banner")
                 .show(ui, |ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let close = ui.button(tr("Dismiss")).clicked();
+                        if self.batch_history.available() {
+                            undo = ui.button(self.batch_history.label()).clicked();
+                        }
                         ui.add(
                             egui::Label::new(
                                 RichText::new(status).color(Color32::from_rgb(134, 239, 172)),
@@ -218,12 +181,17 @@ impl RawrApp {
                     .inner
                 })
                 .inner;
-            if close {
+            if undo {
+                self.undo_batch();
+            } else if close {
                 self.status_banner = None;
             }
         }
         if self.show_filmstrip
-            && !matches!(self.mode, WorkspaceMode::Library | WorkspaceMode::Slideshow)
+            && !matches!(
+                self.mode,
+                WorkspaceMode::Library | WorkspaceMode::Slideshow | WorkspaceMode::Astro
+            )
             && (!self.entries.is_empty() || self.filter != CatalogFilter::default())
         {
             let scope_label = self.filmstrip_scope_label();
@@ -240,10 +208,10 @@ impl RawrApp {
             );
             self.library_action(action, &ctx);
         }
-        self.render_panel_edge_toggles(ui);
         match self.mode {
             WorkspaceMode::Develop => self.develop(ui),
             WorkspaceMode::Compose => self.compose_workspace(ui),
+            WorkspaceMode::Astro => self.show_astro(ui),
             WorkspaceMode::Library => {
                 let a = self.library(ui);
                 self.library_action(a, &ctx);
@@ -344,9 +312,16 @@ impl RawrApp {
         ) {
             self.start_import(&ctx);
         }
-        if let Some(action) = self.copy_paste_dialog.show(&ctx) {
-            self.handle_copy_paste_action(action);
-        }
+        self.show_bursts(&ctx);
+        self.show_cross_frame(&ctx);
+        self.show_light_mapping(&ctx);
+        self.show_personal_style(&ctx);
+        self.show_pixel_review(&ctx);
+        self.show_workflow_panel(&ctx);
+        self.astro_dialog(&ctx);
+        self.show_shoot_review(&ctx);
+        self.show_updates(&ctx);
+        self.show_copy_paste(&ctx);
         if self.batch_rename_dialog.open {
             let targets = self.batch_rename_targets();
             if let Some(previews) = self.batch_rename_dialog.show(&ctx, &targets) {
@@ -506,7 +481,10 @@ impl RawrApp {
                 people: &self.people_state,
                 transfer: transfer.as_ref(),
                 error: self.model_download_error.as_deref(),
-                can_export: has_photo || self.export.is_running() || !self.entries.is_empty(),
+                can_export: self.mode == WorkspaceMode::Astro
+                    || has_photo
+                    || self.export.is_running()
+                    || !self.entries.is_empty(),
                 can_try_sample: !has_photo && self.pending.is_none(),
             };
             if let Some(action) = self.quick_start.show(&ctx, setup) {
@@ -527,51 +505,4 @@ impl RawrApp {
             tracing::warn!("Failed to persist preferences: {e}");
         }
     }
-}
-
-fn panel_rail(
-    ui: &mut Ui,
-    panel: egui::Panel,
-    outward: Vec2,
-    visible: &mut bool,
-    label: &str,
-) -> bool {
-    panel
-        .exact_size(10.0)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(egui::Frame::new().fill(theme::BG_SURFACE))
-        .show(ui, |ui| {
-            let center = ui.max_rect().center();
-            let direction = if *visible { outward } else { -outward };
-            let tangent = direction.rot90();
-            let hit_size = direction.abs() * 10.0 + tangent.abs() * 48.0;
-            let response = ui.interact(
-                Rect::from_center_size(center, hit_size),
-                ui.scope_id().with("toggle"),
-                egui::Sense::click(),
-            );
-            let ink = if response.hovered() {
-                Color32::WHITE
-            } else {
-                theme::TEXT_MUTED
-            };
-            let base = center - direction * 2.5;
-            ui.painter().add(egui::Shape::convex_polygon(
-                vec![
-                    base - tangent * 5.0,
-                    center + direction * 2.5,
-                    base + tangent * 5.0,
-                ],
-                ink,
-                Stroke::NONE,
-            ));
-            let verb = if *visible { tr("Hide") } else { tr("Show") };
-            if response.on_hover_text(format!("{verb} {label}")).clicked() {
-                *visible = !*visible;
-                return true;
-            }
-            false
-        })
-        .inner
 }

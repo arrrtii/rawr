@@ -264,6 +264,21 @@ LUT_3D_SIZE 2
     }
 
     #[test]
+    fn srgb_export_profile_has_icc_d50_and_aligned_tags() {
+        let bytes = OutputColorSpace::Srgb.encode_icc_bytes().unwrap();
+        let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!([word(68), word(72), word(76)], [0xf6d6, 0x10000, 0xd32d]);
+        assert_eq!(word(0), bytes.len());
+        assert_eq!(bytes.len() % 4, 0);
+        for i in 0..word(128) {
+            let offset = word(136 + i * 12);
+            assert_eq!(offset % 4, 0, "unaligned tag {i}");
+            assert!(offset + word(140 + i * 12) <= bytes.len());
+        }
+        assert!(moxcms::ColorProfile::new_from_slice(&bytes).is_ok());
+    }
+
+    #[test]
     fn moxcms_encodes_icc_and_builds_display_lut() {
         let p3_bytes = OutputColorSpace::DisplayP3.encode_icc_bytes().unwrap();
         assert!(p3_bytes.len() > 200);

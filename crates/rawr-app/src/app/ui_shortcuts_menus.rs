@@ -14,7 +14,16 @@ use std::sync::atomic::Ordering;
 
 impl RawrApp {
     pub(super) fn any_modal_open(&self) -> bool {
-        self.quick_start.open
+        self.bursts.open
+            || self.astro.dialog_open()
+            || self.workflow_panel_open()
+            || self.cross_frame.is_some()
+            || self.light_mapping.is_open()
+            || self.personal_style.is_open()
+            || self.pixel_review.is_some()
+            || self.shoot_review.is_some()
+            || self.updater.open
+            || self.quick_start.open
             || self.shortcuts_overlay.open
             || self.export.open
             || self.web_gallery_dialog.open
@@ -29,7 +38,25 @@ impl RawrApp {
     }
 
     pub(super) fn close_top_modal(&mut self) {
-        if self.quick_start.open {
+        if self.astro.dialog_open() {
+            self.astro.dismiss();
+        } else if self.workflow_panel_open() {
+            self.cancel_workflow_panels();
+        } else if self.bursts.open {
+            self.bursts = Default::default();
+        } else if self.cross_frame.is_some() {
+            self.cross_frame = None;
+        } else if self.light_mapping.is_open() {
+            self.light_mapping = Default::default();
+        } else if self.personal_style.is_open() {
+            self.personal_style.cancel();
+        } else if self.pixel_review.is_some() {
+            self.pixel_review = None;
+        } else if self.updater.open {
+            self.updater.open = false;
+        } else if self.shoot_review.is_some() {
+            self.dismiss_shoot_review();
+        } else if self.quick_start.open {
             self.quick_start.open = false;
         } else if self.shortcuts_overlay.open {
             self.shortcuts_overlay.open = false;
@@ -66,7 +93,11 @@ impl RawrApp {
             && let Some(path) =
                 ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
         {
-            self.open(path, ctx);
+            if self.mode == WorkspaceMode::Astro && !modal_open {
+                self.astro.drop_inputs(ctx);
+            } else {
+                self.open(path, ctx);
+            }
             return;
         }
         if modal_open {
@@ -92,14 +123,28 @@ impl RawrApp {
                 return;
             }
             if ctx.input(|i| i.key_pressed(Key::Escape))
-                && !(self.quick_start.open && egui::Popup::is_any_open(ctx))
+                && !((self.quick_start.open || self.workflow_panel_open())
+                    && egui::Popup::is_any_open(ctx))
             {
                 self.close_top_modal();
             }
             return;
         }
+        let tap_id = egui::Id::unique("space_tap");
+        if ctx.egui_wants_keyboard_input()
+            || self.mode != WorkspaceMode::Develop
+            || ctx.input(|i| i.pointer.any_down() || !i.focused)
+        {
+            ctx.data_mut(|d| d.remove::<f64>(tap_id));
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
+        }
+        if ctx.input(|i| i.key_released(Key::Space))
+            && let Some(start) = ctx.data_mut(|d| d.remove_temp::<f64>(tap_id))
+            && ctx.input(|i| i.time - start < 0.28)
+        {
+            self.canvas.toggle_fit();
         }
         let events = ctx.input(|i| {
             i.events
@@ -121,7 +166,45 @@ impl RawrApp {
                 .collect::<Vec<_>>()
         });
         for (key, cmd, shift) in events {
+            if self.mode == WorkspaceMode::Astro
+                && !matches!(
+                    (key, cmd, shift),
+                    (
+                        Key::G | Key::D | Key::C | Key::N | Key::F5 | Key::F11 | Key::F12,
+                        false,
+                        false
+                    ) | (Key::O | Key::Slash, true, _)
+                        | (Key::I, true, true)
+                        | (Key::Slash, false, true)
+                        | (Key::Questionmark, false, _)
+                )
+            {
+                if !egui::Popup::is_any_open(ctx) {
+                    self.astro.key(key, cmd, shift);
+                }
+                continue;
+            }
             match (key, cmd, shift) {
+                (Key::E, false, true) if self.mode == WorkspaceMode::Develop => {
+                    self.open_object_edit(ctx, false);
+                    return;
+                }
+                (Key::I, false, true) if self.mode == WorkspaceMode::Compose => {
+                    self.open_pixel_review(ctx, super::pixel_review::Mode::Inspect);
+                    return;
+                }
+                (Key::I | Key::Y, false, true) if self.mode == WorkspaceMode::Develop => {
+                    use super::pixel_review::Mode;
+                    self.open_pixel_review(
+                        ctx,
+                        if key == Key::I {
+                            Mode::Inspect
+                        } else {
+                            Mode::Compare
+                        },
+                    );
+                    return;
+                }
                 // Shortcuts Cheat Sheet (? or Ctrl/Cmd+/)
                 (Key::Questionmark, false, _)
                 | (Key::Slash, true, _)
@@ -202,6 +285,13 @@ impl RawrApp {
                     let _ = self.save_compose_rawrcomp();
                 }
                 (Key::E, true, false) | (Key::E, true, true) => self.open_export(false),
+                (Key::Z, true, false)
+                    if self.mode != WorkspaceMode::Compose
+                        && self.batch_history.recent
+                        && self.batch_history.available() =>
+                {
+                    self.undo_batch()
+                }
                 (Key::Z, true, _) if self.mode != WorkspaceMode::Compose => self.undo_redo(shift),
                 (Key::C, true, true) if self.selected.is_some() || self.decoded.is_some() => {
                     self.copy_paste_dialog.open_copy(self.clipboard_mask);
@@ -412,7 +502,18 @@ impl RawrApp {
                         self.canvas.toggle_before_after();
                     }
                     Key::Z if self.mode == WorkspaceMode::Develop => self.canvas.toggle_fit(),
-                    Key::Space if self.mode != WorkspaceMode::Slideshow => {
+                    Key::Space if self.mode == WorkspaceMode::Develop => {
+                        let time = ctx.input(|i| i.time);
+                        ctx.data_mut(|d| d.insert_temp(tap_id, time));
+                    }
+                    Key::Space
+                        if !matches!(
+                            self.mode,
+                            WorkspaceMode::Slideshow
+                                | WorkspaceMode::Library
+                                | WorkspaceMode::Compose
+                        ) =>
+                    {
                         self.canvas.toggle_fit();
                     }
                     Key::J => self.overlays.show_clipping ^= true,
@@ -505,7 +606,8 @@ impl RawrApp {
             MacMenuCommand::OpenRaw => self.pick(false, ctx),
             MacMenuCommand::TestRaw => self.test_raw(ctx),
             MacMenuCommand::Export => {
-                let can_export = self.export.is_running()
+                let can_export = self.mode == WorkspaceMode::Astro
+                    || self.export.is_running()
                     || self.selected.is_some()
                     || self.decoded.is_some()
                     || !self.entries.is_empty();
@@ -533,14 +635,20 @@ impl RawrApp {
                     .open_with_dir(self.catalog.active_folder().map(Path::to_path_buf));
             }
             MacMenuCommand::Undo => {
-                if self.mode == WorkspaceMode::Compose {
+                if self.mode == WorkspaceMode::Astro {
+                    self.astro.key(Key::Z, true, false);
+                } else if self.mode == WorkspaceMode::Compose {
                     self.compose.undo();
+                } else if self.batch_history.recent && self.batch_history.available() {
+                    self.undo_batch();
                 } else {
                     self.undo_redo(false);
                 }
             }
             MacMenuCommand::Redo => {
-                if self.mode == WorkspaceMode::Compose {
+                if self.mode == WorkspaceMode::Astro {
+                    self.astro.key(Key::Z, true, true);
+                } else if self.mode == WorkspaceMode::Compose {
                     self.compose.redo();
                 } else {
                     self.undo_redo(true);
@@ -648,6 +756,7 @@ impl RawrApp {
             MacMenuCommand::ToggleShortcuts => {
                 self.shortcuts_overlay.open = !self.shortcuts_overlay.open;
             }
+            MacMenuCommand::CheckUpdates => self.check_for_updates(ctx),
             MacMenuCommand::ShowQuickStart => {
                 if !self.any_modal_open() {
                     self.quick_start.show_guide();
@@ -759,23 +868,32 @@ impl RawrApp {
 }
 
 pub(super) fn open_in_os_default(path: &Path) -> std::io::Result<()> {
+    use std::process::Stdio;
     #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &path.to_string_lossy()])
-            .spawn()?;
-        Ok(())
-    }
+    let mut cmd = {
+        let mut c = rawr_platform::silent_command("explorer.exe");
+        c.arg(path);
+        c
+    };
     #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(path).spawn()?;
-        Ok(())
-    }
+    let mut cmd = {
+        let mut c = rawr_platform::silent_command("open");
+        c.arg("--").arg(path);
+        c
+    };
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(path).spawn()?;
-        Ok(())
-    }
+    let mut cmd = {
+        let mut c = rawr_platform::silent_command("xdg-open");
+        c.arg(path);
+        c
+    };
+    let mut child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let _ = std::thread::Builder::new()
+        .name("rawr-os-open".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
 }
 
 pub(super) fn confirm(title: &str, description: String) -> bool {

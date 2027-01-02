@@ -2,11 +2,8 @@ use super::{DevelopLeftOutput, NavigatorZoom, section_header, text_action};
 use crate::i18n::tr;
 use crate::theme;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle,
-    Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
 };
-
-const UV_FULL: Rect = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
 
 pub(super) fn render_navigator_section(
     ui: &mut Ui,
@@ -49,58 +46,71 @@ pub(super) fn render_navigator_section(
     }
 
     section.show_body_unindented(ui, |ui| {
-        let (preview_rect, response) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), 148.0),
-            Sense::click_and_drag(),
-        );
-        let painter = ui.painter().with_clip_rect(preview_rect);
-        painter.rect_filled(preview_rect, CornerRadius::ZERO, theme::BG_DEEP);
-        let target_rect = if let Some(handle) = active_thumb {
-            let img_rect = aspect_fit_rect(preview_rect, handle.resolution_vec2());
-            painter.image(handle.id(), img_rect, UV_FULL, Color32::WHITE);
-            img_rect
-        } else {
-            painter.text(
-                preview_rect.center(),
-                Align2::CENTER_CENTER,
-                tr("No Preview"),
-                FontId::proportional(11.0),
-                theme::TEXT_MUTED,
+        egui::Frame::new().inner_margin(6).show(ui, |ui| {
+            let (preview_rect, response) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), 148.0),
+                Sense::click_and_drag(),
             );
-            preview_rect
-        };
-
-        if canvas_zoom > 1.0 && active_thumb.is_some() {
-            let inv = 1.0 / canvas_zoom;
-            let half = 0.5 * inv;
-            let center = (Vec2::splat(0.5) + canvas_pan_norm)
-                .clamp(Vec2::splat(half), Vec2::splat(1.0 - half));
-            let vp_rect = Rect::from_center_size(
-                target_rect.min + target_rect.size() * center,
-                target_rect.size() * inv,
-            );
+            let painter = ui.painter().with_clip_rect(preview_rect);
+            let corners = CornerRadius::same(4);
+            painter.rect_filled(preview_rect, corners, theme::BG_DEEP);
+            let target_rect = if let Some(handle) = active_thumb {
+                let img_rect = aspect_fit_rect(preview_rect.shrink(1.0), handle.resolution_vec2());
+                egui::Image::new(handle)
+                    .corner_radius(3)
+                    .paint_at(ui, img_rect);
+                img_rect
+            } else {
+                painter.text(
+                    preview_rect.center(),
+                    Align2::CENTER_CENTER,
+                    tr("No Preview"),
+                    FontId::proportional(11.0),
+                    theme::TEXT_MUTED,
+                );
+                preview_rect
+            };
             painter.rect_stroke(
-                vp_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::from_black_alpha(150)),
-                StrokeKind::Outside,
-            );
-            painter.rect_stroke(
-                vp_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::WHITE),
+                preview_rect,
+                corners,
+                Stroke::new(1.0, theme::BORDER_HAIRLINE),
                 StrokeKind::Inside,
             );
-        }
 
-        // Click or drag to pan viewport to normalized [0..1, 0..1] target
-        if (response.clicked() || response.dragged())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let nx = ((pos.x - target_rect.left()) / target_rect.width().max(1.0)).clamp(0.0, 1.0);
-            let ny = ((pos.y - target_rect.top()) / target_rect.height().max(1.0)).clamp(0.0, 1.0);
-            out.pan_to_normalized = Some(Vec2::new(nx, ny));
-        }
+            if canvas_zoom > 1.0 && active_thumb.is_some() {
+                let inv = 1.0 / canvas_zoom;
+                let half = 0.5 * inv;
+                let center = (Vec2::splat(0.5) + canvas_pan_norm)
+                    .clamp(Vec2::splat(half), Vec2::splat(1.0 - half));
+                let vp_rect = Rect::from_center_size(
+                    target_rect.min + target_rect.size() * center,
+                    target_rect.size() * inv,
+                );
+                painter.rect_stroke(
+                    vp_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, Color32::from_black_alpha(150)),
+                    StrokeKind::Outside,
+                );
+                painter.rect_stroke(
+                    vp_rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, theme::ACCENT_COPPER),
+                    StrokeKind::Inside,
+                );
+            }
+
+            // Click or drag to pan viewport to normalized [0..1, 0..1] target
+            if (response.clicked() || response.dragged())
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let nx =
+                    ((pos.x - target_rect.left()) / target_rect.width().max(1.0)).clamp(0.0, 1.0);
+                let ny =
+                    ((pos.y - target_rect.top()) / target_rect.height().max(1.0)).clamp(0.0, 1.0);
+                out.pan_to_normalized = Some(Vec2::new(nx, ny));
+            }
+        });
     });
 }
 

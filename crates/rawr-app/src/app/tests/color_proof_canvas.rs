@@ -408,3 +408,91 @@ fn soft_proof_paper_ink_and_proof_copy_workflow() {
         assert_eq!(reloaded.virtual_copies[0].name, "Proof Copy (Adobe RGB)");
     });
 }
+
+#[test]
+fn develop_brush_extends_a_dense_mask_and_undo_restores_the_original_stroke() {
+    use crate::develop_panel::DevelopTab;
+    use egui::{PointerButton, pos2};
+    use rawr_core::{BrushDab, LocalMask, MaskCombineOp, SubMask};
+
+    test_app("brush_history", |app, folder| {
+        let ctx = Context::default();
+        app.open_in_memory_develop(Arc::new(generate_synthetic_bayer_raw(192, 128)));
+        let photo = folder.join("brushed.jpg");
+        std::fs::write(&photo, []).unwrap();
+        app.selected = Some(photo.clone());
+        app.develop_state.active_tab = DevelopTab::Masks;
+        app.develop_state.people_scanned_for_photo = true;
+        app.develop_state.selected_mask = Some(0);
+        app.overlays.selected_mask_overlay = Some(0);
+        let dab = BrushDab {
+            pos: [0.1, 0.1],
+            radius: 0.04,
+            feather: 0.5,
+            flow: 0.85,
+        };
+        app.recipe.masks.push(LocalMask {
+            sub_masks: vec![SubMask::Brush {
+                dabs: vec![dab; 4096],
+                auto_mask: true,
+                op: MaskCombineOp::Add,
+            }],
+            ..Default::default()
+        });
+        app.commit();
+        let original = app.recipe.clone();
+        let history_len = app.history_labels.len();
+        app.canvas.tool = ActiveCanvasTool::MaskBrush {
+            mask_idx: 0,
+            radius: dab.radius,
+            feather: dab.feather,
+            flow: dab.flow,
+        };
+        let frame = |app: &mut RawrApp, events| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let start = pos2(450., 310.);
+        let end = pos2(720., 420.);
+        frame(app, vec![]);
+        frame(app, vec![Event::PointerMoved(start), button(start, true)]);
+        for step in 1..=12 {
+            frame(
+                app,
+                vec![Event::PointerMoved(start.lerp(end, step as f32 / 12.))],
+            );
+        }
+        assert_eq!(app.history_labels.len(), history_len);
+        assert!(app.tat_sample_cache.is_none());
+        frame(app, vec![button(end, false)]);
+        assert!(app.pending_brush_save.is_some());
+        assert!(app.sidecar_dirty);
+        let SubMask::Brush {
+            dabs, auto_mask, ..
+        } = &app.recipe.masks[0].sub_masks[0]
+        else {
+            panic!("brush lost")
+        };
+        assert!(*auto_mask && dabs.len() > 4120);
+        assert!(dabs[..4096].iter().all(|d| *d == dab));
+        assert_eq!(app.history_labels.len(), history_len + 1);
+        let edited = app.recipe.clone();
+        app.undo_redo(false);
+        assert!(app.pending_brush_save.is_none());
+        assert_eq!(app.recipe, original);
+        assert_eq!(load_sidecar(&photo).active_recipe(), &original);
+        app.undo_redo(true);
+        assert_eq!(app.recipe, edited);
+        assert_eq!(load_sidecar(&photo).active_recipe(), &edited);
+    });
+}

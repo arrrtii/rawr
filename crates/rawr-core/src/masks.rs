@@ -57,7 +57,7 @@ pub enum AiMaskSource {
 ///
 /// Serializes as `"z8:<base64(zlib(bytes))>"` (~50–100× smaller than a JSON integer array)
 /// while transparently deserializing both `"z8:..."` strings and legacy JSON integer arrays.
-mod compressed_r8 {
+pub(crate) mod compressed_r8 {
     use flate2::Compression;
     use flate2::read::ZlibDecoder;
     use flate2::write::ZlibEncoder;
@@ -233,10 +233,190 @@ pub struct BrushDab {
     pub flow: f32,
 }
 
+/// A selection within an AI depth map. The point is stored in image space
+/// so rebuilding the map or syncing to a new photo samples its own depth.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DepthSelection {
+    pub point: [f32; 2],
+    /// Fully selected distance on either side of the sampled depth.
+    pub range: f32,
+    /// Additional depth distance over which coverage fades to zero.
+    pub falloff: f32,
+}
+
+impl Default for DepthSelection {
+    fn default() -> Self {
+        Self {
+            point: [0.5, 0.5],
+            range: 0.10,
+            falloff: 0.06,
+        }
+    }
+}
+
+impl DepthSelection {
+    pub fn bounded(self) -> Self {
+        let defaults = Self::default();
+        let unit = |v: f32, fallback| {
+            if v.is_finite() {
+                v.clamp(0., 1.)
+            } else {
+                fallback
+            }
+        };
+        Self {
+            point: [unit(self.point[0], 0.5), unit(self.point[1], 0.5)],
+            range: unit(self.range, defaults.range),
+            falloff: unit(self.falloff, defaults.falloff),
+        }
+    }
+}
+
+/// A local background hint for the next matting pass. Only the location is
+/// stored so a recomputed mask always samples the current photograph.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MatteBackgroundSample {
+    pub point: [f32; 2],
+    /// Radius as a fraction of image height.
+    pub radius: f32,
+}
+
+pub const MAX_MATTE_SAMPLES: usize = 32;
+
+impl MatteBackgroundSample {
+    pub fn valid(&self) -> bool {
+        self.point.iter().all(|v| (0.0..=1.0).contains(v)) && (0.005..=0.2).contains(&self.radius)
+    }
+}
+
+/// Edit parameters are independent of the model prediction and stored in image space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubjectSettings {
+    pub recovery: f32,
+    /// Fraction of image height, identical to the brush's coordinate system.
+    pub radius: f32,
+    pub contrast: f32,
+    pub shift: f32,
+    pub decontaminate: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<BrushDab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub background_samples: Vec<MatteBackgroundSample>,
+}
+
+impl Default for SubjectSettings {
+    fn default() -> Self {
+        Self {
+            recovery: 0.65,
+            radius: 0.012,
+            contrast: 0.,
+            shift: 0.,
+            decontaminate: 0.,
+            strokes: Vec::new(),
+            background_samples: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SubjectEdges {
+    #[serde(flatten)]
+    pub settings: SubjectSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matte: Option<SubjectMatte>,
+}
+
+pub const MAX_MATTE_DIM: u32 = 4096;
+
+/// Immutable alpha is shared between the renderer, undo snapshots and async saves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "MatteData")]
+pub struct SubjectMatte {
+    width: u32,
+    height: u32,
+    #[serde(serialize_with = "compressed_r8::serialize")]
+    alpha: std::sync::Arc<[u8]>,
+    /// Previous sample locations also need refreshing if a point is removed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    applied_samples: Vec<MatteBackgroundSample>,
+}
+
+#[derive(Deserialize)]
+struct MatteData {
+    width: u32,
+    height: u32,
+    #[serde(with = "compressed_r8")]
+    alpha: Vec<u8>,
+    #[serde(default)]
+    applied_samples: Vec<MatteBackgroundSample>,
+}
+
+impl TryFrom<MatteData> for SubjectMatte {
+    type Error = &'static str;
+    fn try_from(data: MatteData) -> Result<Self, Self::Error> {
+        let matte = Self::new(data.width, data.height, data.alpha)
+            .ok_or("invalid subject matte dimensions")?;
+        if data.applied_samples.len() > MAX_MATTE_SAMPLES
+            || !data
+                .applied_samples
+                .iter()
+                .all(MatteBackgroundSample::valid)
+        {
+            return Err("invalid subject matte background samples");
+        }
+        Ok(matte.with_samples(&data.applied_samples))
+    }
+}
+
+impl SubjectMatte {
+    pub fn new(width: u32, height: u32, alpha: Vec<u8>) -> Option<Self> {
+        if width == 0
+            || height == 0
+            || width.max(height) > MAX_MATTE_DIM
+            || width.checked_mul(height)? as usize != alpha.len()
+        {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            alpha: alpha.into(),
+            applied_samples: Vec::new(),
+        })
+    }
+
+    pub fn with_samples(mut self, samples: &[MatteBackgroundSample]) -> Self {
+        self.applied_samples = samples
+            .iter()
+            .take(MAX_MATTE_SAMPLES)
+            .copied()
+            .filter(MatteBackgroundSample::valid)
+            .collect();
+        self
+    }
+
+    pub fn applied_samples(&self) -> &[MatteBackgroundSample] {
+        &self.applied_samples
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn pixels(&self) -> &std::sync::Arc<[u8]> {
+        &self.alpha
+    }
+}
+
 /// Individual geometric or parametric sub-mask inside a [`LocalMask`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SubMask {
+    /// Reuse a preceding mask's final coverage, including inversion and opacity.
+    /// The reference is by stable ID, never by position or editable display name.
+    Linked { mask_id: String, op: MaskCombineOp },
     LinearGradient {
         /// Full-effect start point (normalized image UV `[0, 1]`).
         start: [f32; 2],
@@ -285,13 +465,47 @@ pub enum SubMask {
         /// Optional semantic AI origin allowing automatic recomputation on Paste/Sync/Crop.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<AiMaskSource>,
+        /// Absent for the original continuous depth gradient and other masks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_selection: Option<DepthSelection>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject_edges: Option<Box<SubjectEdges>>,
     },
 }
 
 impl SubMask {
+    pub fn supports_subject_edges(&self) -> bool {
+        matches!(self.ai_source(), Some(AiMaskSource::Target { target_id })
+            if matches!(target_id.as_str(), "subject" | "background"))
+    }
+
+    pub fn subject_edges(&self) -> Option<&SubjectEdges> {
+        match self {
+            Self::Raster { subject_edges, .. } if self.supports_subject_edges() => {
+                subject_edges.as_deref()
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_depth_map(&self) -> bool {
+        matches!(self.ai_source(), Some(AiMaskSource::Target { target_id }) if target_id == "depth")
+    }
+
+    pub fn depth_selection(&self) -> Option<DepthSelection> {
+        match self {
+            Self::Raster {
+                depth_selection: Some(selection),
+                ..
+            } if self.is_depth_map() => Some(selection.bounded()),
+            _ => None,
+        }
+    }
+
     pub fn op(&self) -> MaskCombineOp {
         match self {
-            Self::LinearGradient { op, .. }
+            Self::Linked { op, .. }
+            | Self::LinearGradient { op, .. }
             | Self::RadialGradient { op, .. }
             | Self::Brush { op, .. }
             | Self::LuminanceRange { op, .. }
@@ -302,6 +516,7 @@ impl SubMask {
 
     pub fn label(&self) -> &str {
         match self {
+            Self::Linked { .. } => "Live mask",
             Self::LinearGradient { .. } => "Linear Gradient",
             Self::RadialGradient { .. } => "Radial Gradient",
             Self::Brush { .. } => "Brush",
@@ -319,10 +534,24 @@ impl SubMask {
     }
 }
 
+/// Display-referred sRGB swatches. Range and amount are percentages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColorReplacement {
+    pub source: [u8; 3],
+    pub target: [u8; 3],
+    pub amount: u8,
+    pub range: u8,
+}
+
 /// Local parametric develop controls applied inside a mask.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct LocalAdjustments {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<ColorReplacement>,
+    /// Attenuate the global three-way color grade using this mask's coverage.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub protect_grading: bool,
     pub exposure: f32,
     pub contrast: f32,
     pub highlights: f32,
@@ -362,6 +591,11 @@ impl LocalAdjustments {
             1.0
         };
         Self {
+            replacement: self.replacement.map(|mut color| {
+                color.amount = (f32::from(color.amount) * a).round().min(100.0) as u8;
+                color
+            }),
+            protect_grading: self.protect_grading,
             exposure: (self.exposure * a).clamp(-4.0, 4.0),
             contrast: (self.contrast * a).clamp(-100.0, 100.0),
             highlights: (self.highlights * a).clamp(-100.0, 100.0),
@@ -438,6 +672,24 @@ impl Default for LocalMask {
 }
 
 impl LocalMask {
+    /// Fresh IDs for new layers must survive delete + recreate without silently
+    /// redirecting a stored Compose link to an unrelated mask.
+    pub fn fresh_id() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("mask_{epoch:x}_{:x}", NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn references(&self, id: &str) -> bool {
+        self.sub_masks
+            .iter()
+            .any(|sub| matches!(sub, SubMask::Linked { mask_id, .. } if mask_id == id))
+    }
+
     /// Returns whether this mask contains at least one semantic AI [`SubMask::Raster`].
     pub fn has_ai_source(&self) -> bool {
         self.sub_masks.iter().any(|s| s.ai_source().is_some())
@@ -490,6 +742,39 @@ impl LocalMask {
     }
 }
 
+/// A link resolves only if its ID is unambiguous in the recipe.
+pub fn mask_index(masks: &[LocalMask], id: &str) -> Option<usize> {
+    if id.is_empty() {
+        return None;
+    }
+    let mut found = masks.iter().enumerate().filter(|(_, m)| m.id == id);
+    let index = found.next()?.0;
+    found.next().is_none().then_some(index)
+}
+
+/// Return an ordered, duplicate-free subset for copying a mask and its sources.
+/// Reject missing, ambiguous or forward references (including cycles).
+pub fn mask_dependencies(masks: &[LocalMask], idx: usize) -> Option<Vec<usize>> {
+    masks.get(idx)?;
+    let mut needed = vec![false; idx + 1];
+    needed[idx] = true;
+    for i in (0..=idx).rev() {
+        if !needed[i] {
+            continue;
+        }
+        for sub in &masks[i].sub_masks {
+            if let SubMask::Linked { mask_id, .. } = sub {
+                let source = mask_index(masks, mask_id)?;
+                if source >= i {
+                    return None;
+                }
+                needed[source] = true;
+            }
+        }
+    }
+    Some((0..=idx).filter(|&i| needed[i]).collect())
+}
+
 /// Non-destructive circular dust-spot healing / cloning patch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpotPatch {
@@ -511,6 +796,123 @@ pub struct SpotPatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_mask_dependencies_are_ordered_and_reject_invalid_graphs() {
+        let link = |id: &str| SubMask::Linked {
+            mask_id: id.into(),
+            op: MaskCombineOp::Subtract,
+        };
+        let mut stack: Vec<_> = ["subject", "unused", "sky", "result"]
+            .map(|id| LocalMask {
+                id: id.into(),
+                ..Default::default()
+            })
+            .into();
+        stack[2].sub_masks.push(link("subject"));
+        stack[3].sub_masks.extend([link("sky"), link("subject")]);
+        stack[3].adjustments.protect_grading = true;
+        stack[3].adjustments.replacement = Some(ColorReplacement {
+            source: [30, 70, 50],
+            target: [90, 60, 200],
+            amount: 67,
+            range: 48,
+        });
+        stack[3].name = "renamed".into();
+        assert_eq!(mask_dependencies(&stack, 3), Some(vec![0, 2, 3]));
+        let json = serde_json::to_string(&stack).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<LocalMask>>(&json).unwrap(),
+            stack
+        );
+        let xml = format!(
+            "<x:xmpmeta><rdf:Description crs:Version=\"15.0\">{}</rdf:Description></x:xmpmeta>",
+            crate::serialize_masks_to_xmp_xml(&stack)
+        );
+        let restored = crate::parse_xmp_develop_recipe(&xml).unwrap().masks;
+        assert_eq!(mask_dependencies(&restored, 3), Some(vec![0, 2, 3]));
+        assert!(restored[3].adjustments.protect_grading);
+        assert_eq!(
+            restored[3].adjustments.replacement,
+            stack[3].adjustments.replacement
+        );
+        assert!(
+            !serde_json::from_str::<LocalMask>("{}")
+                .unwrap()
+                .adjustments
+                .protect_grading
+        );
+        stack[0].sub_masks.push(link("result"));
+        assert!(mask_dependencies(&stack, 3).is_none());
+        stack[0].sub_masks.clear();
+        stack[1].id = "subject".into();
+        assert!(mask_dependencies(&stack, 3).is_none());
+        stack.remove(1);
+        stack.remove(0);
+        assert!(mask_dependencies(&stack, 1).is_none());
+    }
+
+    #[test]
+    fn live_mask_compose_roundtrip_and_detach_preserve_pixels() {
+        let mut mask = crate::ComposeLayerMask::new(2, 1, vec![111, 255]);
+        let legacy = serde_json::to_string(&mask).unwrap();
+        assert!(!legacy.contains("develop_id"));
+        assert_eq!(
+            serde_json::from_str::<crate::ComposeLayerMask>(&legacy).unwrap(),
+            mask
+        );
+        mask.develop_id = Some("sky".into());
+        let json = serde_json::to_string(&mask).unwrap();
+        let mut loaded = serde_json::from_str::<crate::ComposeLayerMask>(&json).unwrap();
+        assert_eq!(loaded, mask);
+        loaded.alpha_mut()[1] = 127;
+        assert!(loaded.develop_id.is_none());
+        assert_eq!(mask.alpha_r8[1], 255);
+    }
+
+    #[test]
+    fn depth_selection_is_optional_bounded_and_only_for_depth_maps() {
+        let mut raster = SubMask::Raster {
+            label: "AI Depth".into(),
+            width: 2,
+            height: 1,
+            alpha_r8: vec![0, 255],
+            op: MaskCombineOp::Add,
+            source: Some(AiMaskSource::Target {
+                target_id: "depth".into(),
+            }),
+            subject_edges: None,
+            depth_selection: None,
+        };
+        let legacy = serde_json::to_value(&raster).unwrap();
+        assert!(legacy.get("depth_selection").is_none());
+        assert_eq!(serde_json::from_value::<SubMask>(legacy).unwrap(), raster);
+        if let SubMask::Raster {
+            depth_selection, ..
+        } = &mut raster
+        {
+            *depth_selection = Some(DepthSelection {
+                point: [-1., f32::NAN],
+                range: 1.5,
+                falloff: -0.5,
+            });
+        }
+        assert_eq!(
+            raster.depth_selection(),
+            Some(DepthSelection {
+                point: [0., 0.5],
+                range: 1.,
+                falloff: 0.
+            })
+        );
+        if let SubMask::Raster { source, .. } = &mut raster {
+            *source = Some(AiMaskSource::Target {
+                target_id: "sky".into(),
+            });
+        }
+        assert!(!raster.is_depth_map());
+        assert_eq!(raster.depth_selection(), None);
+    }
 
     #[test]
     fn raster_mask_zlib_bomb_exceeding_limit_is_rejected() {

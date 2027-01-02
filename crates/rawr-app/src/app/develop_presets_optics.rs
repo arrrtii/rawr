@@ -16,6 +16,18 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use std::path::Path;
 
+fn average_color_sample(patch: &rawr_gpu::ColorPatch) -> [f32; 3] {
+    let mut sum = [0.0f64; 3];
+    for row in &patch[2..7] {
+        for pixel in &row[2..7] {
+            for (acc, &channel) in sum.iter_mut().zip(pixel) {
+                *acc += f64::from(channel) / 65535.0;
+            }
+        }
+    }
+    sum.map(|v| (v / 25.) as f32)
+}
+
 impl RawrApp {
     pub(super) fn reload_presets(&mut self) {
         self.develop_state.presets = rawr_core::all_presets(&self.presets_dir);
@@ -471,51 +483,64 @@ impl RawrApp {
     }
 
     fn sample_active_rgb_at_uv(&mut self, uv: [f32; 2]) -> Option<[f32; 3]> {
-        let u = uv[0].clamp(0.0, 1.0);
-        let v = uv[1].clamp(0.0, 1.0);
+        self.sample_photo(uv, None)
+    }
 
-        if self.tat_sample_cache.is_none()
-            && let Some(rs) = &self.render_state
-        {
-            let renderer = rs.renderer.read();
-            if let Some(p) = renderer.callback_resources.get::<RawrGpuPipeline>() {
-                self.tat_sample_cache = p.readback_after_rgba16_srgb(&rs.device, &rs.queue);
-            }
-        }
+    /// The hover readout and committed edit use the same clamped 5x5 sample.
+    /// Only explicit actions may wait for a tile. Hover retries on the next frame.
+    pub(super) fn sample_photo(
+        &mut self,
+        uv: [f32; 2],
+        hover: Option<(&Context, egui::Pos2)>,
+    ) -> Option<[f32; 3]> {
+        use crate::widgets::eyedropper::{self, SampleArea};
+        use std::task::Poll;
 
-        if let Some((w, h, rgba16)) = &self.tat_sample_cache
-            && *w > 0
-            && *h > 0
-            && rgba16.len() >= (*w as usize) * (*h as usize) * 4
+        let mut patch = None;
+        if let Some(rs) = &self.render_state
+            && let Some(p) = rs
+                .renderer
+                .read()
+                .callback_resources
+                .get::<RawrGpuPipeline>()
         {
-            let cx = (u * (*w - 1) as f32).round() as i32;
-            let cy = (v * (*h - 1) as f32).round() as i32;
-            let mut sum = [0.0f64; 3];
-            let mut count = 0u32;
-            for dy in -2..=2 {
-                let py = (cy + dy).clamp(0, *h as i32 - 1) as usize;
-                for dx in -2..=2 {
-                    let px = (cx + dx).clamp(0, *w as i32 - 1) as usize;
-                    let base = (py * (*w as usize) + px) * 4;
-                    sum[0] += f64::from(rgba16[base]) / 65535.0;
-                    sum[1] += f64::from(rgba16[base + 1]) / 65535.0;
-                    sum[2] += f64::from(rgba16[base + 2]) / 65535.0;
-                    count += 1;
+            match p.sample_color_patch(
+                &rs.device,
+                &rs.queue,
+                &mut self.tat_sample_cache,
+                uv,
+                hover.is_none(),
+            ) {
+                Poll::Pending => {
+                    if let Some((ctx, _)) = hover {
+                        ctx.request_repaint();
+                    }
+                    return None;
                 }
-            }
-            if count > 0 {
-                let inv = 1.0 / f64::from(count);
-                return Some([
-                    (sum[0] * inv).clamp(0.0, 1.0) as f32,
-                    (sum[1] * inv).clamp(0.0, 1.0) as f32,
-                    (sum[2] * inv).clamp(0.0, 1.0) as f32,
-                ]);
+                Poll::Ready(pixels) => patch = pixels,
             }
         }
-
-        self.decoded
-            .as_deref()
-            .and_then(|img| sample_decoded_image_rgb_at_uv(img, [u, v]))
+        let rgb = match &patch {
+            Some(pixels) => average_color_sample(pixels),
+            None => sample_decoded_image_rgb_at_uv(self.decoded.as_deref()?, uv)?,
+        };
+        if let Some((ctx, pos)) = hover {
+            let rgba8 = |[r, g, b]: [f32; 3]| {
+                let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+                [byte(r), byte(g), byte(b), 255]
+            };
+            let pixels = patch.map(|rows| {
+                rows.map(|row| row.map(|pixel| rgba8(pixel.map(|v| f32::from(v) / 65535.))))
+            });
+            eyedropper::paint(
+                ctx,
+                pos,
+                rgba8(rgb),
+                pixels.as_ref(),
+                SampleArea::Average5x5,
+            );
+        }
+        Some(rgb)
     }
 
     pub(super) fn handle_canvas_action(&mut self, action: CanvasAction, ctx: &Context) {
@@ -578,6 +603,7 @@ impl RawrApp {
                     self.gpu_dirty = true;
                 }
             }
+            CanvasAction::PickColorAnchor { uv } => self.pick_color_anchor(uv, ctx),
             CanvasAction::PickPointColor { uv } => {
                 if let Some(rgb) = self.sample_active_rgb_at_uv(uv) {
                     if self.recipe.point_colors.len() >= 8 {
@@ -636,16 +662,29 @@ pub(super) fn preview_recipe(
     tool: ActiveCanvasTool,
 ) -> Option<EditRecipe> {
     let crop = tool == ActiveCanvasTool::Crop;
-    if !crop && state.hover_preview_preset.is_none() {
+    if !crop && state.hover_preview_preset.is_none() && state.bypass.is_none() {
         return None;
     }
     let mut temporary = recipe.clone();
     if let Some(preset) = &state.hover_preview_preset {
         preset.apply_to_with_amount(&mut temporary, state.preset_amount);
     }
+    if let Some(group) = state.bypass {
+        crate::develop_panel::reset_section(&mut temporary, group);
+    }
     // Keep the entire photograph stationary while dragging the crop frame.
     if crop {
         temporary.geometry.crop_rect = [0., 0., 1., 1.];
     }
     Some(temporary)
+}
+
+#[test]
+fn eyedropper_mean_uses_only_the_framed_five_by_five_pixels() {
+    let mut patch = [[[65535, 0, 0]; 9]; 9];
+    for row in &mut patch[2..7] {
+        row[2..7].fill([0, 65535, 0]);
+    }
+    patch[4][4] = [0, 0, 65535];
+    assert_eq!(average_color_sample(&patch), [0., 24. / 25., 1. / 25.]);
 }

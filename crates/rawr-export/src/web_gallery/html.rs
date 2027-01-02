@@ -4,7 +4,7 @@ use super::{RenderedGalleryEntry, WebGalleryOptions, clean_optional_text};
 use std::fmt::Write as _;
 
 /// Strictly escapes HTML special characters (`&`, `<`, `>`, `"`, `'`) to prevent XSS.
-fn escape_html(input: &str) -> String {
+pub(super) fn escape_html(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {

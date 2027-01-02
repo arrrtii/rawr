@@ -13,6 +13,7 @@ mod denoise;
 mod denoise_raw;
 mod faces;
 mod inpaint;
+pub(crate) mod matting;
 mod people;
 mod preprocess;
 mod providers;
@@ -34,11 +35,12 @@ pub use denoise::{
     infer_denoise_spec_with_progress, infer_neural_denoise, infer_neural_denoise_with_progress,
 };
 pub use segmentation::infer_semantic_mask;
+pub(crate) use segmentation::scene_contains_person;
 pub use session_pool::{
     clear_all_cached_sessions, evict_cached_session, evict_idle_sessions, loaded_session_stats,
 };
 
-pub(crate) use faces::{infer_sface_embedding, infer_yunet_faces};
+pub(crate) use faces::{infer_sface_embedding, infer_yunet_boxes, infer_yunet_faces};
 pub(crate) use inpaint::infer_inpaint_roi;
 pub(crate) use people::infer_people_parts_batch_prob_maps;
 pub(crate) use providers::build_session_from_file;

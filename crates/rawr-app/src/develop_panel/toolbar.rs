@@ -2,6 +2,7 @@
 //! HDR headroom bar, and pinned bottom action footer.
 
 use super::MAX_LOCAL_MASKS;
+use super::cards;
 use super::masks_tab::{NewMask, create_mask};
 use super::state::{ActiveCanvasTool, DevelopPanelOutput, DevelopPanelState, DevelopTab};
 use crate::i18n::tr;
@@ -10,6 +11,8 @@ use crate::widgets;
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rawr_core::EditRecipe;
 use rawr_gpu::OverlayOptions;
+
+const TRACK: Color32 = Color32::from_rgb(28, 30, 34);
 
 #[derive(Clone, Copy)]
 pub(super) enum InspectorIcon {
@@ -37,14 +40,11 @@ pub(super) fn icon_button(
     let painter = ui.painter();
     let center = rect.center();
     let color = if active {
-        painter.rect_filled(
-            Rect::from_center_size(center, Vec2::splat(22.0)),
-            10,
-            Color32::from_gray(70),
-        );
-        Color32::WHITE
+        let radius = (rect.height() * 0.5).min(11.0);
+        painter.circle_filled(center, radius, theme::appearance(ui).accent());
+        Color32::from_rgb(22, 18, 14)
     } else if resp.hovered() || resp.has_focus() {
-        Color32::from_gray(216)
+        theme::TEXT_PRIMARY
     } else {
         Color32::from_gray(164)
     };
@@ -170,15 +170,14 @@ pub(super) fn render_tool_strip(
     out: &mut DevelopPanelOutput,
 ) {
     use InspectorIcon::*;
-    let (id, toolbar) = ui.allocate_space(Vec2::new(ui.available_width(), 30.0));
-    ui.painter().rect_filled(toolbar, 0, Color32::from_gray(38));
-    for y in [toolbar.top() + 0.5, toolbar.bottom() - 0.5] {
-        ui.painter().hline(
-            toolbar.x_range(),
-            y,
-            Stroke::new(1.0, theme::BORDER_HAIRLINE),
-        );
-    }
+    let (id, toolbar) = ui.allocate_space(Vec2::new(ui.available_width(), 28.0));
+    ui.painter().rect(
+        toolbar,
+        CornerRadius::same(7),
+        TRACK,
+        Stroke::new(1.0, theme::BORDER_HAIRLINE),
+        StrokeKind::Inside,
+    );
     let tools = [
         (
             Crop,
@@ -265,16 +264,59 @@ pub(super) fn render_tool_strip(
         }
     }
 
-    let (id, row) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
-    ui.painter().rect_filled(row, 0, theme::BG_SECTION_HEADER);
-    let split = row.right() - 40.0;
-    let mut tabs = ui.new_child(egui::UiBuilder::new().max_rect(row.with_max_x(split)));
-    render_subtab_bar(&mut tabs, state, recipe.masks.len(), recipe.spots.len());
-    ui.painter().vline(
-        split,
-        row.shrink(4.0).y_range(),
-        Stroke::new(1.0, theme::BORDER_SUBTLE),
+    ui.add_space(5.0);
+    render_subtab_bar(ui, state, recipe, overlays, out);
+}
+
+fn render_subtab_bar(
+    ui: &mut Ui,
+    state: &mut DevelopPanelState,
+    recipe: &mut EditRecipe,
+    overlays: &mut OverlayOptions,
+    out: &mut DevelopPanelOutput,
+) {
+    // Status badges above the tabs may change the auto ID between press and release.
+    let id = egui::Id::unique("develop_subtabs");
+    let (_, row) = ui.allocate_space(Vec2::new(ui.available_width(), 24.0));
+    ui.painter().rect(
+        row,
+        CornerRadius::same(6),
+        TRACK,
+        Stroke::new(1.0, theme::BORDER_HAIRLINE),
+        StrokeKind::Inside,
     );
+    let row = row.shrink(2.0);
+    let split = row.right() - 38.0;
+    let tabs = [
+        (DevelopTab::Edit, tr("Edit"), 0),
+        (DevelopTab::Masks, tr("Masks"), recipe.masks.len()),
+        (DevelopTab::Heal, tr("Heal"), recipe.spots.len()),
+        (DevelopTab::Presets, tr("Presets"), 0),
+        (DevelopTab::History, tr("History"), 0),
+    ];
+    let cell = (split - row.left()) / tabs.len() as f32;
+    for (index, (tab, label, count)) in tabs.into_iter().enumerate() {
+        let left = row.left() + cell * index as f32;
+        let rect = row.with_min_x(left).with_max_x(left + cell);
+        let counted = format!("{label} ({count})");
+        let text = if count > 0 && cell >= 53.0 {
+            &counted
+        } else {
+            label
+        };
+        let style = if state.active_tab == tab {
+            Pill::Tab
+        } else {
+            Pill::Idle
+        };
+        let resp = pill_button(ui, rect, id.with(index), text, style);
+        if resp.clicked() {
+            state.active_tab = tab;
+        }
+        if count > 0 {
+            resp.on_hover_text(counted);
+        }
+    }
     if quiet_button(
         ui,
         row.with_min_x(split),
@@ -342,130 +384,95 @@ pub(super) fn render_tool_strip(
     }
 }
 
+enum Pill {
+    Idle,
+    Tab,
+    Toggle,
+    Action,
+}
+
 pub(super) fn quiet_button(
-    ui: &mut Ui,
+    ui: &Ui,
     rect: Rect,
     id: egui::Id,
     label: &str,
     active: bool,
 ) -> egui::Response {
+    pill_button(
+        ui,
+        rect,
+        id,
+        label,
+        if active { Pill::Toggle } else { Pill::Idle },
+    )
+}
+
+pub(super) fn auto_button(ui: &Ui, rect: Rect, id: egui::Id) -> egui::Response {
+    pill_button(ui, rect, id, tr("Auto"), Pill::Action)
+}
+
+fn pill_button(ui: &Ui, rect: Rect, id: egui::Id, label: &str, style: Pill) -> egui::Response {
     let resp = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let color = if active {
-        Color32::WHITE
-    } else if resp.hovered() || resp.has_focus() {
-        theme::TEXT_PRIMARY
-    } else {
-        theme::TEXT_MUTED
+    let highlighted = resp.hovered() || resp.has_focus();
+    let (fill, color, stroke) = match style {
+        Pill::Tab => (theme::BG_CARD_ELEVATED, Color32::WHITE, Stroke::NONE),
+        Pill::Toggle => (
+            theme::ACCENT_COPPER_SOFT,
+            theme::appearance(ui).accent(),
+            Stroke::new(1.0, theme::appearance(ui).accent()),
+        ),
+        Pill::Action => (
+            if highlighted {
+                theme::ACCENT_COPPER_SOFT
+            } else {
+                Color32::TRANSPARENT
+            },
+            theme::appearance(ui).accent(),
+            Stroke::NONE,
+        ),
+        Pill::Idle if highlighted => (theme::BG_SURFACE_HOVER, theme::TEXT_PRIMARY, Stroke::NONE),
+        Pill::Idle => (Color32::TRANSPARENT, theme::TEXT_MUTED, Stroke::NONE),
     };
-    let elided = widgets::paint_label(
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(4),
+        fill,
+        stroke,
+        StrokeKind::Inside,
+    );
+    if widgets::paint_label(
         ui.painter(),
-        rect.shrink(1.),
+        rect.shrink(1.0),
         egui::Align2::CENTER_CENTER,
         label,
         10.5,
         color,
-    );
-    let resp = if elided {
+    ) {
         resp.on_hover_text(label)
     } else {
         resp
-    };
-    if active || resp.has_focus() {
-        ui.painter().hline(
-            rect.shrink(5.0).x_range(),
-            rect.bottom() - 1.5,
-            Stroke::new(1.0, color),
-        );
-    }
-    resp
-}
-
-fn render_subtab_bar(
-    ui: &mut Ui,
-    state: &mut DevelopPanelState,
-    mask_count: usize,
-    spot_count: usize,
-) {
-    let (id, row) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
-    let tabs = [
-        (DevelopTab::Edit, tr("Edit"), 0),
-        (DevelopTab::Masks, tr("Masks"), mask_count),
-        (DevelopTab::Heal, tr("Heal"), spot_count),
-        (DevelopTab::Presets, tr("Presets"), 0),
-        (DevelopTab::History, tr("History"), 0),
-    ];
-    let cell = row.width() / tabs.len() as f32;
-    for (index, (tab, label, count)) in tabs.into_iter().enumerate() {
-        let left = row.left() + cell * index as f32;
-        let rect = row.with_min_x(left).with_max_x(left + cell);
-        let counted = format!("{label} ({count})");
-        let text = if count > 0 && cell >= 53.0 {
-            &counted
-        } else {
-            label
-        };
-        let resp = quiet_button(ui, rect, id.with(index), text, state.active_tab == tab);
-        if resp.clicked() {
-            state.active_tab = tab;
-        }
-        if count > 0 {
-            resp.on_hover_text(counted);
-        }
     }
 }
 
-pub(super) const FOOTER_HEIGHT: f32 = 34.0;
 pub(super) fn render_develop_footer(
     ui: &mut Ui,
     recipe: &EditRecipe,
     has_clipboard: bool,
     out: &mut DevelopPanelOutput,
 ) {
-    let row = egui::Frame::new()
-        .fill(theme::BG_SECTION_HEADER)
-        .inner_margin(egui::Margin::symmetric(6, 5))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let gap = 5.0;
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.spacing_mut().button_padding.y = 2.0;
-                let width = (ui.available_width() - gap * 2.0) / 3.0;
-                let mut button = |label: &str, enabled: bool, tip: &str| {
-                    ui.add_enabled(
-                        enabled,
-                        egui::Button::new(egui::RichText::new(label).size(11.0))
-                            .min_size(Vec2::new(width, FOOTER_HEIGHT - 10.0))
-                            .fill(theme::BG_CONTROL)
-                            .corner_radius(CornerRadius::same(2))
-                            .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-                    )
-                    .on_hover_text(tip)
-                    .clicked()
-                };
-                out.paste_settings |= button(
-                    tr("Paste"),
-                    has_clipboard,
-                    tr("Paste Settings (Ctrl+Shift+V)"),
-                );
-                out.open_sync_folder_dialog |= button(
-                    tr("Sync..."),
-                    true,
-                    tr("Sync Selective Settings (Ctrl+Shift+S)"),
-                );
-                out.reset_all_requested |= button(
-                    tr("Reset"),
-                    !recipe.is_neutral(),
-                    tr("Reset All Develop Settings (Ctrl+Shift+R)"),
-                );
-            });
-        })
-        .response
-        .rect;
-    ui.painter().hline(
-        row.x_range(),
-        row.top() + 0.5,
-        Stroke::new(1.0, theme::BORDER_HAIRLINE),
-    );
+    cards::footer(ui, |ui| {
+        let width = (ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0;
+        out.paste_settings |= cards::footer_button(ui, width, tr("Paste"), has_clipboard, false)
+            .on_hover_text(tr("Paste Settings (Ctrl+Shift+V)"))
+            .clicked();
+        out.open_sync_folder_dialog |= cards::footer_button(ui, width, tr("Sync..."), true, false)
+            .on_hover_text(tr("Sync Selective Settings (Ctrl+Shift+S)"))
+            .clicked();
+        out.reset_all_requested |=
+            cards::footer_button(ui, width, tr("Reset"), !recipe.is_neutral(), true)
+                .on_hover_text(tr("Reset All Develop Settings (Ctrl+Shift+R)"))
+                .clicked();
+    });
 }

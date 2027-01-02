@@ -782,6 +782,7 @@ fn generate_recipe_cube_lut_file(
     lut_recipe.spots.clear();
     lut_recipe.red_eyes.clear();
     lut_recipe.lens_blur = rawr_core::LensBlurSettings::default();
+    lut_recipe.relight = None;
     lut_recipe.effects = rawr_core::EffectsSettings::default();
     lut_recipe.detail = rawr_core::DetailSettings::default();
     lut_recipe.texture = 0.0;

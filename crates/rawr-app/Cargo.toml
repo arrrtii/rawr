@@ -38,8 +38,15 @@ rawr-optics.workspace = true
 rawr-platform.workspace = true
 rayon.workspace = true
 rfd.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
+ureq.workspace = true
+semver.workspace = true
+tempfile.workspace = true
+hmac-sha256.workspace = true
+flate2.workspace = true
+zip.workspace = true
+tar.workspace = true
 sys-locale = "0.3"
 tracing.workspace = true
 tracing-subscriber.workspace = true

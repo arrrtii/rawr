@@ -1,13 +1,11 @@
-use super::worker::{execute_gpu_export_job, run_export_queue_worker_with};
+use super::worker::run_export_queue_worker_gpu;
 use super::{ExportBatchState, ExportBatchStatus, ExportDialogState, ExportJobTarget};
 use crate::i18n::tr;
 use rawr_color::OutputColorSpace;
-use rawr_decode::DecodeChain;
 use rawr_export::{
-    ExportDestinationInput, ExportFormat, ExportProgress, ExportSettings,
-    try_plan_batch_export_paths_with_reserved,
+    ExportDestinationInput, ExportFormat, ExportProgress, ExportSettings, MultiCropPlan,
+    try_plan_batch_export_paths_with_reserved, try_plan_multi_crop_export_paths_with_reserved,
 };
-use rawr_gpu::HeadlessGpu;
 use rawr_optics::LensDatabase;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -23,6 +21,8 @@ pub(super) struct QueuedExportBatch {
     pub(super) jobs: Vec<ExportJobTarget>,
     pub(super) settings: ExportSettings,
     pub(super) include_compose_layers: bool,
+    pub(super) multi_crop: Option<MultiCropPlan>,
+    pub(super) planned_multi_crop_outputs: Vec<Vec<PathBuf>>,
     pub(super) lens_db: Arc<LensDatabase>,
     pub(super) ctx: egui::Context,
     pub(super) cancel_flag: Arc<AtomicBool>,
@@ -194,8 +194,8 @@ impl ExportDialogState {
         }
     }
 
-    /// Enqueues an export batch onto the FIFO background queue using `self.settings`
-    /// and `self.include_compose_layers`.
+    /// Enqueues an export batch onto the FIFO background queue using `self.settings`,
+    /// `self.include_compose_layers`, and `self.multi_crop` (when enabled).
     ///
     /// If no worker thread is running, spawns a single background worker that initializes
     /// one `HeadlessGpu` sharing `lens_db`, renders each target at full resolution in 16-bit
@@ -208,17 +208,25 @@ impl ExportDialogState {
     ) {
         let settings = self.settings.clone();
         let include_compose_layers = self.include_compose_layers;
-        self.start_export_batch_with_settings(jobs, settings, include_compose_layers, lens_db, ctx);
+        let multi_crop = self.snapshot_multi_crop_plan();
+        self.start_export_batch_with_settings(
+            jobs,
+            settings,
+            include_compose_layers,
+            multi_crop,
+            lens_db,
+            ctx,
+        );
     }
 
-    /// Enqueues an export batch onto the FIFO background queue with explicit snapshotted
-    /// `settings` and `include_compose_layers` so subsequent UI mutations cannot alter an
-    /// already-prepared batch.
+    /// Enqueues an export batch with explicit snapshotted `settings`, `include_compose_layers`,
+    /// and optional `multi_crop` plan.
     pub fn start_export_batch_with_settings(
         &mut self,
         jobs: Vec<ExportJobTarget>,
         settings: ExportSettings,
         include_compose_layers: bool,
+        multi_crop: Option<MultiCropPlan>,
         lens_db: Arc<LensDatabase>,
         ctx: egui::Context,
     ) {
@@ -232,10 +240,11 @@ impl ExportDialogState {
             return;
         }
 
-        let Some(spawn_worker) = self.enqueue_batch_with_settings_internal(
+        let Some(spawn_worker) = self.enqueue_batch_with_multi_crop_internal(
             jobs,
             settings,
             include_compose_layers,
+            multi_crop,
             lens_db,
             ctx.clone(),
         ) else {
@@ -245,34 +254,18 @@ impl ExportDialogState {
         if spawn_worker {
             let queue = Arc::clone(&self.queue);
             let progress = Arc::clone(&self.progress);
-            std::thread::spawn(move || {
-                let mut gpu: Option<HeadlessGpu> = None;
-                let decoder = DecodeChain::new();
-                run_export_queue_worker_with(
-                    queue,
-                    progress,
-                    |batch_lens_db, settings, include_compose_layers, idx, job| {
-                        if gpu.is_none() {
-                            match HeadlessGpu::with_lens_db(Arc::clone(batch_lens_db)) {
-                                Ok(initialized) => gpu = Some(initialized),
-                                Err(err) => {
-                                    error!("Headless GPU initialization failed for export: {err}");
-                                    return Err(tr_format!("GPU initialization failed: {0}", err));
-                                }
-                            }
-                        }
-                        let gpu_ref = gpu.as_mut().expect("HeadlessGpu initialized above");
-                        execute_gpu_export_job(
-                            gpu_ref,
-                            &decoder,
-                            settings,
-                            include_compose_layers,
-                            idx,
-                            job,
-                        )
-                    },
-                );
-            });
+            if let Err(err) = std::thread::Builder::new()
+                .name("rawr-export-worker".to_owned())
+                .spawn(move || {
+                    run_export_queue_worker_gpu(queue, progress);
+                })
+            {
+                error!("Failed to spawn background export worker thread: {err}");
+                if let Ok(mut q) = self.queue.lock() {
+                    q.worker_active = false;
+                }
+                self.is_running = false;
+            }
         } else {
             ctx.request_repaint();
         }
@@ -290,38 +283,88 @@ impl ExportDialogState {
     ) -> Option<bool> {
         let settings = self.settings.clone();
         let include_compose_layers = self.include_compose_layers;
-        self.enqueue_batch_with_settings_internal(
+        let multi_crop = self.snapshot_multi_crop_plan();
+        self.enqueue_batch_with_multi_crop_internal(
             jobs,
             settings,
             include_compose_layers,
+            multi_crop,
             lens_db,
             ctx,
         )
     }
 
-    /// Appends a batch with explicit `settings` and `include_compose_layers` to the shared
-    /// FIFO queue, planning collision-free, source-protecting output paths for the full batch.
-    fn enqueue_batch_with_settings_internal(
+    /// Appends a batch with explicit `settings`, `include_compose_layers`, and optional
+    /// `multi_crop` plan to the shared FIFO queue, planning collision-free, source-protecting
+    /// output paths for every deliverable upfront.
+    fn enqueue_batch_with_multi_crop_internal(
         &mut self,
         mut jobs: Vec<ExportJobTarget>,
         settings: ExportSettings,
         include_compose_layers: bool,
+        multi_crop: Option<MultiCropPlan>,
         lens_db: Arc<LensDatabase>,
         ctx: egui::Context,
     ) -> Option<bool> {
-        let total = jobs.len();
-        if total == 0 {
+        let photo_count = jobs.len();
+        if photo_count == 0 {
             return None;
         }
+
+        let active_plan = multi_crop.filter(|p| p.enabled);
+        let variant_tags: Option<Vec<String>> = active_plan.as_ref().map(|plan| {
+            plan.enabled_variants()
+                .into_iter()
+                .map(|v| v.effective_suffix())
+                .collect()
+        });
 
         let format_label = format!(
             "{} ({})",
             short_format_name(settings.format),
             short_color_space_name(settings.color_space)
         );
-        let label = build_batch_label(&jobs, &settings, &format_label);
         let output_dir = settings.output_dir.clone();
         let cancel_flag = Arc::new(AtomicBool::new(false));
+
+        if let Some(tags) = &variant_tags
+            && tags.is_empty()
+        {
+            let label = build_batch_label(&jobs, &settings, &format_label, Some(0));
+            if let Ok(mut q) = self.queue.lock() {
+                let batch_id = q.next_batch_id;
+                q.next_batch_id = q.next_batch_id.saturating_add(1);
+                q.batches.push(ExportBatchStatus {
+                    id: batch_id,
+                    label,
+                    output_dir,
+                    format_label,
+                    total: photo_count,
+                    completed: photo_count,
+                    succeeded: 0,
+                    current_file: String::new(),
+                    errors: vec![
+                        tr("Multi-Crop requires at least one enabled aspect ratio.").to_owned(),
+                    ],
+                    state: ExportBatchState::CompletedWithErrors,
+                    cancel_flag,
+                });
+                q.has_unacknowledged_notice = true;
+            }
+            ctx.request_repaint();
+            return None;
+        }
+
+        let total = match &variant_tags {
+            Some(tags) => photo_count.saturating_mul(tags.len()),
+            None => photo_count,
+        };
+        let label = build_batch_label(
+            &jobs,
+            &settings,
+            &format_label,
+            variant_tags.as_ref().map(Vec::len),
+        );
 
         let plan_inputs: Vec<ExportDestinationInput<'_>> = jobs
             .iter()
@@ -347,22 +390,45 @@ impl ExportDialogState {
                 (q.reservation_gen, reserved)
             };
 
-            let planned_res =
-                try_plan_batch_export_paths_with_reserved(&plan_inputs, &settings, &pre_reserved);
+            let planned_res = match &variant_tags {
+                Some(tags) => try_plan_multi_crop_export_paths_with_reserved(
+                    &plan_inputs,
+                    tags,
+                    &settings,
+                    &pre_reserved,
+                )
+                .map(PlannedBatchDestinations::MultiCrop),
+                None => try_plan_batch_export_paths_with_reserved(
+                    &plan_inputs,
+                    &settings,
+                    &pre_reserved,
+                )
+                .map(PlannedBatchDestinations::Single),
+            };
 
             let Ok(mut q) = self.queue.lock() else {
                 return None;
             };
             match planned_res {
-                Ok(planned_paths) => {
+                Ok(destinations) => {
                     if q.reservation_gen != snap_gen {
                         continue;
                     }
-                    let mut batch_claimed_outputs = Vec::with_capacity(jobs.len());
-                    for (job, dest) in jobs.iter_mut().zip(planned_paths) {
-                        let final_dest = job.planned_output_path.get_or_insert(dest).clone();
-                        batch_claimed_outputs.push(final_dest);
-                    }
+                    let (batch_claimed_outputs, planned_multi_crop_outputs) = match destinations {
+                        PlannedBatchDestinations::Single(planned_paths) => {
+                            let mut claimed = Vec::with_capacity(jobs.len());
+                            for (job, dest) in jobs.iter_mut().zip(planned_paths) {
+                                let final_dest =
+                                    job.planned_output_path.get_or_insert(dest).clone();
+                                claimed.push(final_dest);
+                            }
+                            (claimed, Vec::new())
+                        }
+                        PlannedBatchDestinations::MultiCrop(matrix) => {
+                            let claimed: Vec<PathBuf> = matrix.iter().flatten().cloned().collect();
+                            (claimed, matrix)
+                        }
+                    };
 
                     let batch_id = q.next_batch_id;
                     q.next_batch_id = q.next_batch_id.saturating_add(1);
@@ -389,6 +455,8 @@ impl ExportDialogState {
                         jobs,
                         settings,
                         include_compose_layers,
+                        multi_crop: active_plan,
+                        planned_multi_crop_outputs,
                         lens_db,
                         ctx,
                         cancel_flag,
@@ -430,6 +498,11 @@ impl ExportDialogState {
         self.is_running = true;
         Some(should_spawn)
     }
+}
+
+enum PlannedBatchDestinations {
+    Single(Vec<PathBuf>),
+    MultiCrop(Vec<Vec<PathBuf>>),
 }
 
 fn cancel_batch_locked(q: &mut ExportQueueShared, batch_id: u64) {
@@ -496,8 +569,25 @@ fn build_batch_label(
     jobs: &[ExportJobTarget],
     settings: &ExportSettings,
     format_label: &str,
+    multi_crop_ratios: Option<usize>,
 ) -> String {
-    if jobs.len() == 1 {
+    if let Some(ratio_count) = multi_crop_ratios {
+        if jobs.len() == 1 {
+            tr_format!(
+                "{0} ({1} crops) - {2}",
+                jobs[0].source_name,
+                ratio_count,
+                short_format_name(settings.format)
+            )
+        } else {
+            tr_format!(
+                "{0} photos ({1} crops) - {2}",
+                jobs.len(),
+                jobs.len().saturating_mul(ratio_count),
+                format_label
+            )
+        }
+    } else if jobs.len() == 1 {
         format!(
             "{} - {}",
             jobs[0].source_name,

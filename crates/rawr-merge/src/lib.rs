@@ -6,7 +6,9 @@
 //! - **Focus Stacking**: Ward MTB alignment, log-luminance Laplacian + Sobel focus maps,
 //!   and multi-scale Laplacian pyramid fusion in unbounded Linear Rec.2020.
 
+pub mod astro;
 pub mod focus_stack;
+pub mod fusion;
 pub mod hdr;
 pub mod linear;
 pub mod pano;

@@ -124,7 +124,7 @@ impl ComposeWorkspaceState {
 
         // Process interactive tool mouse events when not panning
         if !space_down && !middle_drag {
-            self.handle_canvas_tool_interaction(ctx, &response, img_rect, gpu);
+            self.handle_canvas_tool_interaction(ctx, &response, img_rect, canvas_avail, gpu);
         }
 
         // Draw crisp vector canvas overlays

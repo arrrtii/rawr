@@ -5,7 +5,7 @@ use crate::theme;
 use egui::{CornerRadius, Margin, RichText, Stroke};
 use rawr_export::{
     MetadataPolicy, OutputSharpening, ResizeMode, WatermarkMode, WatermarkPosition,
-    render_filename_template,
+    render_filename_template, render_multi_crop_filename_template,
 };
 
 // Output sharpening targets a physical display. "Screen" is also a layer blend mode.
@@ -415,13 +415,53 @@ impl ExportDialogState {
                     } else {
                         active_target_name
                     };
-                    let preview_stem = render_filename_template(
-                        &self.settings.filename_template,
-                        sample_source,
-                        1,
-                    );
-                    let preview_file =
-                        format!("{preview_stem}.{}", self.settings.format.extension());
+                    let ext = self.settings.format.extension();
+                    let (preview_file, preview_hover) = if self.multi_crop.enabled {
+                        let enabled = self.multi_crop.enabled_variants();
+                        if let Some(first) = enabled.first() {
+                            let first_stem = render_multi_crop_filename_template(
+                                &self.settings.filename_template,
+                                sample_source,
+                                1,
+                                &first.effective_suffix(),
+                            );
+                            let summary = if enabled.len() > 1 {
+                                format!("{first_stem}.{ext} (+{})", enabled.len() - 1)
+                            } else {
+                                format!("{first_stem}.{ext}")
+                            };
+                            let all_files = enabled
+                                .iter()
+                                .map(|v| {
+                                    let stem = render_multi_crop_filename_template(
+                                        &self.settings.filename_template,
+                                        sample_source,
+                                        1,
+                                        &v.effective_suffix(),
+                                    );
+                                    format!("{stem}.{ext}")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            (summary, all_files)
+                        } else {
+                            let preview_stem = render_filename_template(
+                                &self.settings.filename_template,
+                                sample_source,
+                                1,
+                            );
+                            let file = format!("{preview_stem}.{ext}");
+                            (file.clone(), file)
+                        }
+                    } else {
+                        let preview_stem = render_filename_template(
+                            &self.settings.filename_template,
+                            sample_source,
+                            1,
+                        );
+                        let file = format!("{preview_stem}.{ext}");
+                        (file.clone(), file)
+                    };
                     ui.set_max_width(300.);
                     ui.add(
                         egui::Label::new(
@@ -432,9 +472,14 @@ impl ExportDialogState {
                         )
                         .truncate(),
                     )
-                    .on_hover_text(preview_file);
+                    .on_hover_text(preview_hover);
+                    let tokens_hint = if self.multi_crop.enabled {
+                        tr("Tokens: {orig}  {crop}  {seq:04}  {date}")
+                    } else {
+                        tr("Tokens: {orig}  {seq:04}  {date}")
+                    };
                     ui.label(
-                        RichText::new(tr("Tokens: {orig}  {seq:04}  {date}"))
+                        RichText::new(tokens_hint)
                             .size(10.0)
                             .color(theme::TEXT_MUTED),
                     );

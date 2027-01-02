@@ -152,11 +152,14 @@ impl RawrGpuPipeline {
             &self.lut3d_view,
             &self.linear_sampler,
             &img.develop_uniform_buf,
+            &img.color_anchor_buf,
             &img.mask_adjs_buf,
             &img.sub_masks_buf,
             &before_view,
             &self.ai_masks_view,
+            &self.strands.view,
             &self.lens_blur_depth_view,
+            &self.relight_depth_view,
             "rawr_before_develop_bg",
         );
 
@@ -211,6 +214,7 @@ impl RawrGpuPipeline {
     ) {
         self.last_queue = Some(queue.clone());
         self.poll_histogram(device, false);
+        self.update_relight_depth(device, queue, recipe.relight.as_deref());
         self.ensure_lut3d_initialized(queue);
         if self.compare_mode != CompareMode::After {
             self.ensure_before_texture(device, queue);
@@ -296,11 +300,39 @@ impl RawrGpuPipeline {
         }
 
         // 3. Upload local masks, flattened sub-masks, and AI raster mask layers
-        let (mask_count, submask_count, mask_adjs, sub_masks, raster_layers) =
-            pack_masks(&recipe.masks);
+        let (mask_count, submask_count, mask_adjs, mut sub_masks, raster_layers) =
+            pack_masks(&recipe.masks, width as f32 / height.max(1) as f32);
         let mut rebuild_develop_bg = false;
-        if !raster_layers.is_empty() && !self.ai_masks_allocated_full {
-            let (tex, view) = Self::create_ai_masks_texture(device, RASTER_MASK_DIM);
+        let mut raster_changed = false;
+        let max_tex_dim = device
+            .limits()
+            .max_texture_dimension_2d
+            .max(RASTER_MASK_DIM);
+        let mut size = wgpu::Extent3d {
+            width: RASTER_MASK_DIM,
+            height: RASTER_MASK_DIM,
+            depth_or_array_layers: raster_layers.len().max(1) as u32,
+        };
+        for layer in &raster_layers {
+            if layer.matte.is_some() {
+                size.width = size.width.max(layer.width.min(max_tex_dim));
+                size.height = size.height.max(layer.height.min(max_tex_dim));
+            }
+        }
+        for sm in &mut sub_masks {
+            if sm.header[0] == 5 {
+                let tw = (sm.header[2] & 0xFFFF).min(max_tex_dim);
+                let th = (sm.header[2] >> 16).min(max_tex_dim);
+                sm.header[2] = tw | (th << 16);
+            }
+        }
+        let current = self.ai_masks_tex.size();
+        if !raster_layers.is_empty()
+            && (current.width != size.width
+                || current.height != size.height
+                || current.depth_or_array_layers < size.depth_or_array_layers)
+        {
+            let (tex, view) = Self::create_ai_masks_texture(device, size);
             self.ai_masks_tex = tex;
             self.ai_masks_view = view;
             self.ai_masks_allocated_full = true;
@@ -311,7 +343,13 @@ impl RawrGpuPipeline {
         for (layer_idx, layer) in raster_layers.into_iter().enumerate() {
             let alpha_ptr = layer.alpha_r8.as_ptr() as usize;
             let alpha_len = layer.alpha_r8.len();
-            let alpha_hash = fast_alpha_fingerprint(layer.alpha_r8);
+            // The cache holds the immutable matte allocation alive. Editable legacy
+            // rasters still require a fingerprint to detect in-place edits.
+            let alpha_hash = if layer.matte.is_some() {
+                0
+            } else {
+                fast_alpha_fingerprint(layer.alpha_r8)
+            };
             let needs_upload = match &self.uploaded_raster_layers[layer_idx] {
                 Some(cached) => {
                     cached.layer_id != layer.layer_id
@@ -319,13 +357,34 @@ impl RawrGpuPipeline {
                         || cached.height != layer.height
                         || cached.alpha_ptr != alpha_ptr
                         || cached.alpha_len != alpha_len
+                        || cached.matte.is_some() != layer.matte.is_some()
                         || cached.alpha_hash != alpha_hash
                 }
                 None => true,
             };
             if needs_upload {
-                let layer_bytes =
-                    resample_alpha_r8_to_mask_dim(layer.width, layer.height, layer.alpha_r8);
+                raster_changed = true;
+                let (tw, th, layer_bytes) = if layer.matte.is_some() {
+                    let tw = layer.width.min(max_tex_dim);
+                    let th = layer.height.min(max_tex_dim);
+                    (
+                        tw,
+                        th,
+                        crate::masks_pack::resample_alpha_r8_to_dims(
+                            layer.width,
+                            layer.height,
+                            layer.alpha_r8,
+                            tw,
+                            th,
+                        ),
+                    )
+                } else {
+                    (
+                        RASTER_MASK_DIM,
+                        RASTER_MASK_DIM,
+                        resample_alpha_r8_to_mask_dim(layer.width, layer.height, layer.alpha_r8),
+                    )
+                };
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.ai_masks_tex,
@@ -340,12 +399,12 @@ impl RawrGpuPipeline {
                     layer_bytes.as_ref(),
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(RASTER_MASK_DIM),
-                        rows_per_image: Some(RASTER_MASK_DIM),
+                        bytes_per_row: Some(tw),
+                        rows_per_image: Some(th),
                     },
                     wgpu::Extent3d {
-                        width: RASTER_MASK_DIM,
-                        height: RASTER_MASK_DIM,
+                        width: tw,
+                        height: th,
                         depth_or_array_layers: 1,
                     },
                 );
@@ -357,6 +416,7 @@ impl RawrGpuPipeline {
                     alpha_ptr,
                     alpha_len,
                     alpha_hash,
+                    matte: layer.matte.cloned(),
                 });
             }
         }
@@ -377,6 +437,12 @@ impl RawrGpuPipeline {
             img.sub_masks_capacity = new_cap;
             rebuild_develop_bg = true;
         }
+        rebuild_develop_bg |= self.strands.prepare(
+            device,
+            [width, height],
+            &mut sub_masks,
+            prepass_dirty || raster_changed,
+        );
         if rebuild_develop_bg {
             img.develop_bind_group = Self::create_develop_bind_group(
                 device,
@@ -387,11 +453,14 @@ impl RawrGpuPipeline {
                 &self.lut3d_view,
                 &self.linear_sampler,
                 &img.develop_uniform_buf,
+                &img.color_anchor_buf,
                 &img.mask_adjs_buf,
                 &img.sub_masks_buf,
                 &img.after_view,
                 &self.ai_masks_view,
+                &self.strands.view,
                 &self.lens_blur_depth_view,
+                &self.relight_depth_view,
                 "rawr_develop_bg",
             );
         }
@@ -401,7 +470,7 @@ impl RawrGpuPipeline {
 
         // 4. Upload DevelopParams uniform
         let dev_start = Instant::now();
-        let uniforms = DevelopUniforms::from_recipe(
+        let mut uniforms = DevelopUniforms::from_recipe(
             width,
             height,
             recipe,
@@ -411,6 +480,12 @@ impl RawrGpuPipeline {
             self.has_custom_lut3d,
             self.has_lens_blur_depth_map,
             self.dcp_cam_to_rec2020.is_some(),
+        );
+        uniforms.scene_meta[1] = crate::color_anchors::upload(
+            queue,
+            &img.color_anchor_buf,
+            recipe,
+            width as f32 / height.max(1) as f32,
         );
         queue.write_buffer(&img.develop_uniform_buf, 0, bytemuck::bytes_of(&uniforms));
 
@@ -438,6 +513,14 @@ impl RawrGpuPipeline {
             );
         }
 
+        self.strands.encode(
+            device,
+            &mut encoder,
+            &img.pre_view,
+            &self.ai_masks_view,
+            &self.linear_sampler,
+        );
+
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rawr_develop_pass"),
@@ -445,6 +528,13 @@ impl RawrGpuPipeline {
             });
             pass.set_pipeline(&self.develop_pipeline);
             pass.set_bind_group(0, &img.develop_bind_group, &[]);
+            if uniforms.scene_meta[1] > 0 {
+                // Reuse the exact same shader for 5x5 probes (z=3), reduction
+                // (z=2), and full output (z=1). Dispatch boundaries synchronize
+                // storage writes. No second full-image pass or readback.
+                pass.dispatch_workgroups(1, 1, 3);
+                pass.dispatch_workgroups(1, 1, 2);
+            }
             pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 

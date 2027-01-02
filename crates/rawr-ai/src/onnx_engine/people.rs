@@ -10,18 +10,13 @@ use super::{
     create_input_tensor_for_session, extract_tensor_as_f32, get_or_load_session,
     normalize_probability_map,
 };
-use crate::culling::detect_faces_with_models;
-use crate::masks::{
-    AiMaskTarget, GeneratedMask, compute_target_dims, extract_rgb_preview, guided_filter_rgb,
-    quantize_u8,
-};
-use crate::models::{AiError, AiModelKind, ModelManager, ModelSpec};
+use crate::masks::smoothstep;
+use crate::models::{AiError, AiModelKind, ModelSpec};
 use crate::object_people::{PeopleMaskPart, people_part_class_indices};
 use ort::value::ValueType;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::Instant;
 
 /// Runs ONNX multi-part human/portrait parsing (`SegFormer-B5 Face Parsing` / `SegFormer-B2 Human/Clothes`)
 /// ONCE per detected face crop (or once full-frame) and extracts upscaled `(mask_w × mask_h)`
@@ -40,53 +35,13 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
     mask_h: usize,
     spec: &ModelSpec,
     model_path: &Path,
-    models: &ModelManager,
+    faces: &[[f32; 4]],
 ) -> Result<HashMap<PeopleMaskPart, (Vec<f32>, String)>, AiError> {
     if parts.is_empty() {
         return Ok(HashMap::new());
     }
     let sw = src_width as usize;
     let sh = src_height as usize;
-
-    // Detect whether this model is a 19-class face-parsing model before locking the session
-    // so YuNet face detection can run once without any session lock contention.
-    let wants_face_crop = parts
-        .iter()
-        .any(|p| !matches!(p, PeopleMaskPart::Clothes | PeopleMaskPart::EntirePerson));
-    let is_face_parsing_candidate = spec.kind == AiModelKind::PeopleSegment
-        && !spec.filename.contains("clothes")
-        && !spec.filename.contains("human")
-        && wants_face_crop;
-
-    let face_crops: Vec<[f32; 4]> = if is_face_parsing_candidate {
-        if let Some(box_uv) = person_box_uv {
-            vec![compute_face_head_crop_uv(box_uv)]
-        } else {
-            let (pw, ph) = compute_target_dims(src_width, src_height, 640);
-            let rgb_f32 = extract_rgb_preview(rgba16_srgb, sw, sh, pw, ph);
-            let mut rgb8 = Vec::with_capacity(pw * ph * 3);
-            for px in rgb_f32 {
-                rgb8.push((px[0].clamp(0.0, 1.0) * 255.0).round() as u8);
-                rgb8.push((px[1].clamp(0.0, 1.0) * 255.0).round() as u8);
-                rgb8.push((px[2].clamp(0.0, 1.0) * 255.0).round() as u8);
-            }
-            let (mut detected, _) = detect_faces_with_models(&rgb8, pw as u32, ph as u32, models);
-            detected.sort_by(|a, b| {
-                let area_a =
-                    (a.box_uv[2] - a.box_uv[0]).max(0.0) * (a.box_uv[3] - a.box_uv[1]).max(0.0);
-                let area_b =
-                    (b.box_uv[2] - b.box_uv[0]).max(0.0) * (b.box_uv[3] - b.box_uv[1]).max(0.0);
-                area_b.total_cmp(&area_a)
-            });
-            detected.truncate(8);
-            detected
-                .into_iter()
-                .map(|f| compute_face_head_crop_uv(f.box_uv))
-                .collect()
-        }
-    } else {
-        Vec::new()
-    };
 
     let cached = get_or_load_session(model_path)?;
     let mut guard = cached
@@ -110,7 +65,11 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
             }
             _ => None,
         });
-    let use_face_crops = !face_crops.is_empty() && static_out_classes != Some(18);
+    let use_face_crops = !faces.is_empty()
+        && spec.kind == AiModelKind::PeopleSegment
+        && static_out_classes != Some(18)
+        && !spec.filename.contains("clothes")
+        && !spec.filename.contains("human");
 
     if use_face_crops {
         let mut canvases: HashMap<PeopleMaskPart, Vec<f32>> = parts
@@ -119,17 +78,10 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
             .map(|p| (p, vec![0.0f32; mask_w * mask_h]))
             .collect();
 
-        for crop_uv in &face_crops {
-            let input_data = resize_rgba16_crop_to_nchw_f32(
-                rgba16_srgb,
-                sw,
-                sh,
-                *crop_uv,
-                in_w,
-                in_h,
-                mean,
-                std,
-            );
+        for &face in faces {
+            let crop_uv = compute_face_head_crop_uv(face, sw, sh);
+            let input_data =
+                resize_rgba16_crop_to_nchw_f32(rgba16_srgb, sw, sh, crop_uv, in_w, in_h, mean, std);
             let input_tensor =
                 create_input_tensor_for_session(&guard.session, [1, 3, in_h, in_w], input_data)?;
             let outputs = guard.session.run(ort::inputs![input_tensor]).map_err(|e| {
@@ -142,7 +94,7 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
             }
             let (shape, data) = extract_tensor_as_f32(&outputs[0])?;
 
-            let [cu0, cv0, cu1, cv1] = *crop_uv;
+            let [cu0, cv0, cu1, cv1] = crop_uv;
             let cu_span = (cu1 - cu0).max(1e-5);
             let cv_span = (cv1 - cv0).max(1e-5);
             let mx0 = ((cu0 * mask_w as f32).floor() as usize).min(mask_w.saturating_sub(1));
@@ -179,6 +131,15 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
                         if cu1 < 1.0 - 1e-3 {
                             fade = fade.min(((1.0 - lu) / BORDER_FADE).clamp(0.0, 1.0));
                         }
+                        if part == PeopleMaskPart::FacialHair {
+                            // The parser merges beard candidates with scalp hair and skin.
+                            // Restrict each person independently before merging the maps.
+                            let dx = ((u - face[0]) / (face[2] - face[0]).max(1e-5) - 0.5).abs();
+                            let dy = (v - face[1]) / (face[3] - face[1]).max(1e-5);
+                            fade *= smoothstep(0.42, 0.57, dy)
+                                * smoothstep(1.25, 1.0, dy)
+                                * smoothstep(0.60, 0.40, dx);
+                        }
                         let p = sample_f32_map_bilinear(&part_prob, out_w, out_h, lu, lv) * fade;
                         let dst = &mut canvas[row + x];
                         if p > *dst {
@@ -189,7 +150,7 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
             }
         }
 
-        let n_faces = face_crops.len();
+        let n_faces = faces.len();
         let suffix = if n_faces == 1 { "face" } else { "faces" };
         let mut out = HashMap::with_capacity(canvases.len());
         for (part, canvas) in canvases {
@@ -225,6 +186,29 @@ pub(crate) fn infer_people_parts_batch_prob_maps(
     for &part in parts {
         let (out_w, out_h, part_prob) = extract_people_part_probability_map(&shape, &data, part)?;
         let mut resized = resize_f32_map_bilinear(&part_prob, out_w, out_h, mask_w, mask_h);
+        if part == PeopleMaskPart::FacialHair {
+            // Full-frame fallback without face crops. Estimate the lower face
+            // from the extent of the parser's skin/hair response.
+            let Some(top) = resized.iter().position(|&v| v > 0.30) else {
+                out.insert(
+                    part,
+                    (
+                        vec![0.0; mask_w * mask_h],
+                        format!("ONNX {} • {provider}", spec.name),
+                    ),
+                );
+                continue;
+            };
+            let bottom = resized.iter().rposition(|&v| v > 0.30).unwrap_or(top);
+            let first = (top / mask_w) as f32;
+            let span = ((bottom / mask_w) as f32 - first).max(1.0);
+            for (y, row) in resized.chunks_exact_mut(mask_w).enumerate() {
+                let weight = smoothstep(0.54, 0.68, (y as f32 - first) / span);
+                for p in row {
+                    *p *= weight;
+                }
+            }
+        }
         if let Some(box_uv) = person_box_uv {
             apply_person_corridor_gate(&mut resized, mask_w, mask_h, box_uv);
         }
@@ -267,115 +251,35 @@ fn apply_person_corridor_gate(prob: &mut [f32], w: usize, h: usize, box_uv: [f32
     }
 }
 
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(crate) fn infer_people_part_prob_map(
-    rgba16_srgb: &[u16],
-    src_width: u32,
-    src_height: u32,
-    part: PeopleMaskPart,
-    mask_w: usize,
-    mask_h: usize,
-    spec: &ModelSpec,
-    model_path: &Path,
-    models: &ModelManager,
-) -> Result<(Vec<f32>, String), AiError> {
-    let mut map = infer_people_parts_batch_prob_maps(
-        rgba16_srgb,
-        src_width,
-        src_height,
-        &[part],
-        None,
-        mask_w,
-        mask_h,
-        spec,
-        model_path,
-        models,
-    )?;
-    map.remove(&part)
-        .ok_or_else(|| AiError::Inference("People parsing batch returned no map".to_owned()))
-}
-
-/// Computes a generous head+shoulders square UV crop around a detected face box `box_uv`
-/// (`side = (fw.max(fh) * 2.6).clamp(0.18, 1.0)`, centered horizontally, shifted `+0.10*fh`
-/// downward to include full hair, chin, and neck, clamped inside `[0, 1]`).
-fn compute_face_head_crop_uv(box_uv: [f32; 4]) -> [f32; 4] {
+/// Include hair and neck, sliding the crop into the image near a border.
+fn compute_face_head_crop_uv(box_uv: [f32; 4], w: usize, h: usize) -> [f32; 4] {
+    // The parser expects a square head crop in pixels, even on wide group photos.
+    let (w, h) = (w as f32, h as f32);
     let fw = (box_uv[2] - box_uv[0]).max(0.01);
     let fh = (box_uv[3] - box_uv[1]).max(0.01);
-    let side = (fw.max(fh) * 2.6).clamp(0.18, 1.0);
-    let half = 0.5 * side;
+    let side = ((fw * w).max(fh * h) * 2.6).min(w.min(h));
+    let (du, dv) = (side / w, side / h);
     let cx = 0.5 * (box_uv[0] + box_uv[2]);
     let cy = 0.5 * (box_uv[1] + box_uv[3]) + 0.10 * fh;
-
-    let mut u0 = cx - half;
-    let mut u1 = cx + half;
-    if u0 < 0.0 {
-        u1 = (u1 - u0).min(1.0);
-        u0 = 0.0;
-    }
-    if u1 > 1.0 {
-        u0 = (u0 - (u1 - 1.0)).max(0.0);
-        u1 = 1.0;
-    }
-
-    let mut v0 = cy - half;
-    let mut v1 = cy + half;
-    if v0 < 0.0 {
-        v1 = (v1 - v0).min(1.0);
-        v0 = 0.0;
-    }
-    if v1 > 1.0 {
-        v0 = (v0 - (v1 - 1.0)).max(0.0);
-        v1 = 1.0;
-    }
-
-    [u0, v0, u1, v1]
+    let u0 = (cx - 0.5 * du).clamp(0.0, 1.0 - du);
+    let v0 = (cy - 0.5 * dv).clamp(0.0, 1.0 - dv);
+    [u0, v0, u0 + du, v0 + dv]
 }
 
-/// Runs ONNX multi-part human/portrait parsing (`SegFormer-B5 Face Parsing` / `SegFormer-B2 Human/Clothes`),
-/// refines with 3-channel RGB color-guided filtering, and returns the quantized [`GeneratedMask`].
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(crate) fn infer_people_part_mask(
-    rgba16_srgb: &[u16],
-    src_width: u32,
-    src_height: u32,
-    part: PeopleMaskPart,
-    mask_dim: u32,
-    spec: &ModelSpec,
-    model_path: &Path,
-    models: &ModelManager,
-) -> Result<GeneratedMask, AiError> {
-    let start = Instant::now();
-    let (mask_w, mask_h) = compute_target_dims(src_width, src_height, mask_dim);
-    let (prob, engine_label) = infer_people_part_prob_map(
-        rgba16_srgb,
-        src_width,
-        src_height,
-        part,
-        mask_w,
-        mask_h,
-        spec,
-        model_path,
-        models,
-    )?;
-
-    let rgb_guide = extract_rgb_preview(
-        rgba16_srgb,
-        src_width as usize,
-        src_height as usize,
-        mask_w,
-        mask_h,
-    );
-    let radius = (mask_w.min(mask_h) / 64).clamp(3, 10);
-    let refined = guided_filter_rgb(&rgb_guide, &prob, mask_w, mask_h, radius, 0.0015);
-
-    Ok(GeneratedMask {
-        target: AiMaskTarget::Subject,
-        width: mask_w as u32,
-        height: mask_h as u32,
-        alpha_r8: quantize_u8(&refined),
-        engine_label,
-        elapsed_ms: start.elapsed().as_secs_f32() * 1000.0,
-    })
+#[test]
+fn parser_crop_is_square_in_pixels_even_at_frame_edges() {
+    for (w, h) in [(1920, 1080), (1080, 1920), (1024, 1024)] {
+        for face in [
+            [0.0, 0.05, 0.12, 0.20],
+            [0.44, 0.35, 0.55, 0.53],
+            [0.87, 0.81, 1.0, 1.0],
+        ] {
+            let [l, t, r, b] = compute_face_head_crop_uv(face, w, h);
+            assert!(l >= 0.0 && t >= 0.0 && r <= 1.0 && b <= 1.0);
+            assert!(l <= face[0] && t <= face[1] && r >= face[2] && b >= face[3]);
+            assert!(((r - l) * w as f32 - (b - t) * h as f32).abs() < 0.001);
+        }
+    }
 }
 
 fn extract_people_part_probability_map(

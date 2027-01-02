@@ -6,8 +6,20 @@ use rawr_gpu::SelectionState;
 
 impl ComposeWorkspaceState {
     pub(super) fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.modal_open || ctx.egui_wants_keyboard_input() {
+        if self.modal_open
+            || ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_id_open(ctx, super::eyedropper::picker_id())
+        {
             return;
+        }
+        let now = ctx.input(|i| i.time);
+        if let Some((prior, held, start)) = self.held_tool
+            && !ctx.input(|i| i.key_down(held.key()) || i.pointer.any_down())
+        {
+            if now - start >= 0.28 && self.active_tool == held {
+                self.active_tool = prior;
+            }
+            self.held_tool = None;
         }
         let mut do_undo = false;
         let mut do_redo = false;
@@ -89,7 +101,7 @@ impl ComposeWorkspaceState {
                     do_reset_bw = true;
                 } else {
                     for tool in ComposeTool::ALL {
-                        if i.key_pressed(tool.key()) {
+                        if i.key_pressed(tool.key()) && tool != self.active_tool {
                             next_tool = Some(tool);
                             break;
                         }
@@ -148,6 +160,7 @@ impl ComposeWorkspaceState {
             self.bg_color = [1.0, 1.0, 1.0, 1.0];
         }
         if let Some(tool) = next_tool {
+            self.held_tool = Some((self.active_tool, tool, now));
             self.active_tool = tool;
         }
         if toggle_before {

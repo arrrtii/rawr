@@ -191,12 +191,12 @@ impl ComposeWorkspaceState {
             if self.last_composite_rgba8.len() == (bw as usize * bh as usize * 4) {
                 return (bw, bh, self.last_composite_rgba8.clone());
             }
-            return (self.base_width, self.base_height, self.base_rgba8.clone());
+            return (self.base_width, self.base_height, self.base_rgba8.to_vec());
         }
         if let Some(res) = self.current_uncropped_composite_rgba8(gpu) {
             res
         } else {
-            (self.base_width, self.base_height, self.base_rgba8.clone())
+            (self.base_width, self.base_height, self.base_rgba8.to_vec())
         }
     }
 
@@ -338,35 +338,26 @@ impl ComposeWorkspaceState {
         self.tex_dirty = true;
     }
 
-    pub(super) fn upload_preview_texture(&mut self, ctx: &egui::Context) {
-        let (w, h, pixels): (usize, usize, &[u8]) = if self.show_before_raw {
-            let w = self.base_width as usize;
-            let h = self.base_height as usize;
-            if w == 0 || h == 0 || self.base_rgba8.len() != w * h * 4 {
-                return;
-            }
-            (w, h, &self.base_rgba8)
-        } else if self.last_composite_width > 0
-            && self.last_composite_height > 0
-            && self.last_composite_rgba8.len()
-                == (self.last_composite_width as usize)
-                    .saturating_mul(self.last_composite_height as usize)
-                    .saturating_mul(4)
-        {
-            (
-                self.last_composite_width as usize,
-                self.last_composite_height as usize,
-                &self.last_composite_rgba8,
-            )
-        } else {
-            let w = self.base_width as usize;
-            let h = self.base_height as usize;
-            if w == 0 || h == 0 || self.base_rgba8.len() != w * h * 4 {
-                return;
-            }
-            (w, h, &self.base_rgba8)
+    /// The loupe and uploaded preview must use exactly the same raster, including
+    /// a cropped composite and the temporary Before view.
+    pub(super) fn preview_pixels(&self) -> Option<(usize, usize, &[u8])> {
+        let valid = |w: usize, h: usize, len: usize| {
+            w > 0 && h > 0 && w.checked_mul(h).and_then(|n| n.checked_mul(4)) == Some(len)
         };
+        let w = self.last_composite_width as usize;
+        let h = self.last_composite_height as usize;
+        if !self.show_before_raw && valid(w, h, self.last_composite_rgba8.len()) {
+            return Some((w, h, &self.last_composite_rgba8));
+        }
+        let w = self.base_width as usize;
+        let h = self.base_height as usize;
+        valid(w, h, self.base_rgba8.len()).then_some((w, h, &self.base_rgba8))
+    }
 
+    pub(super) fn upload_preview_texture(&mut self, ctx: &egui::Context) {
+        let Some((w, h, pixels)) = self.preview_pixels() else {
+            return;
+        };
         let image = ColorImage::from_rgba_unmultiplied([w, h], pixels);
         if let Some(tex) = &mut self.preview_tex {
             tex.set(image, TextureOptions::LINEAR);

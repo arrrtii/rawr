@@ -54,6 +54,7 @@ fn all_menu_command_tags_round_trip() {
         // Help
         MacMenuCommand::ToggleShortcuts,
         MacMenuCommand::ShowQuickStart,
+        MacMenuCommand::CheckUpdates,
     ];
 
     let mut seen = HashSet::new();
@@ -64,7 +65,7 @@ fn all_menu_command_tags_round_trip() {
     }
 
     for unknown in [
-        -1, 0, 10, 20, 100, 112, 200, 205, 300, 316, 400, 414, 500, 503,
+        -1, 0, 10, 20, 100, 112, 200, 205, 300, 316, 400, 414, 500, 504,
     ] {
         assert_eq!(MacMenuCommand::from_tag(unknown), None);
     }

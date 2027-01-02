@@ -1,6 +1,8 @@
 //! Deterministic batch & publish export destination planning and source-overwrite protection.
 
-use crate::{ExportError, ExportSettings, render_filename_template};
+use crate::{
+    ExportError, ExportSettings, render_filename_template, render_multi_crop_filename_template,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
@@ -221,6 +223,71 @@ pub fn try_plan_batch_export_paths_with_reserved(
 
 pub use try_plan_batch_export_paths as plan_batch_export_paths;
 pub use try_plan_batch_export_paths_with_reserved as plan_batch_export_paths_with_reserved;
+
+/// Plans deterministic, collision-free, source-protecting destination paths for a Multi-Crop
+/// batch producing `variant_tags.len()` deliverables per input photo.
+pub fn try_plan_multi_crop_export_paths(
+    items: &[ExportDestinationInput<'_>],
+    variant_tags: &[String],
+    settings: &ExportSettings,
+) -> Result<Vec<Vec<PathBuf>>, ExportError> {
+    try_plan_multi_crop_export_paths_with_reserved(items, variant_tags, settings, &[])
+}
+
+/// Like [`try_plan_multi_crop_export_paths`], also reserving `pre_reserved` destinations claimed
+/// by concurrent queued export batches.
+pub fn try_plan_multi_crop_export_paths_with_reserved(
+    items: &[ExportDestinationInput<'_>],
+    variant_tags: &[String],
+    settings: &ExportSettings,
+    pre_reserved: &[PathBuf],
+) -> Result<Vec<Vec<PathBuf>>, ExportError> {
+    validate_output_dir(&settings.output_dir)?;
+    if variant_tags.is_empty() {
+        return Ok(vec![Vec::new(); items.len()]);
+    }
+
+    let mut protected_sources = HashSet::<String>::with_capacity(items.len());
+    for item in items {
+        if let Some(src) = item.source_path {
+            protected_sources.insert(normalized_file_identity(src));
+        }
+    }
+
+    let total_outputs = items.len().saturating_mul(variant_tags.len());
+    let mut reserved_outputs = HashSet::<String>::with_capacity(total_outputs + pre_reserved.len());
+    for reserved in pre_reserved {
+        reserved_outputs.insert(normalized_file_identity(reserved));
+    }
+
+    let ext = settings.format.extension();
+    let mut stem_counters = HashMap::<(String, bool), u32>::new();
+    let mut planned = Vec::with_capacity(items.len());
+
+    for (idx, item) in items.iter().enumerate() {
+        let mut per_photo = Vec::with_capacity(variant_tags.len());
+        for tag in variant_tags {
+            let base_stem = render_multi_crop_filename_template(
+                &settings.filename_template,
+                item.source_name,
+                idx + 1,
+                tag,
+            );
+            let chosen = resolve_unique_export_path(
+                &base_stem,
+                ext,
+                settings,
+                &protected_sources,
+                &mut reserved_outputs,
+                &mut stem_counters,
+            )?;
+            per_photo.push(chosen);
+        }
+        planned.push(per_photo);
+    }
+
+    Ok(planned)
+}
 
 /// Fallible, bounded variant of [`plan_publish_service_paths`] that immediately propagates
 /// filesystem inspection errors and caps collision probing.

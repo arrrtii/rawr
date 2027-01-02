@@ -222,6 +222,9 @@ impl RawrApp {
             }
         };
 
+        if self.flush_pending_brush_save().is_err() {
+            return;
+        }
         // Start the background publish worker immediately so scanning sidecars & planning
         // destinations for large Publish Services NEVER blocks the UI thread.
         self.library_view_state.publish_running = Some((0, 0));
@@ -651,6 +654,10 @@ impl RawrApp {
                 Some(tr("Please choose an output folder first.").to_owned());
             return;
         };
+        if let Err(message) = self.flush_pending_brush_save() {
+            self.web_gallery_dialog.last_error = Some(message);
+            return;
+        }
         let targets = self.web_gallery_target_entries();
         if targets.is_empty() {
             self.web_gallery_dialog.last_error =

@@ -217,6 +217,7 @@ fn compose_document_roundtrips_zlib_masks_and_pixel_layers_atomically() {
             skew: [0.0, 0.0],
         },
         mask: Some(ComposeLayerMask {
+            develop_id: None,
             width: mask_w,
             height: mask_h,
             inverted: false,
@@ -488,6 +489,7 @@ fn vector_path_bezier_sampling_and_transform_forward_inverse_roundtrip() {
 fn compose_document_scaled_for_resolution_scales_all_pixel_units() {
     let mut doc = ComposeDocument::default();
     doc.layers[0].mask = Some(ComposeLayerMask {
+        develop_id: None,
         width: 16,
         height: 16,
         inverted: false,

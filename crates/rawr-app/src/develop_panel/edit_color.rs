@@ -1,7 +1,7 @@
 //! Edit tab color & tonal sections: Tone Curve, OKLCH HSL / Color,
 //! Point Color, 3-Way Color Grading, and Black & White Mix.
 
-use super::sections::{color_swatch_slider, develop_accordion, studio_section};
+use super::sections::{color_swatch_slider, studio_section};
 use super::state::{ActiveCanvasTool, DevelopPanelOutput, DevelopPanelState, TatTarget};
 use crate::i18n::tr;
 use crate::theme;
@@ -270,12 +270,13 @@ pub(super) fn render_point_color_section(
     // 3b. POINT COLOR
     let point_color_open =
         !recipe.point_colors.is_empty() || *active_tool == ActiveCanvasTool::PointColorPicker;
-    develop_accordion(
+    if studio_section(
         ui,
         state,
         "POINT_COLOR",
         tr("Point Color"),
         point_color_open,
+        Some(!recipe.point_colors.is_empty()),
         |ui, state| {
             if recipe.point_colors.is_empty() {
                 state.selected_point_color = None;
@@ -449,7 +450,11 @@ pub(super) fn render_point_color_section(
                 );
             }
         },
-    );
+    ) {
+        recipe.point_colors = Default::default();
+        out.changed = true;
+        out.committed = true;
+    }
 }
 
 pub(super) fn render_color_grading_section(
@@ -530,12 +535,13 @@ pub(super) fn render_bw_mix_section(
 ) {
     // 5. B&W MIX (default open when B&W enabled)
     let bw_enabled = recipe.bw.enabled;
-    develop_accordion(
+    if studio_section(
         ui,
         state,
         "BW_MIX",
         tr("B&W Mix"),
         bw_enabled,
+        Some(recipe.bw != Default::default()),
         |ui, _state| {
             if ui
                 .checkbox(&mut recipe.bw.enabled, tr("Enable Black & White"))
@@ -558,7 +564,11 @@ pub(super) fn render_bw_mix_section(
                 }
             });
         },
-    );
+    ) {
+        recipe.bw = Default::default();
+        out.changed = true;
+        out.committed = true;
+    }
 }
 
 /// Converts a [`PointColorSwatch`] (`src_hue_deg`, `src_sat`, `src_luma`) into an approximate sRGB `Color32`.

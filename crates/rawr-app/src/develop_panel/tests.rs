@@ -89,10 +89,40 @@ fn compact_inspector_keeps_basic_visible_and_routes_tool_clicks() {
             })
             .unwrap_or_else(|| panic!("Missing {label}"))
     };
+    let panel_rect = |fill, radius, point| {
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == fill
+                        && r.corner_radius == egui::CornerRadius::same(radius)
+                        && r.rect.contains(point) =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing panel at {point:?}"))
+    };
+    let card = |label| panel_rect(theme::BG_CARD, 6, center(label));
+    let histogram = card("Histogram");
+    let basic = card("Basic");
+    let relight = card("3D Relighting");
+    let curve = card("Tone Curve");
+    assert_eq!(histogram.left(), 6.0);
+    assert_eq!(histogram.right(), 306.0);
+    assert_eq!(basic.x_range(), histogram.x_range());
+    assert_eq!(relight.x_range(), histogram.x_range());
+    assert_eq!(relight.top() - basic.bottom(), 5.0);
+    assert_eq!(curve.top() - relight.bottom(), 5.0);
+    assert!(center("Basic").x < center("Solo Mode").x);
+    assert!(center("Tone").x < center("Auto").x);
     let exif = ["ISO 6400", "14 mm", "f / 2.8", "60.0 sec"].map(center);
+    assert!(exif.iter().all(|pos| histogram.contains(*pos)));
     for pair in exif.windows(2) {
         assert!((pair[0].y - pair[1].y).abs() <= 1.);
-        assert!((pair[1].x - pair[0].x - 78.).abs() <= 1.);
+        assert!((pair[1].x - pair[0].x - (histogram.width() - 2.) / 4.).abs() <= 1.);
     }
     assert!(center("Saturation").y < 666.);
     assert!((center("Paste").y - 683.).abs() <= 1.);
@@ -100,9 +130,51 @@ fn compact_inspector_keeps_basic_visible_and_routes_tool_clicks() {
     assert!(frame(Some(center("Sync..."))).1.open_sync_folder_dialog);
     assert!(frame(Some(center("Paste"))).1.paste_settings);
     assert!(frame(Some(center("Reset"))).1.reset_all_requested);
-    let reset = frame(Some(Pos2::new(16., center("Tone Curve").y))).1;
+    let dot = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Circle(c)
+                if c.fill == theme::ACCENT_COPPER
+                    && c.radius == 3.2
+                    && (c.center.y - center("Tone Curve").y).abs() <= 1. =>
+            {
+                Some(c.center)
+            }
+            _ => None,
+        })
+        .expect("modified Tone Curve dot");
+    assert_eq!(curve.right() - dot.x, 14.);
+    let reset = frame(Some(dot)).1;
     assert!(reset.changed && reset.committed && !reset.reset_all_requested);
-    let icon = |index: usize| Some(Pos2::new(26. + 52. * index as f32, 171.));
+    // The title closes the reset section. Its now-dim dot must only reopen it.
+    let (closed, ..) = frame(Some(center("Tone Curve")));
+    assert!(
+        closed
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Circle(c)
+        if c.center == dot && c.fill == theme::BORDER_SUBTLE))
+    );
+    let (opened, actions, ..) = frame(Some(dot));
+    assert!(!actions.changed && !actions.committed);
+    assert!(
+        opened
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+        if t.galley.text() == "Tone Curve" && t.fallback_color == theme::TEXT_PRIMARY))
+    );
+    let track = egui::Color32::from_rgb(28, 30, 34);
+    let tools = panel_rect(track, 7, histogram.center_bottom() + Vec2::new(0., 12.));
+    let tabs = panel_rect(track, 6, center("Edit"));
+    assert_eq!(tools.top() - histogram.bottom(), 5.);
+    assert_eq!(tabs.top() - tools.bottom(), 5.);
+    assert_eq!(basic.top() - tabs.bottom(), 5.);
+    assert!(tabs.contains_rect(panel_rect(theme::BG_CARD_ELEVATED, 4, center("Edit"))));
+    let icon = |index: usize| {
+        Some(tools.left_center() + Vec2::new(tools.width() * (index as f32 + 0.5) / 6., 0.))
+    };
     assert_eq!(frame(icon(0)).2, ActiveCanvasTool::Crop);
     assert_eq!(frame(icon(0)).2, ActiveCanvasTool::PanZoom);
     let (_, _, heal, tab) = frame(icon(1));
@@ -118,6 +190,26 @@ fn compact_inspector_keeps_basic_visible_and_routes_tool_clicks() {
         frame(icon(5)).2,
         ActiveCanvasTool::MaskBrush { mask_idx: 2, .. }
     ));
+    let hdr = frame(Some(center("HDR"))).1;
+    assert!(hdr.changed && hdr.committed);
+    let (hdr_view, ..) = frame(None);
+    let hdr_pill = hdr_view
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r)
+                if r.fill == theme::ACCENT_COPPER_SOFT
+                    && r.stroke.color == theme::ACCENT_COPPER
+                    && r.rect.right() > 300. =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("active HDR toggle");
+    let sdr = frame(Some(hdr_pill.center())).1;
+    assert!(sdr.changed && sdr.committed && sdr.overlays_changed);
+    assert!(!recipe.hdr_edit);
     assert_eq!(overlays.selected_mask_overlay, Some(2));
     assert!(recipe.tone_curve.is_identity());
     assert_eq!(recipe.temperature, 10.0);
@@ -267,6 +359,7 @@ fn develop_inspector_point_color_lens_blur_people_masks_and_hdr_headless() {
     let mut state = DevelopPanelState {
         has_lens_blur_depth: true,
         reference_view_active: true,
+        selected_color_anchor: 7,
         ..Default::default()
     };
     assert_eq!(state.selected_point_color, None);
@@ -275,6 +368,7 @@ fn develop_inspector_point_color_lens_blur_people_masks_and_hdr_headless() {
 
     let mut recipe = EditRecipe {
         hdr_edit: true,
+        color_anchors: vec![rawr_core::ColorAnchor::new([0.3, 0.4], [0.4, 0.1, 0.1])],
         point_colors: vec![PointColorSwatch {
             src_hue_deg: 210.0,
             src_sat: 0.75,
@@ -340,6 +434,8 @@ fn develop_inspector_point_color_lens_blur_people_masks_and_hdr_headless() {
     .textures_delta
     .clear();
     assert_eq!(state.selected_point_color, Some(0));
+    assert_eq!(state.selected_color_anchor, 0);
+    assert_eq!(recipe.color_anchors.len(), 1);
 
     // 2. Masks tab: AI Object (Box), AI People row, Local Adjustments 4 new sliders, scrollable ONNX list
     state.active_tab = DevelopTab::Masks;
@@ -514,6 +610,8 @@ fn wave2a_submask_invert_raster_refine_distraction_removal_and_ai_layers_headles
         inverted: false,
         opacity: 1.0,
         sub_masks: vec![SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Subject".to_owned(),
             width: 4,
             height: 4,

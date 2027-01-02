@@ -214,3 +214,230 @@ fn options_defaults_and_theme_labels() {
     assert_eq!(WebGalleryTheme::GalleryCharcoal.label(), "Gallery Charcoal");
     assert_eq!(WebGalleryTheme::ALL.len(), 3);
 }
+
+#[test]
+fn client_review_stable_photo_id_is_deterministic_and_path_free() {
+    let dir = temp_test_dir("stable_id");
+    fs::create_dir_all(&dir).unwrap();
+    let photo_a = dir.join("DSC_0001.ARW");
+    let photo_b = dir.join("DSC_0002.ARW");
+    fs::write(&photo_a, b"a").unwrap();
+    fs::write(&photo_b, b"b").unwrap();
+
+    let id_a1 = compute_stable_photo_id(&photo_a);
+    let id_a2 = compute_stable_photo_id(&dir.join(".").join("DSC_0001.ARW"));
+    let id_b = compute_stable_photo_id(&photo_b);
+
+    assert_eq!(id_a1, id_a2);
+    assert_ne!(id_a1, id_b);
+    assert!(validate_photo_id(&id_a1).is_ok());
+    assert!(!id_a1.contains("DSC_0001"));
+    assert!(!id_a1.contains('/'));
+    assert!(!id_a1.contains('\\'));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn client_review_gallery_exports_manifest_hashes_and_escapes_xss() {
+    let out_dir = temp_test_dir("client_review_export");
+    let xss = r#"</script><script>alert("xss")</script>&'""#;
+    let photo_id_1 = "ph_0123456789abcdef01234567".to_owned();
+    let photo_id_2 = "ph_fedcba9876543210fedcba98".to_owned();
+    let photos = vec![
+        ClientReviewPhoto {
+            photo_id: photo_id_1.clone(),
+            photo: make_rgba8_photo(
+                r#"evil</script><img src=x>.arw"#,
+                600,
+                400,
+                Some(xss),
+                Some(r#"<img src=x onerror="alert(1)">"#),
+                Some(r#"Camera <script>x</script>"#),
+            ),
+        },
+        ClientReviewPhoto {
+            photo_id: photo_id_2.clone(),
+            photo: make_rgba8_photo("PORTRAIT_02.CR3", 300, 450, Some("Portrait"), None, None),
+        },
+    ];
+    let options = ClientReviewOptions {
+        gallery: WebGalleryOptions {
+            title: xss.to_owned(),
+            subtitle: r#"Sub </script><script>alert(2)</script>"#.to_owned(),
+            photographer: r#"Auth '"><script>alert(3)</script>"#.to_owned(),
+            theme: WebGalleryTheme::Darkroom,
+            columns: 3,
+            thumb_max_edge: 240,
+            full_max_edge: 480,
+            jpeg_quality: 85,
+            show_exif: true,
+            show_captions: true,
+            allow_download: false,
+        },
+        session_id: "wedding_client_2026".to_owned(),
+        round: 2,
+        client_name: r#"Client <script>alert(4)</script>"#.to_owned(),
+        instructions: r#"Note <script>alert(5)</script>"#.to_owned(),
+        created_unix_secs: 1_735_500_000,
+    };
+
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let output = export_client_review_gallery_checked(&options, &photos, &out_dir, &[], &cancel)
+        .expect("client review export should succeed");
+
+    assert_eq!(output.index_html_path, out_dir.join("index.html"));
+    assert_eq!(output.manifest_path, out_dir.join("review_manifest.json"));
+    assert_eq!(output.manifest.session_id, "wedding_client_2026");
+    assert_eq!(output.manifest.round, 2);
+    assert_eq!(output.manifest.items.len(), 2);
+
+    // Every exported full JPEG hash in the manifest must match actual bytes on disk.
+    for item in &output.manifest.items {
+        let resolved = resolve_checked_gallery_asset(&out_dir, &item.image_rel_path)
+            .expect("exported full JPEG must pass checked gallery asset validation");
+        let actual_sha = format_sha256_hex(&rawr_platform::file_sha256(&resolved).unwrap());
+        assert_eq!(item.image_sha256, actual_sha);
+        let thumb_resolved = resolve_checked_gallery_asset(&out_dir, &item.thumb_rel_path)
+            .expect("exported thumb JPEG must pass checked gallery asset validation");
+        let thumb_sha = format_sha256_hex(&rawr_platform::file_sha256(&thumb_resolved).unwrap());
+        assert_eq!(item.thumb_sha256, thumb_sha);
+    }
+
+    // HTML must contain zero raw injected script tags or raw </script> inside JSON block.
+    let html = fs::read_to_string(&output.index_html_path).unwrap();
+    assert!(!html.contains(r#"<script>alert("xss")</script>"#));
+    assert!(!html.contains(r#"<script>alert(2)</script>"#));
+    assert!(!html.contains(r#"<script>alert(3)</script>"#));
+    assert!(!html.contains(r#"<script>alert(4)</script>"#));
+    assert!(!html.contains(r#"<script>alert(5)</script>"#));
+    assert!(!html.contains(r#"<img src=x onerror="#));
+    assert!(html.contains("rawr-review-data"));
+    assert!(html.contains("download-feedback-btn"));
+    assert!(html.contains(&photo_id_1));
+    assert!(html.contains(&photo_id_2));
+
+    // Re-exporting into the same non-empty folder must fail closed without clobbering.
+    let clobber = export_client_review_gallery_checked(&options, &photos, &out_dir, &[], &cancel)
+        .expect_err("must refuse overwriting existing gallery files");
+    assert!(matches!(clobber, ExportError::Io(_)));
+
+    // Protecting a source file colliding with output must return WouldOverwriteSource.
+    let out_dir_2 = temp_test_dir("client_review_protect");
+    let protected = vec![out_dir_2.join("images").join("photo_0001.jpg")];
+    let protect_err =
+        export_client_review_gallery_checked(&options, &photos, &out_dir_2, &protected, &cancel)
+            .expect_err("must refuse overwriting protected original");
+    assert!(matches!(protect_err, ExportError::WouldOverwriteSource(_)));
+
+    // Pre-cancelled export must abort before creating files.
+    let out_dir_3 = temp_test_dir("client_review_cancel");
+    let cancelled = std::sync::atomic::AtomicBool::new(true);
+    let cancel_err =
+        export_client_review_gallery_checked(&options, &photos, &out_dir_3, &[], &cancelled)
+            .expect_err("cancelled export must abort");
+    assert!(matches!(
+        cancel_err,
+        ExportError::Io(ref err) if err.kind() == io::ErrorKind::Interrupted
+    ));
+    assert!(!out_dir_3.exists());
+
+    let _ = fs::remove_dir_all(&out_dir);
+    let _ = fs::remove_dir_all(&out_dir_2);
+    let _ = fs::remove_dir_all(&out_dir_3);
+}
+
+#[test]
+fn client_review_feedback_parser_validates_bounds_paths_and_schema_versions() {
+    let valid_sha = "a".repeat(64);
+    let valid_json = format!(
+        r#"{{
+            "format": "{CLIENT_REVIEW_FEEDBACK_FORMAT}",
+            "schema_version": 1,
+            "session_id": "shoot_2026_alpha",
+            "round": 1,
+            "gallery_title": "Spring Session",
+            "reviewer_name": "Alex Client",
+            "submitted_unix_secs": 1735584000,
+            "general_notes": "Great set overall!",
+            "photos": [
+                {{
+                    "photo_id": "ph_0123456789abcdef01234567",
+                    "image_rel_path": "images/photo_0001.jpg",
+                    "image_sha256": "{valid_sha}",
+                    "display_name": "C:\\Users\\secret\\IMG_0001.ARW",
+                    "favorite": true,
+                    "decision": "revision_requested",
+                    "comment": "Brighten shadows slightly",
+                    "annotations": [
+                        {{
+                            "id": "ann_1",
+                            "kind": "rect",
+                            "x": 0.25,
+                            "y": 0.30,
+                            "w": 0.40,
+                            "h": 0.20,
+                            "category": "retouch",
+                            "comment": "Remove stray wire"
+                        }},
+                        {{
+                            "id": "ann_2",
+                            "kind": "pin",
+                            "x": 0.80,
+                            "y": 0.15,
+                            "category": "color_tone",
+                            "comment": "Warm up highlights"
+                        }}
+                    ]
+                }}
+            ]
+        }}"#
+    );
+
+    let parsed = parse_feedback_json(&valid_json).expect("valid feedback should parse");
+    assert_eq!(parsed.session_id, "shoot_2026_alpha");
+    assert_eq!(parsed.photos.len(), 1);
+    assert_eq!(parsed.photos[0].display_name, "IMG_0001.ARW");
+    assert_eq!(parsed.photos[0].annotations.len(), 2);
+    assert_eq!(parsed.photos[0].decision, ReviewDecision::RevisionRequested);
+    assert!(parsed.photos[0].favorite);
+
+    // Future schema version must return typed UnsupportedSchemaVersion (never collapse).
+    let future = valid_json.replace("\"schema_version\": 1", "\"schema_version\": 99");
+    let err = parse_feedback_json(&future).expect_err("future schema version must fail");
+    assert!(matches!(
+        err,
+        FeedbackParseError::UnsupportedSchemaVersion { found: 99, .. }
+    ));
+
+    // Path traversal / arbitrary paths in image_rel_path must be strictly rejected.
+    for bad_path in [
+        "../secret.jpg",
+        "images/../../etc/passwd",
+        "/etc/passwd",
+        "C:/Windows/win.ini",
+        "images\\photo_0001.jpg",
+        "thumbs/photo_0001.jpg",
+    ] {
+        let tampered = valid_json.replace("images/photo_0001.jpg", bad_path);
+        assert!(
+            parse_feedback_json(&tampered).is_err(),
+            "unsafe image_rel_path '{bad_path}' must be rejected"
+        );
+    }
+
+    // Out-of-range annotation coordinates must be rejected.
+    let bad_coord = valid_json.replace("\"x\": 0.25", "\"x\": 1.85");
+    assert!(parse_feedback_json(&bad_coord).is_err());
+
+    // Invalid SHA-256 length must be rejected.
+    let bad_sha = valid_json.replace(&valid_sha, "deadbeef");
+    assert!(parse_feedback_json(&bad_sha).is_err());
+
+    // Path traversal in resolve_checked_gallery_asset must be rejected.
+    let dir = temp_test_dir("asset_check");
+    fs::create_dir_all(dir.join("images")).unwrap();
+    assert!(resolve_checked_gallery_asset(&dir, "../outside.jpg").is_err());
+    assert!(resolve_checked_gallery_asset(&dir, "images/not_a_photo.jpg").is_err());
+    let _ = fs::remove_dir_all(&dir);
+}

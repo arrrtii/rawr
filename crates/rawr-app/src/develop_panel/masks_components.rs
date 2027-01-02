@@ -14,6 +14,7 @@ pub(super) fn render_mask_components(
     mask: &mut LocalMask,
     sel_idx: usize,
     active_tool: &mut ActiveCanvasTool,
+    overlays: &mut rawr_gpu::OverlayOptions,
     out: &mut DevelopPanelOutput,
 ) {
     // Sub-Masks list & composition
@@ -102,7 +103,7 @@ pub(super) fn render_mask_components(
                     // Header: type label + Add / Subtract / Intersect + Inv + Delete
                     ui.horizontal(|ui| {
                         ui.label(
-                            egui::RichText::new(sub.label())
+                            egui::RichText::new(tr(sub.label()))
                                 .strong()
                                 .size(11.0)
                                 .color(theme::TEXT_PRIMARY),
@@ -159,7 +160,20 @@ pub(super) fn render_mask_components(
                     });
 
                     // Component-specific interactive controls
+                    if sub.supports_subject_edges() {
+                        super::masks_subject::render_subject_controls(
+                            ui, state, sub, (sel_idx, sub_i), active_tool, overlays, out,
+                        );
+                        return;
+                    }
+                    if sub.is_depth_map() {
+                        super::masks_depth::render_depth_controls(
+                            ui, state, sub, (sel_idx, sub_i), active_tool, overlays, out,
+                        );
+                        return;
+                    }
                     match sub {
+                        SubMask::Linked { .. } => {}
                         SubMask::LinearGradient { start, end, .. } => {
                             ui.horizontal(|ui| {
                                 let active = state.active_submask == sub_i && *active_tool == ActiveCanvasTool::MaskLinear(sel_idx);
@@ -251,52 +265,7 @@ pub(super) fn render_mask_components(
                                 }
                             });
 
-                            let mut rad_pct = state.brush_radius * 100.0;
-                            let rr = widgets::darkroom_slider(
-                                ui,
-                                tr("Brush Radius"),
-                                &mut rad_pct,
-                                0.5..=20.0,
-                                4.0,
-                                1,
-                                "%",
-                                TrackStyle::Neutral,
-                            );
-                            if rr.changed {
-                                state.brush_radius = (rad_pct * 0.01).clamp(0.005, 0.25);
-                            }
-
-                            let mut feath_pct = state.brush_feather * 100.0;
-                            let rf = widgets::darkroom_slider(
-                                ui,
-                                tr("Brush Feather"),
-                                &mut feath_pct,
-                                0.0..=100.0,
-                                50.0,
-                                0,
-                                "%",
-                                TrackStyle::Neutral,
-                            );
-                            if rf.changed {
-                                state.brush_feather = (feath_pct * 0.01).clamp(0.0, 1.0);
-                            }
-
-                            let mut flow_pct = state.brush_flow * 100.0;
-                            let rfl = widgets::darkroom_slider(
-                                ui,
-                                tr("Brush Flow"),
-                                &mut flow_pct,
-                                5.0..=100.0,
-                                85.0,
-                                0,
-                                "%",
-                                TrackStyle::Neutral,
-                            );
-                            if rfl.changed {
-                                state.brush_flow = (flow_pct * 0.01).clamp(0.05, 1.0);
-                            }
-
-                            if is_brush_active && (rr.changed || rf.changed || rfl.changed) {
+                            if render_brush_settings(ui, state) && is_brush_active {
                                 *active_tool = ActiveCanvasTool::MaskBrush {
                                     mask_idx: sel_idx,
                                     radius: state.brush_radius,
@@ -478,6 +447,51 @@ pub(super) fn render_mask_components(
     }
 }
 
+/// Brush parameters configure subsequent dabs. Changing them does not edit history.
+pub(super) fn render_brush_settings(ui: &mut Ui, state: &mut DevelopPanelState) -> bool {
+    let mut changed = false;
+    for (label, value, limits, default, precision) in [
+        (
+            tr("Brush Radius"),
+            &mut state.brush_radius,
+            0.5..=20.0,
+            4.0,
+            1,
+        ),
+        (
+            tr("Brush Feather"),
+            &mut state.brush_feather,
+            0.0..=100.0,
+            50.0,
+            0,
+        ),
+        (
+            tr("Brush Flow"),
+            &mut state.brush_flow,
+            5.0..=100.0,
+            85.0,
+            0,
+        ),
+    ] {
+        let mut pct = *value * 100.;
+        let slider = widgets::darkroom_slider(
+            ui,
+            label,
+            &mut pct,
+            limits,
+            default,
+            precision,
+            "%",
+            TrackStyle::WideNeutral,
+        );
+        if slider.changed {
+            *value = pct * 0.01;
+            changed = true;
+        }
+    }
+    changed
+}
+
 pub(super) fn render_ai_mask_refine(
     ui: &mut Ui,
     mask: &mut LocalMask,
@@ -540,7 +554,8 @@ pub(super) fn render_ai_mask_refine(
 
 fn set_submask_op(sub: &mut SubMask, new_op: MaskCombineOp) {
     match sub {
-        SubMask::LinearGradient { op, .. }
+        SubMask::Linked { op, .. }
+        | SubMask::LinearGradient { op, .. }
         | SubMask::RadialGradient { op, .. }
         | SubMask::Brush { op, .. }
         | SubMask::LuminanceRange { op, .. }

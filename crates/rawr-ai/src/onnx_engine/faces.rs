@@ -15,6 +15,31 @@ pub(crate) fn infer_yunet_faces(
     model_path: &Path,
     score_thresh: f32,
 ) -> Result<Vec<DetectedFace>, AiError> {
+    let boxes = infer_yunet_boxes(rgb8, width, height, model_path, score_thresh)?;
+    let mut faces: Vec<_> = boxes
+        .into_iter()
+        .map(|(_, box_uv)| DetectedFace {
+            box_uv,
+            embedding: compute_face_embedding_16_from_rgb8(rgb8, width, height, box_uv),
+            neural_embedding: None,
+        })
+        .collect();
+    faces.sort_by(|a, b| {
+        a.box_uv[0]
+            .total_cmp(&b.box_uv[0])
+            .then_with(|| a.box_uv[1].total_cmp(&b.box_uv[1]))
+    });
+    Ok(faces)
+}
+
+/// Masking only needs locations and confidence. Skip identity descriptors and recognition.
+pub(crate) fn infer_yunet_boxes(
+    rgb8: &[u8],
+    width: u32,
+    height: u32,
+    model_path: &Path,
+    score_thresh: f32,
+) -> Result<Vec<(f32, [f32; 4])>, AiError> {
     let w = width as usize;
     let h = height as usize;
     if w == 0 || h == 0 || rgb8.len() < w.saturating_mul(h).saturating_mul(3) {
@@ -126,26 +151,7 @@ pub(crate) fn infer_yunet_faces(
         }
     }
 
-    // Drop the session lock before building fallback appearance descriptors.
-    drop(outputs);
-    drop(guard);
-
-    let kept_boxes = nms_boxes_uv(candidates, 0.35, 64);
-    let mut faces: Vec<DetectedFace> = kept_boxes
-        .into_iter()
-        .map(|box_uv| DetectedFace {
-            box_uv,
-            embedding: compute_face_embedding_16_from_rgb8(rgb8, width, height, box_uv),
-            neural_embedding: None,
-        })
-        .collect();
-
-    faces.sort_by(|a, b| {
-        a.box_uv[0]
-            .total_cmp(&b.box_uv[0])
-            .then_with(|| a.box_uv[1].total_cmp(&b.box_uv[1]))
-    });
-    Ok(faces)
+    Ok(nms_boxes_uv(candidates, 0.35, 64))
 }
 
 /// Runs OpenCV Zoo SFace (`face_recognition_sface_2021dec.onnx`) on a face crop defined by
@@ -401,12 +407,15 @@ fn nms_boxes_uv(
     mut candidates: Vec<(f32, [f32; 4])>,
     iou_thresh: f32,
     max_keep: usize,
-) -> Vec<[f32; 4]> {
+) -> Vec<(f32, [f32; 4])> {
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut kept: Vec<[f32; 4]> = Vec::new();
-    for (_, cand) in candidates {
-        if kept.iter().all(|&prev| iou_uv(prev, cand) <= iou_thresh) {
-            kept.push(cand);
+    let mut kept: Vec<(f32, [f32; 4])> = Vec::new();
+    for (score, cand) in candidates {
+        if kept
+            .iter()
+            .all(|&(_, prev)| iou_uv(prev, cand) <= iou_thresh)
+        {
+            kept.push((score, cand));
             if kept.len() >= max_keep {
                 break;
             }

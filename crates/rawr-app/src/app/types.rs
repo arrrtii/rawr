@@ -65,6 +65,7 @@ pub(super) const OSM_WORKER_THREADS: usize = 2;
 pub(super) const OSM_QUEUE_CAP: usize = 32;
 
 pub(super) enum ComposeAiTaskResult {
+    Unavailable(String),
     LayerMask {
         layer_id: String,
         kind: ComposeAiMaskKind,
@@ -126,6 +127,8 @@ pub(super) enum MaskToolKind {
 }
 
 pub(super) enum AiJobResult {
+    LiveMask(Box<super::live_masks::CaptureResult>),
+    Matte(Box<super::ai_matting::MattingResult>),
     Mask {
         generated: GeneratedMask,
         custom_name: Option<String>,
@@ -145,6 +148,7 @@ pub(super) enum AiJobResult {
         silent: bool,
     },
     RecomputedMasks {
+        request: super::ai_masks::MaskRefresh,
         /// `(mask_idx, Vec<(submask_idx, GeneratedMask)>)`
         updates: Vec<(usize, Vec<(usize, GeneratedMask)>)>,
         elapsed_ms: f32,
@@ -159,6 +163,7 @@ pub(super) enum AiJobResult {
         strength: f32,
     },
     LensBlurDepth(GeneratedMask),
+    RelightDepth(Box<super::ai_relight::RelightResult>),
     Inpainted {
         image: Arc<DecodedImage>,
         cache_file: Option<String>,
@@ -301,6 +306,7 @@ pub(super) struct PendingAiCacheLoad {
 pub(super) struct PendingExportPrep {
     pub(super) settings: ExportSettings,
     pub(super) include_compose_layers: bool,
+    pub(super) multi_crop: Option<rawr_export::MultiCropPlan>,
     pub(super) rx: mpsc::Receiver<Vec<ExportJobTarget>>,
 }
 

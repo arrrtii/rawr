@@ -6,8 +6,23 @@
 //! JavaScript lightbox viewer.
 
 mod html;
+pub mod review;
+mod review_html;
+mod review_script;
 #[cfg(test)]
 mod tests;
+
+pub use review::{
+    AnnotationCategory, AnnotationKind, CLIENT_REVIEW_FEEDBACK_FORMAT,
+    CLIENT_REVIEW_FEEDBACK_SCHEMA_VERSION, CLIENT_REVIEW_MANIFEST_SCHEMA_VERSION,
+    ClientReviewExportOutput, ClientReviewFeedback, ClientReviewManifest, ClientReviewOptions,
+    ClientReviewPhoto, ExportedReviewPhotoRecord, FeedbackParseError, MAX_ANNOTATIONS_PER_PHOTO,
+    MAX_COMMENT_CHARS, MAX_FEEDBACK_FILE_BYTES, MAX_FEEDBACK_PHOTOS, PhotoFeedbackItem,
+    RegionAnnotation, ReviewDecision, compute_stable_photo_id,
+    export_client_review_gallery_checked, format_sha256_hex, load_feedback_file,
+    parse_feedback_json, resolve_checked_gallery_asset, sha256_hex, validate_exported_rel_path,
+    validate_photo_id, validate_session_id, validate_sha256_hex,
+};
 
 use crate::ExportError;
 use html::build_gallery_html;

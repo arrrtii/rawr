@@ -138,7 +138,7 @@ fn draw_hdr_split_histogram(
         let painter = ui.painter();
         painter.rect(
             rect,
-            CornerRadius::same(2),
+            CornerRadius::same(5),
             theme::BG_DEEP,
             Stroke::new(1.0, theme::BORDER_HAIRLINE),
             StrokeKind::Inside,
@@ -398,6 +398,7 @@ pub(super) fn render_interactive_histogram(
     hist: &GpuHistogram,
     overlays: &mut OverlayOptions,
     out: &mut DevelopPanelOutput,
+    plot_height: f32,
 ) {
     let (rect, sdr_inner) = if recipe.hdr_edit {
         let (rect, sdr_inner, _hdr_inner) =
@@ -407,7 +408,7 @@ pub(super) fn render_interactive_histogram(
         // Render base GPU RGB+Luma histogram using a shadow copy of `show_clipping` so our
         // interactive overlay cleanly disambiguates zone drags/double-clicks from clipping toggles.
         let mut display_clipping = overlays.show_clipping;
-        let hist_resp = widgets::histogram_widget(ui, hist, &mut display_clipping);
+        let hist_resp = widgets::histogram_widget(ui, hist, &mut display_clipping, plot_height);
         let rect = hist_resp.rect;
         let inner = rect.shrink2(Vec2::new(6.0, 8.0));
         (rect, inner)

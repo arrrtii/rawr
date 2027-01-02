@@ -1,4 +1,4 @@
-use super::{is_matching_shadow, test_app};
+use super::test_app;
 use crate::app::types::{
     FaceDownloadMsg, ModelDownloadMsg, ModelDownloadTarget, PendingFaceDownload,
     PendingModelDownload,
@@ -8,7 +8,7 @@ use crate::canvas::CanvasAction;
 use crate::develop_panel::{ActiveCanvasTool, DevelopPanelOutput, DevelopTab};
 use crate::library_view::WorkspaceMode;
 use crate::theme;
-use egui::{Color32, Context, Pos2, RawInput, Rect, Shape, vec2};
+use egui::{Context, Pos2, RawInput, Rect, Shape, vec2};
 use rawr_ai::{
     AiError, AiMaskTarget, AiModelKind, DenoiseModelId, DownloadProgress, FaceModelId,
     GeneratedMask, ModelManager, ModelTier, PeopleMaskPart,
@@ -54,6 +54,8 @@ fn ai_raster_mask_inserts_into_recipe_selects_and_commits() {
                 ..
             }
         ));
+        assert!(app.pending_brush_save.is_some());
+        app.persist_sidecar_if_dirty().unwrap();
         let saved = load_sidecar(&photo);
         assert_eq!(saved.active_recipe().masks.len(), 1);
         assert_eq!(saved.active_recipe().masks[0].name, "AI Sky");
@@ -135,7 +137,14 @@ fn model_download_queue_stops_on_face_failure_and_cancellation() {
             rx,
         });
         app.start_download_all_mask_models(ModelTier::Standard, &ctx);
-        assert_eq!(app.pending_download_queue.len(), 6);
+        assert_eq!(app.pending_download_queue.len(), 7);
+        assert!(
+            app.pending_download_queue
+                .contains(&ModelDownloadTarget::Catalog(
+                    AiModelKind::SubjectMatting,
+                    ModelTier::Standard,
+                ))
+        );
         tx.send(FaceDownloadMsg::Done(Err(AiError::Http("offline".into()))))
             .unwrap();
         app.poll(&ctx);
@@ -269,7 +278,7 @@ fn onnx_model_import_delete_and_ui_status_wiring() {
             .clear();
         let mut output = ctx.run_ui(frame(), |ui| app.frame(ui));
         output.textures_delta.clear();
-        let mut text_rects: Vec<(Rect, String, Color32)> = Vec::new();
+        let mut text_rects: Vec<(Rect, String)> = Vec::new();
         let mut saw_progress = false;
         let mut saw_onnx_badge = false;
         let mut saw_nvidia_hint = false;
@@ -296,16 +305,13 @@ fn onnx_model_import_delete_and_ui_status_wiring() {
                 if label.contains("BEN2 (FP16)") {
                     saw_birefnet = true;
                 }
-                for (other, title, color) in &text_rects {
-                    if is_matching_shadow(rect, label, *other, title, *color) {
-                        continue;
-                    }
+                for (other, title) in &text_rects {
                     assert!(
                         !rect.shrink(1.).intersects(other.shrink(1.)),
                         "Overlapping ONNX drawer labels {label} and {title} at {rect:?} and {other:?}"
                     );
                 }
-                text_rects.push((rect, label.to_owned(), text.fallback_color));
+                text_rects.push((rect, label.to_owned()));
                 assert!(
                     rect.left() >= shape.clip_rect.left() - 1.
                         && rect.right() <= shape.clip_rect.right() + 1.,
@@ -352,6 +358,107 @@ fn onnx_model_import_delete_and_ui_status_wiring() {
                 .as_deref()
                 .is_some_and(|s| s.contains("Removed") && s.contains("Built-in Fallback"))
         );
+    });
+}
+
+#[test]
+fn rapid_object_prompts_apply_only_the_last_request_and_keep_other_rasters() {
+    test_app("rapid_object", |app, _| {
+        let ctx = Context::default();
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(96, 64)));
+        app.canvas.tool = ActiveCanvasTool::AiObjectPoints;
+        let mut points = Vec::new();
+        for (u, positive) in [(0.5, true), (0.7, false), (0.44, true)] {
+            points.push(rawr_core::ObjectPromptPoint {
+                uv: [u, 0.5],
+                positive,
+            });
+            app.start_ai_object_prompt(None, points.clone(), Vec::new(), true, &ctx);
+        }
+        wait_for_detection(app, &ctx);
+        assert_eq!(app.recipe.masks.len(), 1);
+        let first = &mut app.recipe.masks[0];
+        assert!(matches!(first.sub_masks[0].ai_source(),
+            Some(rawr_core::AiMaskSource::ObjectPrompt {points: applied,..}) if *applied==points));
+        if let rawr_core::SubMask::Raster { op, .. } = &mut first.sub_masks[0] {
+            *op = MaskCombineOp::Subtract;
+        }
+        let sky = GeneratedMask {
+            target: AiMaskTarget::Sky,
+            width: 1,
+            height: 1,
+            alpha_r8: vec![127],
+            engine_label: "test".into(),
+            elapsed_ms: 0.,
+        }
+        .into_submask_with_source(
+            MaskCombineOp::Add,
+            Some(rawr_core::AiMaskSource::Target {
+                target_id: "sky".into(),
+            }),
+        );
+        first.sub_masks.insert(0, sky.clone());
+        points.pop();
+        app.start_ai_object_prompt(None, points, Vec::new(), true, &ctx);
+        wait_for_detection(app, &ctx);
+        assert_eq!(app.recipe.masks.len(), 1);
+        assert_eq!(app.recipe.masks[0].sub_masks[0], sky);
+        assert_eq!(
+            app.recipe.masks[0].sub_masks[1].op(),
+            MaskCombineOp::Subtract
+        );
+        assert_eq!(app.develop_state.active_submask, 1);
+    });
+}
+
+fn wait_for_detection(app: &mut RawrApp, ctx: &Context) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while app.pending_ai.is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "detector never completed"
+        );
+        app.poll(ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn cancelled_or_outdated_detection_cannot_replace_current_masks() {
+    test_app("cancel_detect", |app, _| {
+        let ctx = Context::default();
+        app.decoded = Some(Arc::new(generate_synthetic_bayer_raw(96, 64)));
+        app.start_ai_mask(AiMaskTarget::Sky, &ctx);
+        assert!(app.develop_state.ai_can_cancel);
+        app.cancel_ai_job();
+        wait_for_detection(app, &ctx);
+        assert!(app.recipe.masks.is_empty());
+
+        for target in [AiMaskTarget::Subject, AiMaskTarget::Sky] {
+            app.apply_generated_ai_mask(
+                GeneratedMask {
+                    target,
+                    width: 2,
+                    height: 1,
+                    alpha_r8: vec![128, 200],
+                    engine_label: "test".into(),
+                    elapsed_ms: 0.,
+                },
+                None,
+            );
+        }
+        app.recipe.masks[1].ai_stale = true;
+        let untouched = app.recipe.masks[0].clone();
+        app.start_update_stale_ai_masks(&ctx);
+        app.recipe.masks.swap(0, 1);
+        let reordered = app.recipe.masks.clone();
+        wait_for_detection(app, &ctx);
+        assert_eq!(app.recipe.masks, reordered);
+        app.start_update_stale_ai_masks(&ctx);
+        wait_for_detection(app, &ctx);
+        assert_eq!(app.recipe.masks[1], untouched);
+        assert!(!app.recipe.masks[0].ai_stale);
+        assert_ne!(app.recipe.masks[0].sub_masks, reordered[0].sub_masks);
     });
 }
 

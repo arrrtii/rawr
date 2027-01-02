@@ -6,8 +6,8 @@ use rawr_decode::generate_synthetic_bayer_raw;
 
 #[test]
 fn headless_gpu_point_color_shifts_target_hue_only() {
-    assert_eq!(std::mem::size_of::<DevelopUniforms>(), 896);
-    assert_eq!(std::mem::size_of::<MaskAdjustGpu>(), 96);
+    assert_eq!(std::mem::size_of::<DevelopUniforms>(), 1200);
+    assert_eq!(std::mem::size_of::<MaskAdjustGpu>(), 128);
 
     let Some(mut gpu) = require_headless_gpu() else {
         return;

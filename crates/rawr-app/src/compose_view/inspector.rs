@@ -14,63 +14,64 @@ impl ComposeWorkspaceState {
         ui: &mut Ui,
         out: &mut ComposeViewOutput,
     ) {
-        // 1. Document Actions Row
-        ui.label(
-            RichText::new(tr("COMPOSE STUDIO"))
-                .size(10.5)
-                .strong()
-                .color(theme::TEXT_MUTED),
-        );
-        ui.add_space(3.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if ui
-                .small_button(tr("Save"))
-                .on_hover_text(tr("Save .rawrcomp layer sidecar"))
-                .clicked()
-            {
-                out.save_rawrcomp = true;
-            }
-            if ui
-                .small_button(tr("Open PSD"))
-                .on_hover_text(tr("Import multi-layer PSD"))
-                .clicked()
-            {
-                out.import_psd = true;
-            }
-            if ui
-                .small_button(tr("Export PSD"))
-                .on_hover_text(tr("Export multi-layer PSD"))
-                .clicked()
-            {
-                out.export_multilayer_psd = true;
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.menu_button(tr("File"), |ui| {
+                Self::document_actions(ui, out);
+                if !out.is_empty() {
+                    ui.close();
+                }
+            });
+            for (name, mask, quick) in [
+                ("Layer", false, false),
+                ("Layer Mask", true, false),
+                ("Quick Mask", false, true),
+            ] {
+                if ui
+                    .selectable_label(
+                        self.edit_mask_mode == mask && self.quick_mask_mode == quick,
+                        tr(name),
+                    )
+                    .clicked()
+                {
+                    self.edit_mask_mode = mask;
+                    self.quick_mask_mode = quick;
+                    self.quick_mask_dirty = true;
+                }
             }
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            if ui
-                .small_button(tr("Focus Stack"))
-                .on_hover_text(tr("Focus stack selected bracket photos into Linear DNG"))
-                .clicked()
-            {
-                out.open_focus_stack = true;
-            }
-            if ui
-                .small_button(tr("Export Flat"))
-                .on_hover_text(tr("Export flattened composite"))
-                .clicked()
-            {
-                out.export_flattened = true;
-            }
-            if ui
-                .small_button(tr("Free VRAM"))
-                .on_hover_text(tr("Release Compose GPU memory"))
-                .clicked()
-            {
-                out.release_gpu_memory = true;
-            }
-        });
+        ui.separator();
+        ScrollArea::vertical()
+            .id_salt("compose_layers")
+            .max_height((ui.available_height() * 0.55).max(85.))
+            .auto_shrink([false, true])
+            .show(ui, |ui| self.render_layers_panel(ctx, ui, out));
+        ui.separator();
+        ScrollArea::vertical()
+            .id_salt("compose_details")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.render_layer_sections(ui, out));
+    }
 
+    pub(crate) fn document_actions(ui: &mut Ui, out: &mut ComposeViewOutput) {
+        for (name, action) in [
+            ("Save .rawrcomp layer sidecar", &mut out.save_rawrcomp),
+            ("Import multi-layer PSD", &mut out.import_psd),
+            ("Export multi-layer PSD", &mut out.export_multilayer_psd),
+            (
+                "Focus stack selected bracket photos into Linear DNG",
+                &mut out.open_focus_stack,
+            ),
+            ("Export flattened composite", &mut out.export_flattened),
+            ("Release Compose GPU memory", &mut out.release_gpu_memory),
+        ] {
+            if ui.button(tr(name)).clicked() {
+                *action = true;
+            }
+        }
+    }
+
+    fn render_layer_sections(&mut self, ui: &mut Ui, out: &mut ComposeViewOutput) {
         // Guides strip when Rulers are enabled
         if self.show_rulers {
             ui.add_space(3.0);
@@ -102,17 +103,6 @@ impl ComposeWorkspaceState {
                 ui.checkbox(&mut self.doc.canvas.snap_to_guides, tr("Snap"));
             });
         }
-
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
-
-        // 2. Layers Panel
-        self.render_layers_panel(ctx, ui, out);
-
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(2.0);
 
         // 3. Selected Layer Sections
         if let Some(sel_idx) = self.selected_layer_index() {
@@ -214,6 +204,7 @@ impl ComposeWorkspaceState {
             };
             if ui.small_button(qm_lbl).clicked() {
                 self.quick_mask_mode = !self.quick_mask_mode;
+                self.edit_mask_mode = false;
                 self.quick_mask_dirty = true;
             }
         });

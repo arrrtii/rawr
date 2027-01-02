@@ -492,6 +492,7 @@ impl RawrGpuPipeline {
         queue.write_buffer(&pyramid_v_uniform_buf, 0, bytemuck::bytes_of(&pyr_v));
 
         // Stage B resources (Develop + Local Masks)
+        let color_anchor_buf = crate::color_anchors::scratch(device);
         let develop_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rawr_develop_uniform_buf"),
             size: std::mem::size_of::<DevelopUniforms>() as u64,
@@ -520,11 +521,14 @@ impl RawrGpuPipeline {
             &self.lut3d_view,
             &self.linear_sampler,
             &develop_uniform_buf,
+            &color_anchor_buf,
             &mask_adjs_buf,
             &sub_masks_buf,
             &after_view,
             &self.ai_masks_view,
+            &self.strands.view,
             &self.lens_blur_depth_view,
+            &self.relight_depth_view,
             "rawr_develop_bg",
         );
 
@@ -632,6 +636,7 @@ impl RawrGpuPipeline {
             pyramid_h_uniform_buf,
             pyramid_v_uniform_buf,
             develop_uniform_buf,
+            color_anchor_buf,
             mask_adjs_buf,
             sub_masks_buf,
             sub_masks_capacity: INITIAL_SUBMASK_CAPACITY,

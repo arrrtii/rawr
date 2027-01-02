@@ -22,9 +22,16 @@ impl ComposeWorkspaceState {
         let selected_layer_id = doc.layers.first().map(|l| l.id.clone());
         let initial_history = vec![("Initial State".to_owned(), doc.clone())];
         Self {
+            live_masks: Default::default(),
             doc,
             selected_layer_id,
             active_tool: ComposeTool::MoveTransform,
+            tool_order: ComposeTool::ALL,
+            compact_tools: false,
+            hide_tools: false,
+            hide_inspector: false,
+            float_inspector: false,
+            held_tool: None,
             edit_mask_mode: false,
             doc_dirty_since_save: false,
             has_persisted_sidecar: false,
@@ -94,7 +101,7 @@ impl ComposeWorkspaceState {
 
             base_width: 0,
             base_height: 0,
-            base_rgba8: Vec::new(),
+            base_rgba8: Default::default(),
             base_revision: 0,
             base_photo_path: None,
             renderer: ComposeRenderer::new(),
@@ -263,6 +270,12 @@ impl ComposeWorkspaceState {
         Some((self.base_width, self.base_height, &self.base_rgba8))
     }
 
+    /// O(1) snapshot for read-only layer inspection off the frame thread.
+    pub(crate) fn inspection_base(&self) -> Option<(u32, u32, std::sync::Arc<Vec<u8>>)> {
+        let (w, h, _) = self.base_rgba8_slice()?;
+        Some((w, h, self.base_rgba8.clone()))
+    }
+
     /// Updates the rendered Develop RAW base image.
     ///
     /// - When `photo_path` matches the currently loaded photo, preserves all existing layers,
@@ -363,7 +376,7 @@ impl ComposeWorkspaceState {
         let dims_changed = self.base_width != width || self.base_height != height;
         self.base_width = width;
         self.base_height = height;
-        self.base_rgba8 = rgba8;
+        self.base_rgba8 = rgba8.into();
         self.base_revision = revision;
         self.renderer.bump_base_revision();
         self.dirty = true;
@@ -445,6 +458,28 @@ impl ComposeWorkspaceState {
         }
         self.push_history_entry(tr_format!("Load 3D LUT: {0}", fname));
         self.status_note = Some(tr_format!("Loaded 3D LUT '{0}'", fname));
+    }
+
+    pub fn document_revision(&self) -> u64 {
+        self.doc_revision
+    }
+
+    /// Append the reviewed patches together. Existing group membership and
+    /// selection masks do not affect their placement or the new history entry.
+    pub fn apply_cross_frame_layers(&mut self, layers: Vec<ComposeLayer>, label: &str) {
+        if layers.is_empty() {
+            return;
+        }
+        self.commit_pending_undo();
+        for mut layer in layers {
+            layer.id = self.alloc_layer_id("burst");
+            self.selected_layer_id = Some(layer.id.clone());
+            self.doc.layers.push(layer);
+        }
+        self.edit_mask_mode = false;
+        self.show_before_raw = false;
+        self.push_history_entry(label);
+        self.status_note = Some(label.to_owned());
     }
 
     /// Applies an external Content-Aware Fill result as a new top PixelLayer clipped to selection.
@@ -629,7 +664,8 @@ impl ComposeWorkspaceState {
         if self.base_rgba8.is_empty() || self.base_width == 0 || self.base_height == 0 {
             self.base_width = width;
             self.base_height = height;
-            self.base_rgba8 = vec![0u8; (width as usize).saturating_mul(height as usize) * 4];
+            self.base_rgba8 =
+                vec![0u8; (width as usize).saturating_mul(height as usize) * 4].into();
             self.renderer.bump_base_revision();
         }
 
@@ -748,6 +784,7 @@ impl ComposeWorkspaceState {
     /// Resets transient Compose session state and frees CPU/GPU buffers immediately
     /// (e.g. when switching photos so megabytes of history and pixel buffers are released).
     pub fn clear_session_buffers(&mut self) {
+        self.live_masks = Default::default();
         self.doc = ComposeDocument::default();
         self.selected_layer_id = self.doc.layers.first().map(|l| l.id.clone());
         self.history.clear();
@@ -763,8 +800,7 @@ impl ComposeWorkspaceState {
         self.quick_mask_mode = false;
         self.base_width = 0;
         self.base_height = 0;
-        self.base_rgba8.clear();
-        self.base_rgba8.shrink_to_fit();
+        self.base_rgba8 = Default::default();
         self.base_revision = 0;
         self.base_photo_path = None;
         self.last_composite_width = 0;

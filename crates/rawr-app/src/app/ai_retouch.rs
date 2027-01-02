@@ -1,11 +1,10 @@
 use super::RawrApp;
-use super::types::{AI_MASK_DIM, AiJobMsg, AiJobResult, MAX_LOCAL_MASKS, PendingAiJob};
+use super::types::{AI_MASK_DIM, AiJobResult, MAX_LOCAL_MASKS};
 use crate::develop_panel::ActiveCanvasTool;
 use crate::i18n::{engine_label as display_engine, tr};
 use egui::Context;
 use rawr_ai::{GeneratedMask, PeopleMaskPart};
 use rawr_core::{LocalMask, MaskCombineOp};
-use std::collections::HashSet;
 use std::sync::mpsc;
 
 impl RawrApp {
@@ -40,7 +39,7 @@ impl RawrApp {
             return;
         }
 
-        let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
+        let Some(input) = self.prepare_mask_input(4096) else {
             self.error =
                 Some(tr("No developed image available for Automatic Retouch masking.").into());
             return;
@@ -56,116 +55,118 @@ impl RawrApp {
                 .map(|p| p.face_box_uv)
         });
         let preset_name = tr(preset.name).to_owned();
-        let (tx, rx) = mpsc::channel();
-        self.pending_ai = Some(PendingAiJob {
-            session_id: self.photo_session_id,
-            target_path: self.selected.clone(),
-            label: tr_format!("Auto Retouch: {0}...", preset_name),
-            cancel_flag: None,
-            rx,
-        });
-        self.develop_state.ai_busy_label = self.pending_ai.as_ref().map(|j| j.label.clone());
-        self.develop_state.ai_can_cancel = false;
-        let model_manager = self.develop_state.model_manager.clone();
-        let ctx = ctx.clone();
+        self.run_mask_job(
+            ctx,
+            input,
+            tr_format!("Auto Retouch: {0}...", preset_name),
+            move |w, h, rgba16, model_manager| {
+                let start = std::time::Instant::now();
+                let required_parts = preset.required_parts();
+                let generated_vec = rawr_ai::generate_people_parts_batch_for_person(
+                    &rgba16,
+                    w,
+                    h,
+                    &required_parts,
+                    person_box_uv,
+                    AI_MASK_DIM,
+                    &model_manager,
+                );
+                let mut mask_map: std::collections::HashMap<PeopleMaskPart, GeneratedMask> =
+                    generated_vec.into_iter().collect();
 
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            let required_parts = preset.required_parts();
-            let generated_vec = rawr_ai::generate_people_parts_batch_for_person(
-                &rgba16,
-                w,
-                h,
-                &required_parts,
-                person_box_uv,
-                AI_MASK_DIM,
-                &model_manager,
-            );
-            let mut mask_map: std::collections::HashMap<PeopleMaskPart, GeneratedMask> =
-                generated_vec.into_iter().collect();
+                let engine_label = mask_map
+                    .values()
+                    .next()
+                    .map(|m| m.engine_label.clone())
+                    .unwrap_or_else(|| "Offline Portrait Engine".to_owned());
 
-            let engine_label = mask_map
-                .values()
-                .next()
-                .map(|m| m.engine_label.clone())
-                .unwrap_or_else(|| "Offline Portrait Engine".to_owned());
+                let mut built_masks = Vec::with_capacity(preset.layers.len());
+                let mut skipped_empty = Vec::new();
 
-            let mut built_masks = Vec::with_capacity(preset.layers.len());
-            let mut skipped_empty = Vec::new();
-
-            for layer in &preset.layers {
-                let combined = if layer.under_eyes {
-                    match (
-                        mask_map.get(&PeopleMaskPart::Eyes),
-                        mask_map.get(&PeopleMaskPart::FaceSkin),
-                    ) {
-                        (Some(eyes), Some(face)) => {
-                            rawr_ai::generate_under_eyes_mask(&rgba16, w, h, eyes, face)
+                for layer in &preset.layers {
+                    let combined = if layer.under_eyes {
+                        match (
+                            mask_map.get(&PeopleMaskPart::Eyes),
+                            mask_map.get(&PeopleMaskPart::FaceSkin),
+                        ) {
+                            (Some(eyes), Some(face)) => {
+                                rawr_ai::generate_under_eyes_mask(&rgba16, w, h, eyes, face)
+                            }
+                            _ => continue,
                         }
-                        _ => continue,
-                    }
-                } else {
-                    let part_refs: Vec<&GeneratedMask> =
-                        layer.parts.iter().filter_map(|p| mask_map.get(p)).collect();
-                    if part_refs.is_empty() {
-                        continue;
-                    }
-                    if part_refs.len() == 1 {
-                        part_refs[0].clone()
                     } else {
-                        rawr_ai::union_generated_masks(&part_refs, layer.name)
-                    }
-                };
+                        let part_refs: Vec<&GeneratedMask> =
+                            layer.parts.iter().filter_map(|p| mask_map.get(p)).collect();
+                        if part_refs.is_empty() {
+                            continue;
+                        }
+                        if part_refs.len() == 1 {
+                            part_refs[0].clone()
+                        } else {
+                            rawr_ai::union_generated_masks(&part_refs, layer.name)
+                        }
+                    };
 
-                if layer.optional_if_empty {
-                    let coverage = rawr_ai::mask_coverage_fraction(&combined.alpha_r8, 32);
-                    if coverage < layer.min_coverage_fraction {
-                        let feature = layer
-                            .name
-                            .split_once(": ")
-                            .map_or(layer.name, |(_, name)| name);
-                        skipped_empty.push(tr(feature).to_owned());
+                    // A required Under-Eyes layer stays editable when a face is
+                    // present but the tear-trough estimator finds no shadows.
+                    let has_face = layer.under_eyes
+                        && mask_map
+                            .get(&PeopleMaskPart::FaceSkin)
+                            .is_some_and(|face| face.alpha_r8.iter().any(|&a| a > 0));
+                    if !has_face && combined.alpha_r8.iter().all(|&a| a == 0) {
+                        skipped_empty.push(tr(layer.name).to_owned());
                         continue;
                     }
+                    if layer.optional_if_empty {
+                        let coverage = rawr_ai::mask_coverage_fraction(&combined.alpha_r8, 32);
+                        if coverage < layer.min_coverage_fraction {
+                            let feature = layer
+                                .name
+                                .split_once(": ")
+                                .map_or(layer.name, |(_, name)| name);
+                            skipped_empty.push(tr(feature).to_owned());
+                            continue;
+                        }
+                    }
+
+                    let ai_source = layer.to_ai_source(person_index);
+                    let sub =
+                        combined.into_submask_with_source(MaskCombineOp::Add, Some(ai_source));
+                    let scaled_adj = layer.adjustments.scaled(strength);
+                    let base_adjustments = replace_group.as_ref().map(|_| scaled_adj.clone());
+                    let layer_name = match person_index {
+                        Some(idx) => format!("{} (P{})", layer.name, idx + 1),
+                        None => layer.name.to_owned(),
+                    };
+                    built_masks.push(LocalMask {
+                        id: String::new(),
+                        name: layer_name,
+                        enabled: true,
+                        inverted: false,
+                        opacity: layer.opacity,
+                        sub_masks: vec![sub],
+                        sub_mask_inverted: Vec::new(),
+                        raster_feather: layer.raster_feather,
+                        raster_expand: layer.raster_expand,
+                        auto_group: replace_group.clone(),
+                        ai_stale: false,
+                        base_adjustments,
+                        adjustments: scaled_adj,
+                    });
                 }
+                mask_map.clear();
 
-                let ai_source = layer.to_ai_source(person_index);
-                let sub = combined.into_submask_with_source(MaskCombineOp::Add, Some(ai_source));
-                let scaled_adj = layer.adjustments.scaled(strength);
-                let base_adjustments = replace_group.as_ref().map(|_| scaled_adj.clone());
-                let layer_name = match person_index {
-                    Some(idx) => format!("{} (P{})", layer.name, idx + 1),
-                    None => layer.name.to_owned(),
-                };
-                built_masks.push(LocalMask {
-                    id: String::new(),
-                    name: layer_name,
-                    enabled: true,
-                    inverted: false,
-                    opacity: layer.opacity,
-                    sub_masks: vec![sub],
-                    sub_mask_inverted: Vec::new(),
-                    raster_feather: layer.raster_feather,
-                    raster_expand: layer.raster_expand,
-                    auto_group: replace_group.clone(),
-                    ai_stale: false,
-                    base_adjustments,
-                    adjustments: scaled_adj,
-                });
-            }
-            mask_map.clear();
-
-            let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
-            let _ = tx.send(AiJobMsg::Done(Ok(AiJobResult::AutoRetouchBatch {
-                preset_name,
-                replace_group,
-                masks: built_masks,
-                skipped_empty,
-                engine_label,
-                elapsed_ms,
-            })));
-            ctx.request_repaint();
-        });
+                let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
+                AiJobResult::AutoRetouchBatch {
+                    preset_name,
+                    replace_group,
+                    masks: built_masks,
+                    skipped_empty,
+                    engine_label,
+                    elapsed_ms,
+                }
+            },
+        );
     }
 
     pub(super) fn start_user_adaptive_preset(&mut self, preset_id: &str, ctx: &Context) {
@@ -182,7 +183,7 @@ impl RawrApp {
             self.error = Some(tr_format!("Unknown custom adaptive preset: {0}", preset_id));
             return;
         };
-        let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
+        let Some(input) = self.prepare_mask_input(4096) else {
             self.error =
                 Some(tr("No developed image available for custom Adaptive Preset.").into());
             return;
@@ -192,83 +193,65 @@ impl RawrApp {
             .then(|| rawr_core::ADAPTIVE_PORTRAIT_GROUP.to_owned());
         let strength = self.develop_state.retouch_strength.clamp(0.25, 1.50);
         let preset_name = preset.name.clone();
-        let (tx, rx) = mpsc::channel();
-        self.pending_ai = Some(PendingAiJob {
-            session_id: self.photo_session_id,
-            target_path: self.selected.clone(),
-            label: tr_format!("Adaptive Preset: {0}...", preset_name),
-            cancel_flag: None,
-            rx,
-        });
-        self.develop_state.ai_busy_label = self.pending_ai.as_ref().map(|j| j.label.clone());
-        self.develop_state.ai_can_cancel = false;
-        let model_manager = self.develop_state.model_manager.clone();
-        let ctx = ctx.clone();
-
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            let needs_people = preset.layers.iter().any(|l| {
-                matches!(
-                    l.source,
-                    rawr_core::AiMaskSource::People {
-                        person_index: Some(_),
-                        ..
-                    } | rawr_core::AiMaskSource::UnderEyes {
-                        person_index: Some(_)
-                    }
-                )
-            });
-            let people = if needs_people {
-                rawr_ai::detect_portrait_people(&rgba16, w, h, &model_manager)
-            } else {
-                Vec::new()
-            };
-
-            let mut built_masks = Vec::with_capacity(preset.layers.len());
-            let mut engine_label = "Adaptive AI Engine".to_owned();
-            for layer in &preset.layers {
-                let generated = rawr_ai::recompute_ai_mask_from_source(
+        self.run_mask_job(
+            ctx,
+            input,
+            tr_format!("Adaptive Preset: {0}...", preset_name),
+            move |w, h, rgba16, model_manager| {
+                let start = std::time::Instant::now();
+                let sources: Vec<_> = preset.layers.iter().map(|layer| &layer.source).collect();
+                let masks = rawr_ai::recompute_ai_masks_from_sources(
                     &rgba16,
                     w,
                     h,
-                    &layer.source,
-                    &people,
+                    &sources,
                     AI_MASK_DIM,
                     &model_manager,
                 );
-                engine_label = generated.engine_label.clone();
-                let sub = generated
-                    .into_submask_with_source(MaskCombineOp::Add, Some(layer.source.clone()));
-                let scaled_adj = layer.adjustments.scaled(strength);
-                let base_adjustments = replace_group.as_ref().map(|_| scaled_adj.clone());
-                built_masks.push(LocalMask {
-                    id: String::new(),
-                    name: layer.name.clone(),
-                    enabled: true,
-                    inverted: layer.inverted,
-                    opacity: layer.opacity,
-                    sub_masks: vec![sub],
-                    sub_mask_inverted: Vec::new(),
-                    raster_feather: layer.raster_feather,
-                    raster_expand: layer.raster_expand,
-                    auto_group: replace_group.clone(),
-                    ai_stale: false,
-                    base_adjustments,
-                    adjustments: scaled_adj,
-                });
-            }
+                let mut built_masks = Vec::with_capacity(preset.layers.len());
+                let mut engine_label = "Adaptive AI Engine".to_owned();
+                for (layer, generated) in preset.layers.iter().zip(masks) {
+                    if matches!(
+                        layer.source,
+                        rawr_core::AiMaskSource::People { .. }
+                            | rawr_core::AiMaskSource::UnderEyes { .. }
+                    ) && generated.alpha_r8.iter().all(|&a| a == 0)
+                    {
+                        continue;
+                    }
+                    engine_label = generated.engine_label.clone();
+                    let sub = generated
+                        .into_submask_with_source(MaskCombineOp::Add, Some(layer.source.clone()));
+                    let scaled_adj = layer.adjustments.scaled(strength);
+                    let base_adjustments = replace_group.as_ref().map(|_| scaled_adj.clone());
+                    built_masks.push(LocalMask {
+                        id: String::new(),
+                        name: layer.name.clone(),
+                        enabled: true,
+                        inverted: layer.inverted,
+                        opacity: layer.opacity,
+                        sub_masks: vec![sub],
+                        sub_mask_inverted: Vec::new(),
+                        raster_feather: layer.raster_feather,
+                        raster_expand: layer.raster_expand,
+                        auto_group: replace_group.clone(),
+                        ai_stale: false,
+                        base_adjustments,
+                        adjustments: scaled_adj,
+                    });
+                }
 
-            let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
-            let _ = tx.send(AiJobMsg::Done(Ok(AiJobResult::AutoRetouchBatch {
-                preset_name,
-                replace_group,
-                masks: built_masks,
-                skipped_empty: Vec::new(),
-                engine_label,
-                elapsed_ms,
-            })));
-            ctx.request_repaint();
-        });
+                let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
+                AiJobResult::AutoRetouchBatch {
+                    preset_name,
+                    replace_group,
+                    masks: built_masks,
+                    skipped_empty: Vec::new(),
+                    engine_label,
+                    elapsed_ms,
+                }
+            },
+        );
     }
 
     pub(super) fn start_scan_portrait_people(&mut self, ctx: &Context) {
@@ -283,43 +266,42 @@ impl RawrApp {
         } else if self.pending_ai.is_some() {
             return;
         }
-        let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
+        let Some(input) = self.prepare_mask_input(640) else {
             if !silent {
                 self.error = Some(tr("No developed image available to scan people.").into());
             }
             return;
         };
         self.develop_state.people_scanned_for_photo = true;
-        let model_manager = self.develop_state.model_manager.clone();
-        let ctx = ctx.clone();
         if silent {
+            let model_manager = self.develop_state.model_manager.clone();
+            let ctx = ctx.clone();
             let (tx, rx) = mpsc::channel();
             self.pending_people_scan = Some((self.photo_session_id, self.selected.clone(), rx));
             std::thread::spawn(move || {
-                let people = rawr_ai::detect_portrait_people(&rgba16, w, h, &model_manager);
+                let people = input
+                    .finish()
+                    .map(|(w, h, rgba16)| {
+                        rawr_ai::detect_portrait_people(&rgba16, w, h, &model_manager)
+                    })
+                    .unwrap_or_default();
                 let _ = tx.send(people);
                 ctx.request_repaint();
             });
             return;
         }
-        let (tx, rx) = mpsc::channel();
-        self.pending_ai = Some(PendingAiJob {
-            session_id: self.photo_session_id,
-            target_path: self.selected.clone(),
-            label: tr("Scanning portrait people...").to_owned(),
-            cancel_flag: None,
-            rx,
-        });
-        self.develop_state.ai_busy_label = self.pending_ai.as_ref().map(|j| j.label.clone());
-        self.develop_state.ai_can_cancel = false;
-        std::thread::spawn(move || {
-            let people = rawr_ai::detect_portrait_people(&rgba16, w, h, &model_manager);
-            let _ = tx.send(AiJobMsg::Done(Ok(AiJobResult::DetectedPeople {
-                people,
-                silent: false,
-            })));
-            ctx.request_repaint();
-        });
+        self.run_mask_job(
+            ctx,
+            input,
+            tr("Scanning portrait people...").to_owned(),
+            move |w, h, rgba16, model_manager| {
+                let people = rawr_ai::detect_portrait_people(&rgba16, w, h, &model_manager);
+                AiJobResult::DetectedPeople {
+                    people,
+                    silent: false,
+                }
+            },
+        );
     }
 
     pub(super) fn apply_detected_portrait_people(
@@ -380,7 +362,7 @@ impl RawrApp {
             self.error = Some(tr("Maximum of 32 Spot Heal patches reached.").into());
             return;
         }
-        let Some((w, h, rgba16)) = self.readback_or_fallback_rgba16() else {
+        let Some(input) = self.prepare_mask_input(4096) else {
             self.error =
                 Some(tr("No developed image available for Auto Blemish detection.").into());
             return;
@@ -393,43 +375,31 @@ impl RawrApp {
                 .map(|p| p.face_box_uv)
         });
         let max_new = remaining.min(16);
-        let (tx, rx) = mpsc::channel();
-        self.pending_ai = Some(PendingAiJob {
-            session_id: self.photo_session_id,
-            target_path: self.selected.clone(),
-            label: tr("Detecting face blemishes...").to_owned(),
-            cancel_flag: None,
-            rx,
-        });
-        self.develop_state.ai_busy_label = self.pending_ai.as_ref().map(|j| j.label.clone());
-        self.develop_state.ai_can_cancel = false;
-        let model_manager = self.develop_state.model_manager.clone();
-        let ctx = ctx.clone();
-
-        std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            let batch = rawr_ai::generate_people_parts_batch_for_person(
-                &rgba16,
-                w,
-                h,
-                &[PeopleMaskPart::FaceSkin],
-                person_box_uv,
-                AI_MASK_DIM,
-                &model_manager,
-            );
-            let spots = batch
-                .first()
-                .map(|(_, face_mask)| {
-                    rawr_ai::detect_face_blemish_spots(&rgba16, w, h, face_mask, max_new)
-                })
-                .unwrap_or_default();
-            let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
-            let _ = tx.send(AiJobMsg::Done(Ok(AiJobResult::AutoBlemishSpots {
-                spots,
-                elapsed_ms,
-            })));
-            ctx.request_repaint();
-        });
+        self.run_mask_job(
+            ctx,
+            input,
+            tr("Detecting face blemishes...").to_owned(),
+            move |w, h, rgba16, model_manager| {
+                let start = std::time::Instant::now();
+                let batch = rawr_ai::generate_people_parts_batch_for_person(
+                    &rgba16,
+                    w,
+                    h,
+                    &[PeopleMaskPart::FaceSkin],
+                    person_box_uv,
+                    AI_MASK_DIM,
+                    &model_manager,
+                );
+                let spots = batch
+                    .first()
+                    .map(|(_, face_mask)| {
+                        rawr_ai::detect_face_blemish_spots(&rgba16, w, h, face_mask, max_new)
+                    })
+                    .unwrap_or_default();
+                let elapsed_ms = start.elapsed().as_secs_f32() * 1000.0;
+                AiJobResult::AutoBlemishSpots { spots, elapsed_ms }
+            },
+        );
     }
 
     pub(super) fn apply_auto_blemish_spots(
@@ -462,8 +432,7 @@ impl RawrApp {
                 added,
                 format_args!("{:.0}", elapsed_ms)
             ));
-            self.commit_with_label(tr("Auto-Heal Face Blemishes"));
-            self.gpu_dirty = true;
+            self.commit_generated_mask(Some(tr("Auto-Heal Face Blemishes")));
         }
     }
 
@@ -541,6 +510,14 @@ impl RawrApp {
         engine_label: &str,
         elapsed_ms: f32,
     ) {
+        if masks.is_empty() {
+            self.error = None;
+            self.status_banner = Some(tr_format!(
+                "{0}: no visible portrait features detected to mask.",
+                preset_name
+            ));
+            return;
+        }
         if let Some(group) = replace_group {
             self.recipe
                 .masks
@@ -549,9 +526,6 @@ impl RawrApp {
         }
 
         let first_added_idx = self.recipe.masks.len();
-        let mut used_ids: HashSet<String> =
-            self.recipe.masks.iter().map(|m| m.id.clone()).collect();
-        let mut id_seq = self.recipe.masks.len() + 1;
         let mut added_count = 0usize;
         let mut dropped_for_limit = 0usize;
 
@@ -570,14 +544,7 @@ impl RawrApp {
             if existing > 0 {
                 mask.name = format!("{base_name} {}", existing + 1);
             }
-            let unique_id = loop {
-                let candidate = format!("mask_retouch_{id_seq}_{}", added_count + 1);
-                id_seq += 1;
-                if used_ids.insert(candidate.clone()) {
-                    break candidate;
-                }
-            };
-            mask.id = unique_id;
+            mask.id = LocalMask::fresh_id();
             self.recipe.masks.push(mask);
             added_count += 1;
         }
@@ -612,8 +579,7 @@ impl RawrApp {
                 ));
             }
             self.status_banner = Some(msg);
-            self.commit_with_label(tr_format!("Auto Retouch: {0}", preset_name));
-            self.gpu_dirty = true;
+            self.commit_generated_mask(Some(&tr_format!("Auto Retouch: {0}", preset_name)));
         } else {
             self.error = None;
             self.status_banner = Some(tr_format!(

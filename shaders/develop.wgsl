@@ -11,9 +11,9 @@
 // - Clipping Blinkies, Focus Peaking, Visualize Sensor Spots, and Mask Overlay
 
 struct SubMaskGpu {
-    // kind: 0=LinearGrad, 1=RadialGrad, 2=BrushDab, 3=LumaRange, 4=ColorRange, 5=RasterAiMask
+    // kind: 0=LinearGrad, 1=RadialGrad, 2=BrushDab, 3=LumaRange, 4=ColorRange, 5=RasterAiMask, 6=BrushBounds, 7=Linked
     // op:   0=Add, 1=Subtract, 2=Intersect
-    header: vec4<u32>, // x = kind, y = op, z = mask_index, w = flags (bit0: invert_inner/auto_mask, bit1: submask_inverted, bits8..11: raster layer 0..15)
+    header: vec4<u32>, // x = kind, y = op, z = mask_index (BrushBounds: count, raster: packed width/height), w = flags (bit0: invert_inner/auto_mask, bit1: submask_inverted, bit2: depth, bit3: refine, bit4: refine dab, bit5: background, bits8..11: raster layer 0..15)
     p0: vec4<f32>,     // Linear: start.xy, end.xy | Radial: center.xy, radius.xy | Brush: pos.xy, r, feather | Range: min, max, feather, 0 | Color: L,a,b, tol | Raster: 0, 0, expand, feather
     p1: vec4<f32>,     // Radial: angle, feather, 0, 0 | Brush: flow, 0, 0, 0 | Color: feather, 0, 0, 0
 };
@@ -24,7 +24,9 @@ struct MaskAdjustGpu {
     adj1: vec4<f32>,   // x = shadows, y = temp, z = tint, w = saturation
     adj2: vec4<f32>,   // x = clarity, y = sharpness, z = texture, w = skin_smooth
     adj3: vec4<f32>,   // x = sharpen, y = denoise, z = curve_midtone, w = hue_shift
-    adj4: vec4<f32>,   // x = whites, y = blacks, z = dehaze, w = 0
+    adj4: vec4<f32>,   // x = whites, y = blacks, z = dehaze, w = grade protection
+    replace_target: vec4<f32>, // display RGB, amount
+    replace_source: vec4<f32>, // display RGB, range
 };
 
 struct DevelopParams {
@@ -65,6 +67,10 @@ struct DevelopParams {
     pc_src: array<vec4<f32>, 8>,    // x=src_hue_rad, y=src_sat, z=src_luma, w=range_01
     pc_shift: array<vec4<f32>, 8>,  // x=hue_shift_rad, y=sat_shift_01, z=luma_shift_01, w=enabled
     red_eyes: array<vec4<f32>, 16>, // x=cx, y=cy, z=radius, w=pupil_darken_01
+    scene_meta: vec4<u32>,          // x=active light count, y=active color anchors
+    light_positions: array<vec4<f32>, 6>, // xy=pin (uv), z=distance, w=softness
+    light_colors: array<vec4<f32>, 6>,    // RGB radiance, linear Rec.2020
+    light_axes: array<vec4<f32>, 6>,      // xy=aim, z=emitter style
 };
 
 @group(0) @binding(0) var pre_tex: texture_2d<f32>;
@@ -78,6 +84,13 @@ struct DevelopParams {
 @group(0) @binding(8) var out_tex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var ai_masks_tex: texture_2d_array<f32>;
 @group(0) @binding(10) var lens_blur_depth_tex: texture_2d<f32>;
+@group(0) @binding(11) var strands_tex: texture_2d_array<f32>;
+@group(0) @binding(12) var relight_depth_tex: texture_2d<f32>;
+// Packed vec4 rows as in color_anchors.rs. Three control rows per anchor,
+// two result rows per anchor, then 25 pairs of raw and display samples.
+@group(0) @binding(13) var<storage, read_write> anchor_rows: array<vec4<f32>>;
+const ANCHOR_RESULT: u32 = 3u * 8u;
+const ANCHOR_SAMPLE: u32 = ANCHOR_RESULT + 2u * 8u;
 
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
@@ -250,6 +263,160 @@ fn apply_multiscale_tone(c_in: vec3<f32>, feat: vec4<f32>, detail_atten: f32) ->
     return max(c * ratio, vec3<f32>(0.0));
 }
 
+// Filter in depth space before spatial feather/expand. Zero falloff gives
+// a hard, inclusive cutoff without calling smoothstep with equal edges.
+fn depth_band(values: vec4<f32>, center: f32, band: vec2<f32>) -> vec4<f32> {
+    let d = abs(values - vec4<f32>(center));
+    let lo = vec4<f32>(band.x);
+    if (band.y <= 0.0) {
+        return select(vec4<f32>(0.0), vec4<f32>(1.0), d <= lo);
+    }
+    return vec4<f32>(1.0) - smoothstep(lo, lo + vec4<f32>(max(band.y, 1e-6)), d);
+}
+
+// The array can mix 1K segmentation maps and larger native aspect mattes.
+fn mask_sample(sm: SubMaskGpu, uv: vec2<f32>) -> f32 {
+    let size = vec2<f32>(f32(sm.header.z & 65535u), f32(sm.header.z >> 16u));
+    let coord = clamp(uv * size, vec2<f32>(0.5), size - 0.5);
+    let st = coord / vec2<f32>(textureDimensions(ai_masks_tex, 0));
+    return textureSampleLevel(ai_masks_tex, linear_sampler, st, i32((sm.header.w >> 8u) & 15u), 0.0).r;
+}
+
+// A depth pixel at a silhouette often mixes two planes. Thresholding that
+// mixture as a third plane erases partially covered hairs. Estimate the two
+// planes once per output pixel and apply the pin to their depths separately.
+struct DepthEdge {
+    limits: vec2<f32>,
+    coverage: vec2<f32>,
+    strength: f32,
+};
+
+fn depth_edge(sm: SubMaskGpu, uv: vec2<f32>, z: f32, focus: f32) -> DepthEdge {
+    let size = vec2<f32>(f32(sm.header.z & 65535u), f32(sm.header.z >> 16u));
+    let radius = max(3.0 / size, 1.5 / vec2<f32>(params.dims.xy));
+    let dx = vec2<f32>(radius.x, 0.0);
+    let dy = vec2<f32>(0.0, radius.y);
+    let left_up = vec2<f32>(mask_sample(sm, uv - dx), mask_sample(sm, uv - dy));
+    let right_down = vec2<f32>(mask_sample(sm, uv + dx), mask_sample(sm, uv + dy));
+    let lower = min(left_up, right_down);
+    let upper = max(left_up, right_down);
+    let lo = min(z, min(lower.x, lower.y));
+    let hi = max(z, max(upper.x, upper.y));
+    let span = hi - lo;
+    if (span < 0.035) {
+        return DepthEdge(vec2<f32>(lo, hi), vec2<f32>(0.0), 0.0);
+    }
+
+    // On an isolated strand neither side necessarily reaches the strand's
+    // true depth. Extend the unsupported endpoint towards the pin or, for
+    // a selected background, towards the opposite end of the depth map.
+    let observed = depth_band(vec4<f32>(lo, hi, lo, hi), focus, sm.p1.zw).xy;
+    let ridge = min(upper.x, upper.y);
+    let valley = max(lower.x, lower.y);
+    let raised = smoothstep(0.025, 0.10, z - ridge) * (1.0 - smoothstep(0.0, 0.05, hi - z));
+    let lowered = smoothstep(0.025, 0.10, valley - z) * (1.0 - smoothstep(0.0, 0.05, z - lo));
+    let far = mix(lo, min(lo, mix(focus, 0.0, observed.y * (1.0 - observed.x))), lowered);
+    let near = mix(hi, max(hi, mix(focus, 1.0, observed.x * (1.0 - observed.y))), raised);
+    let coverage = depth_band(vec4<f32>(far, near, far, near), focus, sm.p1.zw).xy;
+    let strength = smoothstep(0.035, 0.13, span) * smoothstep(0.0, 0.5, abs(coverage.x - coverage.y));
+    return DepthEdge(vec2<f32>(far, near), coverage, strength);
+}
+
+fn depth_coverage(values: vec4<f32>, center: f32, band: vec2<f32>, edge: DepthEdge) -> vec4<f32> {
+    let direct = depth_band(values, center, band);
+    if (edge.strength <= 0.0) { return direct; }
+    let t = (values - edge.limits.x) / (edge.limits.y - edge.limits.x);
+    let matte = edge.coverage.x + t * (edge.coverage.y - edge.coverage.x);
+    // Larger spatial feather taps can reach unrelated planes.
+    let inside = (t >= vec4<f32>(0.0)) & (t <= vec4<f32>(1.0));
+    return select(direct, mix(direct, matte, edge.strength), inside);
+}
+
+// Estimate a local two-colour matte at the actual Develop resolution. Coarse
+// alpha supplies the priors. The image supplies the sub-texel hair detail.
+fn subject_edge(sm: SubMaskGpu, uv: vec2<f32>, aspect: f32, base: f32, hint: f32) -> vec4<f32> {
+    let bg = (sm.header.w & 32u) != 0u;
+    let a = select(base, 1.0 - base, bg);
+    let r = max(sm.p0.y * (1.0 + 1.5 * hint), 1.5 / f32(params.dims.y));
+    let step_uv = vec2<f32>(r / aspect, r);
+    var fg_w = 0.0;
+    var bg_w = 0.0;
+    var fg = vec3<f32>(0.0);
+    var back = vec3<f32>(0.0);
+    var lo = a;
+    var hi = a;
+    var direction = vec2<f32>(1.0, 0.0);
+    // Gather only mask values first. Flat regions need no RGB reads.
+    for (var k = 0u; k < 8u; k++) {
+        let v = mask_sample(sm, uv + direction * step_uv);
+        let sample_a = select(v, 1.0 - v, bg);
+        lo = min(lo, sample_a);
+        hi = max(hi, sample_a);
+        direction = vec2<f32>(direction.x-direction.y, direction.x+direction.y) * 0.70710678;
+    }
+    let spread = hi - lo;
+    var strand = 0.0;
+    if (a < 0.25 && sm.p0.x > 0.001) {
+        strand = textureSampleLevel(strands_tex, linear_sampler, uv, i32(sm.header.w >> 16u), 0.0).r * sm.p0.x;
+    }
+    if (spread < 0.015 && hint < 0.001 && (a <= 0.001 || a >= 0.999) && strand <= a) {
+        return vec4<f32>(0.0, 0.0, 0.0, base);
+    }
+    direction = vec2<f32>(1.0, 0.0);
+    for (var k = 0u; k < 8u; k++) {
+        let st = clamp(uv + direction * step_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+        let v = mask_sample(sm, st);
+        let sample_a = select(v, 1.0 - v, bg);
+        let rgb = max(textureSampleLevel(pre_tex, linear_sampler, st, 0.0).rgb, vec3<f32>(0.0));
+        let fw = smoothstep(0.52, 0.93, sample_a);
+        let bw = 1.0 - smoothstep(0.07, 0.48, sample_a);
+        fg += rgb * fw;
+        back += rgb * bw;
+        fg_w += fw;
+        bg_w += bw;
+        direction = vec2<f32>(direction.x-direction.y, direction.x+direction.y) * 0.70710678;
+    }
+    fg /= max(fg_w, 0.001);
+    back /= max(bg_w, 0.001);
+    let pixel = max(textureSampleLevel(pre_tex, linear_sampler, uv, 0.0).rgb, vec3<f32>(0.0));
+    let axis = fg - back;
+    let power = dot(axis, axis);
+    let scale = max(dot(fg, fg) + dot(back, back), 0.0025);
+    let projection = clamp(dot(pixel - back, axis) / max(power, 1e-8), 0.0, 1.0);
+    let residual = pixel - mix(back, fg, projection);
+    let confidence = min(1.0, min(fg_w, bg_w)) * smoothstep(0.0005, 0.022, power / scale)
+        / (1.0 + 8.0 * dot(residual, residual) / scale);
+    // On a painted strand beyond the silhouette, let thin ridges stand out
+    // against their immediate surroundings, even with no foreground seed.
+    var fine = mix(a, projection, confidence);
+    if (hint > 0.001 && a < 0.5) {
+        // Reach both shoulders of an antialiased strand. Compare against
+        // both sides so a simple step or a gradient has no positive response.
+        let px = 2.5 / vec2<f32>(params.dims.xy);
+        var ridge = 0.0;
+        for (var j = 0u; j < 2u; j++) {
+            let axis_uv = select(vec2<f32>(px.x, 0.0), vec2<f32>(0.0, px.y), j == 1u);
+            let one = textureSampleLevel(pre_tex, linear_sampler, uv - axis_uv, 0.0).rgb;
+            let two = textureSampleLevel(pre_tex, linear_sampler, uv + axis_uv, 0.0).rgb;
+            ridge = max(ridge, dot(pixel - one, pixel - two) / max(dot(pixel,pixel) + dot(one,two), 0.001));
+        }
+        fine = max(fine, hint * smoothstep(0.002, 0.04, ridge));
+    }
+    // A dedicated matte already contains soft alpha. Protect that prediction.
+    // Keep definite background between matted hairs clear. Brush hints
+    // and independently traced strands can still recover missed pixels.
+    let preserve_gap = sm.p1.w > 0.5 && a < 0.001;
+    let amount = mix(select(sm.p0.x * (1.0 - 0.75 * sm.p1.w), 0.0, preserve_gap), 1.0, hint);
+    var alpha = max(strand, mix(a, fine, amount));
+    let shift = select(sm.p1.y, -sm.p1.y, bg);
+    alpha = mix(alpha, select(lo, max(hi, alpha), shift > 0.0), abs(shift));
+    alpha = mix(alpha, smoothstep(0.25, 0.75, alpha), sm.p1.x);
+    // Correct only fringe chroma. Keep the photographer's local luminance.
+    let target_chroma = fg * (luma2020(pixel) / max(luma2020(fg), 0.0001));
+    let strength = sm.p1.z * confidence * 4.0 * alpha * (1.0 - alpha);
+    return vec4<f32>((target_chroma - pixel) * strength, select(alpha, 1.0 - alpha, bg));
+}
+
 fn eval_submask(sm: SubMaskGpu, uv: vec2<f32>, aspect: f32, cur_lab: vec3<f32>) -> f32 {
     let kind = sm.header.x;
     var val: f32 = 0.0;
@@ -324,26 +491,48 @@ fn eval_submask(sm: SubMaskGpu, uv: vec2<f32>, aspect: f32, cur_lab: vec3<f32>) 
         default: {
             // Semantic / AI Raster Alpha Mask (kind == 5u, bits 8..11 = layer index 0..15)
             // p0.z = raster_expand (-1..1), p0.w = raster_feather (0..1)
-            let layer = i32(min((sm.header.w >> 8u) & 15u, 15u));
             let expand = clamp(sm.p0.z, -1.0, 1.0);
             let feather = clamp(sm.p0.w, 0.0, 1.0);
+            // Bit 2 selects a band around the pin in this same depth texture.
+            let has_pin = (sm.header.w & 4u) != 0u;
+            var center = 0.0;
+            var edge: DepthEdge;
+            var s_cc = mask_sample(sm, uv);
+            if (has_pin) {
+                center = mask_sample(sm, sm.p1.xy);
+                edge = depth_edge(sm, uv, s_cc, center);
+                s_cc = depth_coverage(vec4<f32>(s_cc), center, sm.p1.zw, edge).x;
+            }
             if (feather <= 0.005 && abs(expand) <= 0.005) {
-                val = textureSampleLevel(ai_masks_tex, linear_sampler, uv, layer, 0.0).r;
+                val = s_cc;
             } else {
                 let rad = max(feather, abs(expand)) * 0.025;
                 let dx = vec2<f32>(rad / aspect, 0.0);
                 let dy = vec2<f32>(0.0, rad);
-                let uv_c = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
-                let s_cc = textureSampleLevel(ai_masks_tex, linear_sampler, uv_c, layer, 0.0).r;
-                let s_l = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv - dx, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_r = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv + dx, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_u = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv - dy, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_b = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv + dy, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_ul = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv - dx - dy, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_ur = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv + dx - dy, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_bl = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv - dx + dy, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-                let s_br = textureSampleLevel(ai_masks_tex, linear_sampler, clamp(uv + dx + dy, vec2<f32>(0.0), vec2<f32>(1.0)), layer, 0.0).r;
-
+                var cross_samples = vec4<f32>(
+                    mask_sample(sm, clamp(uv - dx, vec2<f32>(0.0), vec2<f32>(1.0))),
+                    mask_sample(sm, clamp(uv + dx, vec2<f32>(0.0), vec2<f32>(1.0))),
+                    mask_sample(sm, clamp(uv - dy, vec2<f32>(0.0), vec2<f32>(1.0))),
+                    mask_sample(sm, clamp(uv + dy, vec2<f32>(0.0), vec2<f32>(1.0)))
+                );
+                var corners = vec4<f32>(
+                    mask_sample(sm, clamp(uv - dx - dy, vec2<f32>(0.0), vec2<f32>(1.0))),
+                    mask_sample(sm, clamp(uv + dx - dy, vec2<f32>(0.0), vec2<f32>(1.0))),
+                    mask_sample(sm, clamp(uv - dx + dy, vec2<f32>(0.0), vec2<f32>(1.0))),
+                    mask_sample(sm, clamp(uv + dx + dy, vec2<f32>(0.0), vec2<f32>(1.0)))
+                );
+                if (has_pin) {
+                    cross_samples = depth_coverage(cross_samples, center, sm.p1.zw, edge);
+                    corners = depth_coverage(corners, center, sm.p1.zw, edge);
+                }
+                let s_l = cross_samples.x;
+                let s_r = cross_samples.y;
+                let s_u = cross_samples.z;
+                let s_b = cross_samples.w;
+                let s_ul = corners.x;
+                let s_ur = corners.y;
+                let s_bl = corners.z;
+                let s_br = corners.w;
                 let g_val = clamp(
                     (s_cc * 4.0 + (s_l + s_r + s_u + s_b) * 2.0 + (s_ul + s_ur + s_bl + s_br)) * 0.0625,
                     0.0,
@@ -415,15 +604,26 @@ fn bilateral_skin_rgb(uv: vec2<f32>, skin_s: f32) -> vec3<f32> {
     return acc / max(w_sum, 1e-4);
 }
 
-// Evaluates the unified Mask Stack and returns (modified_linear_rec2020, overlay_alpha)
-fn apply_local_masks(c_in: vec3<f32>, uv: vec2<f32>, feat: vec4<f32>) -> vec4<f32> {
+struct MaskResult {
+    rgb: vec3<f32>,
+    a: f32,
+    protection: f32,
+    replace_bits: u32,
+};
+
+// Per invocation, shared between linked masks and the display color pass.
+var<private> mask_coverage: array<f32, 16>;
+
+fn apply_local_masks(c_in: vec3<f32>, uv: vec2<f32>, feat: vec4<f32>) -> MaskResult {
     let m_count = min(params.mask_meta.x, 16u);
     if (m_count == 0u) {
-        return vec4<f32>(c_in, 0.0);
+        return MaskResult(c_in, 0.0, 0.0, 0u);
     }
     let sm_count = min(params.mask_meta.y, arrayLength(&sub_masks));
     let aspect = f32(params.dims.x) / max(f32(params.dims.y), 1.0);
-    let sel_overlay = params.mask_meta.z;
+    let sel_overlay = params.mask_meta.z & 255u;
+    var replace_bits = 0u;
+    var protection = 0.0;
 
     var c = c_in;
     var overlay_w: f32 = 0.0;
@@ -441,9 +641,35 @@ fn apply_local_masks(c_in: vec3<f32>, uv: vec2<f32>, feat: vec4<f32>) -> vec4<f3
 
         var acc: f32 = 0.0;
         var has_any = false;
+        var hint = 0.0;
+        var fringe = vec3<f32>(0.0);
         for (var s: u32 = sub_start; s < sub_end; s = s + 1u) {
             let sm = sub_masks[s];
-            let val = eval_submask(sm, uv, aspect, cur_lab);
+            var val: f32;
+            if (sm.header.x == 7u) {
+                let source = mask_coverage[min(sm.header.z, 15u)];
+                val = select(source, 1.0 - source, (sm.header.w & 2u) != 0u);
+            } else if (sm.header.x == 6u) {
+                // A branch hit falls through to its children on the next iteration.
+                if (all(uv >= sm.p0.xy) && all(uv <= sm.p0.zw)) { continue; }
+                s += sm.header.z;
+                // All missed dabs have identical zero coverage (one if inverted).
+                // Fold them once, preserving first-component and Intersect semantics.
+                val = select(0.0, 1.0, (sm.header.w & 2u) != 0u);
+            } else {
+                val = eval_submask(sm, uv, aspect, cur_lab);
+            }
+            if ((sm.header.w & 16u) != 0u) {
+                hint = max(hint, val);
+                continue;
+            }
+            if ((sm.header.w & 8u) != 0u) {
+                let inv = (sm.header.w & 2u) != 0u;
+                let refined = subject_edge(sm, uv, aspect, select(val, 1.0-val, inv), hint);
+                val = select(refined.a, 1.0-refined.a, inv);
+                fringe += refined.rgb;
+                hint = 0.0;
+            }
             let op = sm.header.y;
             if (!has_any) {
                 acc = select(val, 0.0, op == 1u);
@@ -460,14 +686,17 @@ fn apply_local_masks(c_in: vec3<f32>, uv: vec2<f32>, feat: vec4<f32>) -> vec4<f3
         if (!has_any) { continue; }
         if (adj.header.y != 0u) { acc = 1.0 - acc; }
         let alpha = clamp(acc * adj.adj0.x, 0.0, 1.0);
+        mask_coverage[m] = alpha;
+        protection = max(protection, adj.adj4.w * alpha);
 
         if (m == sel_overlay) {
             overlay_w = max(overlay_w, alpha);
         }
         if (alpha <= 1e-4) { continue; }
+        if (adj.replace_target.w > 0.0) { replace_bits |= 1u << m; }
 
         // Apply local adjustments to a branch copy and mix by mask alpha
-        var local = apply_wb_shift(c, adj.adj1.y, adj.adj1.z);
+        var local = apply_wb_shift(max(c + fringe * params.light0.x, vec3<f32>(0.0)), adj.adj1.y, adj.adj1.z);
         local *= exp2(adj.adj0.y);
 
         // Local Dark-Channel Dehaze (adj4.z)
@@ -589,7 +818,86 @@ fn apply_local_masks(c_in: vec3<f32>, uv: vec2<f32>, feat: vec4<f32>) -> vec4<f3
         c = mix(c, max(local, vec3<f32>(0.0)), alpha);
     }
 
-    return vec4<f32>(c, overlay_w);
+    return MaskResult(c, overlay_w, protection, replace_bits);
+}
+
+// Anchor the sampled midtone at the target, retaining the relative shading
+// below it and the falloff toward white above it. Keep HDR excess separate.
+fn replace_mask_color(rgb: vec3<f32>, i: u32) -> vec3<f32> {
+    let src = mask_adjs[i].replace_source;
+    let dst = mask_adjs[i].replace_target;
+    let weights = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let base = saturate(rgb);
+    let y = dot(base, weights);
+    let pivot = dot(src.rgb, weights);
+    let chroma_distance = distance(base / max(y, 0.08), src.rgb / max(pivot, 0.08));
+    let width = 0.045 + 2.4 * src.w * src.w;
+    let match_weight = select(1.0 - smoothstep(width * 0.45, width, chroma_distance), 1.0, src.w >= 1.0);
+    let down = max(pivot - y, 0.0) / max(pivot, 0.01);
+    let up = max(y - pivot, 0.0) / max(1.0 - pivot, 0.01);
+    let tint = clamp(dst.rgb, vec3<f32>(0.012), vec3<f32>(0.988));
+    let shaded = tint * (1.0 - down - up) + vec3<f32>(up);
+    return mix(rgb, shaded + (rgb - base), mask_coverage[i] * dst.w * match_weight);
+}
+
+// Orthographic relief, in units of the long image side. The AI map is a
+// relative near score, not a metric depth. Positive z points at the viewer.
+fn relief_height(uv: vec2<f32>) -> f32 {
+    return textureSampleLevel(relight_depth_tex, linear_sampler, uv, 0.0).r * 0.38;
+}
+
+fn relight(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(params.dims.xy);
+    let scale = size / max(size.x, size.y);
+    let z = relief_height(uv);
+    // Sample across several depth texels to avoid quantization bands. Reuse
+    // this normal for every source, independent of preview/export resolution.
+    let step_uv = max(vec2<f32>(0.006) / scale, vec2<f32>(1.25) / vec2<f32>(textureDimensions(relight_depth_tex)));
+    let dx = vec2<f32>(step_uv.x, 0.0);
+    let dy = vec2<f32>(0.0, step_uv.y);
+    let gradient = vec2<f32>(
+        relief_height(uv + dx) - relief_height(uv - dx),
+        relief_height(uv + dy) - relief_height(uv - dy)
+    ) / (2.0 * scale * step_uv);
+    let normal = normalize(vec3<f32>(-gradient, 1.0));
+    var radiance = vec3<f32>(0.0);
+    for (var i = 0u; i < params.scene_meta.x; i++) {
+        let pin = params.light_positions[i];
+        let axis = params.light_axes[i];
+        let soft = pin.w;
+        let delta = pin.xy - uv;
+        let ray = vec3<f32>(delta * scale, 0.38 + pin.z - z);
+        let l = normalize(ray);
+        let radius = 0.11 + 0.38 * soft;
+        let falloff = (0.32 + radius * radius) / (dot(ray, ray) + radius * radius);
+        let cosine = dot(normal, l);
+        var diffuse = saturate((cosine + 0.48 * soft) / (1.0 + 0.48 * soft));
+        let aim = dot(-l.xy, axis.xy);
+        var beam = smoothstep(-0.2 - 0.7 * soft, 0.62, 0.65 * l.z + 0.76 * aim);
+        if (axis.z == 0.0) {
+            // Window light projects a broad strip perpendicular to the aim.
+            let lateral = abs(dot(ray.xy, vec2<f32>(-axis.y, axis.x)));
+            beam *= 1.0 - smoothstep(0.13, 0.20 + 0.48 * soft, lateral);
+        } else if (axis.z == 2.0) {
+            // Edge light concentrates grazing illumination on silhouettes.
+            diffuse = (0.07 + 2.8 * (1.0 - normal.z)) * max(0.0, dot(normal.xy, l.xy) + 0.3);
+        } else if (axis.z == 3.0) {
+            beam = 0.3 + 0.7 * smoothstep(-0.5, 0.55, aim);
+        }
+        // Short screen-space shadow ray. Bias near the receiving plane and
+        // widen the penumbra as the blocker moves away from the receiver.
+        var shadow = 0.0;
+        for (var j = 1u; j <= 5u; j++) {
+            let u = f32(j) / 6.0;
+            let t = u * u;
+            let excess = relief_height(uv + delta * t) - (z + t * ray.z);
+            shadow = max(shadow, smoothstep(0.012, 0.03 + soft * (0.04 + 0.32 * t), excess));
+        }
+        radiance += params.light_colors[i].rgb * (diffuse * beam * falloff * (1.0 - 0.87 * shadow));
+    }
+    // Modulate linear scene color rather than blurring the photograph.
+    // Roll the extra light off gently in existing highlights.
+    return c * (vec3<f32>(1.0) + radiance / (1.0 + max(0.0, luma2020(c))));
 }
 
 // Depth-aware Optical Lens Blur helpers (24-tap Vogel-disk spiral bokeh gather on pre_tex)
@@ -921,7 +1229,7 @@ fn apply_camera_profile(c_in: vec3<f32>, profile_id: u32) -> vec3<f32> {
 }
 
 // Perceptual OKLab Vibrance, Saturation, 8-Band HSL, 3-Way Color Grading, and B&W Mixer
-fn apply_perceptual_color(c: vec3<f32>) -> vec3<f32> {
+fn apply_perceptual_color(c: vec3<f32>, grading_weight: f32) -> vec3<f32> {
     let scale = max(1.0, max(c.x, max(c.y, c.z)));
     var lab = rec2020_to_oklab(c / scale);
     let chroma = length(lab.yz);
@@ -1038,9 +1346,9 @@ fn apply_perceptual_color(c: vec3<f32>) -> vec3<f32> {
         params.grade_highlights.z * hi_w
     ) * 0.0012;
 
-    lab.y += grade_ab.x;
-    lab.z += grade_ab.y;
-    lab.x = clamp(lab.x + grade_l, 0.0, 1.25);
+    lab.y += grade_ab.x * grading_weight;
+    lab.z += grade_ab.y * grading_weight;
+    lab.x = clamp(lab.x + grade_l * grading_weight, 0.0, 1.25);
 
     // Point Color range visualizer: keep selected swatch vivid, desaturate non-matching pixels
     if (pc_viz_idx < 8u && pc_viz_idx < pc_count) {
@@ -1126,8 +1434,66 @@ fn hash_grain(p: vec2<f32>) -> f32 {
     return fract(sin(h) * 43758.5453123);
 }
 
+// Measure how the current grade moved the reference. A constant change over
+// nearby colors preserves texture and shading instead of painting a flat swatch.
+fn resolve_anchor(i: u32) {
+    var before = vec3<f32>(0.);
+    var after = vec3<f32>(0.);
+    for (var j = 0u; j < 25u; j++) {
+        let k = ANCHOR_SAMPLE + 2u * (25u * i + j);
+        before += anchor_rows[k].rgb;
+        after += anchor_rows[k + 1u].rgb;
+    }
+    let ref_color = anchor_rows[i * 3u + 1u];
+    let tone = anchor_rows[i * 3u + 2u].x;
+    let diff = ref_color.rgb - after / 25.;
+    let luma = dot(diff, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let change = diff - vec3<f32>(luma * (1. - tone));
+    anchor_rows[ANCHOR_RESULT + 2u * i] = vec4<f32>(rec2020_to_oklab(before / 25.), 0.);
+    anchor_rows[ANCHOR_RESULT + 2u * i + 1u] = vec4<f32>(change * ref_color.a, 0.);
+}
+
+fn anchor_correction(coord: vec2<i32>, uv: vec2<f32>) -> vec3<f32> {
+    let lab = rec2020_to_oklab(textureLoad(pre_tex, coord, 0).rgb);
+    let aspect = f32(params.dims.x) / f32(params.dims.y);
+    var delta = vec3<f32>(0.);
+    var weights = 0.;
+    for (var i = 0u; i < params.scene_meta.y; i++) {
+        let scope = anchor_rows[3u * i];
+        let center = anchor_rows[ANCHOR_RESULT + 2u * i].rgb;
+        let d = (lab - center) * vec3<f32>(0.45, 1., 1.);
+        let range2 = scope.z * scope.z;
+        var w = 1. - smoothstep(range2 * 0.03, range2, dot(d, d));
+        if (scope.w > 0.) {
+            let offset = (uv - scope.xy) * vec2<f32>(aspect, 1.);
+            w *= 1. - smoothstep(0.25 * scope.w * scope.w, scope.w * scope.w, dot(offset, offset));
+        }
+        delta += w * anchor_rows[ANCHOR_RESULT + 2u * i + 1u].rgb;
+        weights += w;
+    }
+    return delta / max(1., weights);
+}
+
 @compute @workgroup_size(16, 16, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn main(@builtin(global_invocation_id) thread_id: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    var gid = thread_id;
+    let probe = groups.z == 3u;
+    let lane = thread_id.y * 16u + thread_id.x;
+    if (groups.z > 1u) {
+        if (thread_id.z != 0u) { return; }
+        if (!probe) {
+            if (lane < params.scene_meta.y) { resolve_anchor(lane); }
+            return;
+        }
+        // All eight 5x5 probes fit into one 16x16 workgroup. Match the
+        // eyedropper tile's UV rounding and edge replication exactly.
+        let i = lane / 25u;
+        if (i >= params.scene_meta.y) { return; }
+        let last = vec2<i32>(params.dims.xy) - vec2<i32>(1);
+        let p = vec2<i32>(floor(anchor_rows[3u * i].xy * vec2<f32>(last) + vec2<f32>(0.5)));
+        let tap = vec2<i32>(i32(lane % 5u), i32((lane / 5u) % 5u)) - vec2<i32>(2);
+        gid = vec3<u32>(vec2<u32>(clamp(p + tap, vec2<i32>(0), last)), 0u);
+    }
     if (gid.x >= params.dims.x || gid.y >= params.dims.y) {
         return;
     }
@@ -1153,6 +1519,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     c = apply_calibration(c);
     c = apply_wb_shift(c, params.light1.z, params.light1.w);
     c = max(c * params.light0.x, vec3<f32>(0.0));
+    if (params.scene_meta.x != 0u) {
+        c = relight(c, uv);
+    }
 
     // 2. Halo-Free Multi-Scale Tone & Presence (Shadows/Highlights/Clarity/Texture/Dehaze)
     c = apply_multiscale_tone(c, feat, lb_detail_atten);
@@ -1173,7 +1542,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     // 4. Perceptual OKLab Color Grading, 8-Band HSL, Point Color, 3-Way Wheels & B&W
-    c = apply_perceptual_color(c);
+    c = apply_perceptual_color(c, 1.0 - masked.protection);
 
     // 5. Display Transform -> sRGB [0, 1] (with up to 4 stops HDR headroom when hdr_edit == 1)
     let hdr_mode = params.extra_meta.w != 0u;
@@ -1203,6 +1572,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let lut_uv = clamp(display_srgb, vec3<f32>(0.0), vec3<f32>(1.0)) * ((lut_dim - vec3<f32>(1.0)) / lut_dim) + vec3<f32>(0.5) / lut_dim;
         let lut_col = textureSampleLevel(lut3d_tex, linear_sampler, lut_uv, 0.0).rgb + lut_hdr_extra;
         display_srgb = mix(display_srgb, lut_col, clamp(params.color0.y, 0.0, 1.0));
+    }
+
+    // Iterate only active replacements in stack order. No second mask evaluation.
+    var bits = masked.replace_bits;
+    while (bits != 0u) {
+        display_srgb = replace_mask_color(display_srgb, firstTrailingBit(bits));
+        bits &= bits - 1u;
     }
 
     // 8. Edge-Masked Sharpening (using pre-computed fine detail band)
@@ -1242,6 +1618,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         display_srgb = clamp(display_srgb + vec3<f32>(n * grain * 0.14 * (0.35 + 0.65 * mid_env)), vec3<f32>(0.0), vec3<f32>(max_ceil));
     }
 
+    if (probe) {
+        let k = ANCHOR_SAMPLE + 2u * lane;
+        anchor_rows[k] = textureLoad(pre_tex, coord, 0);
+        anchor_rows[k + 1u] = vec4<f32>(display_srgb, 1.);
+        return;
+    }
+    if (params.scene_meta.y != 0u) {
+        display_srgb = clamp(display_srgb + anchor_correction(coord, uv), vec3<f32>(0.), vec3<f32>(max_ceil));
+    }
+
     // 10b. Lens Blur Depth Heatmap Visualizer (warm-near / cool-far + crisp white focal plane band)
     if (params.lens_blur0.x > 0.5 && params.lens_blur1.z > 0.5) {
         let far_col = vec3<f32>(0.09, 0.20, 0.62);
@@ -1276,8 +1662,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // Selected local mask ruby overlay (O)
-    if (mask_overlay_alpha > 1e-3) {
+    // Capture unpainted color and final coverage together for edge inspection.
+    if ((flags & 128u) != 0u) {
+        textureStore(out_tex, coord, vec4<f32>(display_srgb, mask_overlay_alpha));
+        return;
+    }
+    if ((flags & 64u) != 0u) {
+        let packed = params.mask_meta.z;
+        let bg = vec3<f32>(f32((packed >> 8u) & 255u), f32((packed >> 16u) & 255u), f32(packed >> 24u)) / 255.0;
+        display_srgb = mix(bg, display_srgb, mask_overlay_alpha);
+    } else if (mask_overlay_alpha > 1e-3) {
         display_srgb = mix(display_srgb, vec3<f32>(0.95, 0.18, 0.28), mask_overlay_alpha * 0.55);
     }
 

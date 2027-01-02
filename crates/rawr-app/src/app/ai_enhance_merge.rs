@@ -465,9 +465,9 @@ impl RawrApp {
             && let Some(flag) = &job.cancel_flag
         {
             flag.store(true, Ordering::Release);
-            job.label = tr("Cancelling AI Denoise...").to_owned();
+            job.label = tr("Cancelling...").to_owned();
             self.develop_state.ai_busy_label = Some(job.label.clone());
-            self.status_banner = Some(tr("Cancelling AI Denoise...").to_owned());
+            self.status_banner = Some(tr("Cancelling...").to_owned());
         }
         self.cleanup_pending_ai_commit();
     }

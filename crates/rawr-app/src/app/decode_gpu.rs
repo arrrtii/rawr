@@ -19,6 +19,30 @@ use rawr_platform::AppPaths;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 
+/// Own the requested frame until the detector worker can read it, even if the
+/// viewport has already switched photos or restored a selection overlay.
+pub(super) struct MaskInput {
+    snapshot: Option<rawr_gpu::MaskReadback>,
+    decoded: Option<Arc<DecodedImage>>,
+}
+
+impl MaskInput {
+    /// Selection coverage only exists in the GPU capture. A decoded photo
+    /// would substitute an opaque rectangle if the readback failed.
+    pub(super) fn coverage(snapshot: rawr_gpu::MaskReadback) -> Self {
+        Self {
+            snapshot: Some(snapshot),
+            decoded: None,
+        }
+    }
+
+    pub(super) fn finish(self) -> Option<(u32, u32, Vec<u16>)> {
+        self.snapshot
+            .and_then(rawr_gpu::MaskReadback::finish)
+            .or_else(|| decoded_image_to_rgba16_srgb(self.decoded.as_deref()?))
+    }
+}
+
 impl RawrApp {
     pub(super) fn ensure_decode(&mut self, ctx: &Context) {
         if !matches!(self.mode, WorkspaceMode::Develop | WorkspaceMode::Compose)
@@ -111,32 +135,60 @@ impl RawrApp {
         self.sidecar = SidecarDocument::default();
         self.canvas.reset();
         self.active_object_prompt_mask_id = None;
+        self.queued_object_prompt = None;
         self.develop_state.new_snapshot_name.clear();
         self.reset_version();
         self.accept_image(image);
     }
 
-    pub(super) fn readback_or_fallback_rgba16(&mut self) -> Option<(u32, u32, Vec<u16>)> {
+    pub(super) fn prepare_mask_input(&mut self, max_edge: u32) -> Option<MaskInput> {
+        let decoded = self.decoded.clone()?;
+        let snapshot = self.with_developed_frame(|p, device, queue| {
+            p.begin_mask_readback(device, queue, max_edge)
+        });
+        Some(MaskInput {
+            snapshot,
+            decoded: Some(decoded),
+        })
+    }
+
+    pub(super) fn with_developed_frame<T>(
+        &mut self,
+        read: impl FnOnce(
+            &RawrGpuPipeline,
+            &rawr_gpu::wgpu::Device,
+            &rawr_gpu::wgpu::Queue,
+        ) -> Option<T>,
+    ) -> Option<T> {
         if let Some(rs) = &self.render_state {
             let mut renderer = rs.renderer.write();
             if let Some(p) = renderer.callback_resources.get_mut::<RawrGpuPipeline>() {
-                if self.overlays != OverlayOptions::default() && self.decoded.is_some() {
+                if (self.gpu_dirty || self.overlays != OverlayOptions::default())
+                    && self.decoded.is_some()
+                {
                     p.update_develop(
                         &rs.device,
                         &rs.queue,
                         &self.recipe,
                         OverlayOptions::default(),
                     );
-                    self.gpu_dirty = true;
+                    // Compose consumes the clean frame. Restoring viewport overlays
+                    // here would invalidate the base and every live link each frame.
+                    self.gpu_dirty = self.mode != WorkspaceMode::Compose;
                 }
-                if let Some(buf) = p.readback_after_rgba16_srgb(&rs.device, &rs.queue) {
-                    return Some(buf);
-                }
+                return read(p, &rs.device, &rs.queue);
             }
         }
-        self.decoded
-            .as_deref()
-            .and_then(decoded_image_to_rgba16_srgb)
+        None
+    }
+
+    pub(super) fn readback_or_fallback_rgba16(&mut self) -> Option<(u32, u32, Vec<u16>)> {
+        self.with_developed_frame(RawrGpuPipeline::readback_after_rgba16_srgb)
+            .or_else(|| {
+                self.decoded
+                    .as_deref()
+                    .and_then(decoded_image_to_rgba16_srgb)
+            })
     }
 
     #[cfg(test)]

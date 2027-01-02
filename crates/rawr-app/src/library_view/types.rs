@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Top-level workspace layout mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum WorkspaceMode {
     Library,
     #[default]
@@ -19,27 +19,16 @@ pub enum WorkspaceMode {
     Print,
     Book,
     Slideshow,
+    Astro,
 }
 
 impl WorkspaceMode {
-    pub const PRIMARY: [Self; 5] = [
+    pub const PRIMARY: [Self; 4] = [Self::Library, Self::Develop, Self::Compose, Self::Astro];
+    pub const ALL: [Self; 11] = [
         Self::Library,
         Self::Develop,
         Self::Compose,
-        Self::Compare,
-        Self::Survey,
-    ];
-    pub const MODULES: [Self; 5] = [
-        Self::People,
-        Self::Map,
-        Self::Print,
-        Self::Book,
-        Self::Slideshow,
-    ];
-    pub const ALL: [Self; 10] = [
-        Self::Library,
-        Self::Develop,
-        Self::Compose,
+        Self::Astro,
         Self::Compare,
         Self::Survey,
         Self::People,
@@ -54,6 +43,7 @@ impl WorkspaceMode {
             Self::Library => "Library",
             Self::Develop => "Develop",
             Self::Compose => "Compose",
+            Self::Astro => "Astro",
             Self::Compare => "Compare",
             Self::Survey => "Survey",
             Self::People => "People",
@@ -112,6 +102,12 @@ impl PainterMode {
 /// Filter Lock, background preview builder status, Metadata Presets, and Painter tool.
 #[derive(Debug, Clone)]
 pub struct LibraryViewState {
+    pub floating: bool,
+    pub grid_scroll: f32,
+    /// Active photo already accounted for by the grid's scroll position.
+    pub grid_active_path: Option<PathBuf>,
+    pub restore_scroll: Option<f32>,
+    pub peek: Option<PathBuf>,
     pub quick_collection_count: usize,
     pub filter_locked: bool,
     pub preview_build_status: Option<(usize, usize)>,
@@ -136,6 +132,11 @@ pub struct LibraryViewState {
 impl Default for LibraryViewState {
     fn default() -> Self {
         Self {
+            floating: false,
+            grid_scroll: 0.,
+            grid_active_path: None,
+            restore_scroll: None,
+            peek: None,
             quick_collection_count: 0,
             filter_locked: false,
             preview_build_status: None,

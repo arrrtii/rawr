@@ -197,6 +197,10 @@ impl VectorShapeKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ComposeLayerMask {
+    /// Stable source in the photo recipe. The pixels remain available if the
+    /// source disappears, so detaching never destroys the last saved selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub develop_id: Option<String>,
     pub width: u32,
     pub height: u32,
     pub inverted: bool,
@@ -209,6 +213,7 @@ impl ComposeLayerMask {
     /// Creates a mask from an existing R8 alpha buffer, wrapping it in copy-on-write `Arc`.
     pub fn new(width: u32, height: u32, alpha_r8: Vec<u8>) -> Self {
         Self {
+            develop_id: None,
             width,
             height,
             inverted: false,
@@ -225,6 +230,7 @@ impl ComposeLayerMask {
 
     /// Returns a mutable reference to the R8 alpha buffer, cloning on write only if shared.
     pub fn alpha_mut(&mut self) -> &mut Vec<u8> {
+        self.develop_id = None;
         Arc::make_mut(&mut self.alpha_r8)
     }
 }

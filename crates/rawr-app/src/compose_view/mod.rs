@@ -4,7 +4,7 @@
 //! (laptop) and `1440x900` (desktop) with zero idle GPU overhead:
 //! - Top tool options bar (30px) with active tool controls, selection ops, view toggles,
 //!   Rulers/Guides, Undo/Redo, and live composite timing readout.
-//! - Left vertical tool rail (46px) housing all 19 studio tools (`V`, `M`, `L`, `A`, `W`,
+//! - Labeled tool rail housing all 19 studio tools (`V`, `M`, `L`, `A`, `W`,
 //!   `C`, `Q`, `B`, `E`, `G`, `K`, `S`, `J`, `O`, `P`, `N`, `T`, `U`, `I`), FG/BG color
 //!   swatches (`X` swap, `D` B/W), mask-edit toggle, and Quick Mask toggle.
 //! - Right darkroom inspector (276px) with Document Actions, Layers stack (Groups, 24x24
@@ -23,6 +23,7 @@ mod canvas_overlays;
 mod canvas_strokes;
 mod canvas_transform;
 mod compositor_history;
+mod eyedropper;
 mod gen_fill_bar;
 mod inspector;
 mod inspector_adjustments;
@@ -32,11 +33,14 @@ mod inspector_layer_editors;
 mod inspector_layers;
 mod inspector_props;
 mod layer_ops;
+mod live_masks;
+pub(crate) use live_masks::LiveMaskRequest;
 mod layer_thumbs;
 mod raster_ops;
 mod selection_crop_ops;
 mod shortcuts;
 mod state;
+mod tool_icons;
 mod tool_rail;
 mod top_bar;
 mod types;
@@ -49,7 +53,7 @@ pub use types::{
 };
 
 use crate::theme;
-use egui::{Margin, ScrollArea, Stroke, TextureHandle, Ui, Vec2};
+use egui::{Margin, Stroke, TextureHandle, Ui, Vec2};
 use rawr_ai::GenerativeFillModelId;
 use rawr_core::{ComposeDocument, LayerTransform, LiquifyTool, ToneRange, VectorPath};
 use rawr_gpu::{ComposeRenderer, SelectionOp, SelectionState};
@@ -59,14 +63,21 @@ use std::time::Duration;
 use types::{CropDragHandle, TransformDragHandle};
 
 const TOPBAR_HEIGHT: f32 = 30.0;
-const TOOL_RAIL_WIDTH: f32 = 46.0;
+const TOOL_RAIL_WIDTH: f32 = 168.0;
 const INSPECTOR_WIDTH: f32 = 276.0;
 
 /// Interactive state and lazy GPU/CPU compositor for the **Compose** workspace.
 pub struct ComposeWorkspaceState {
+    pub(crate) live_masks: live_masks::LiveMasks,
     pub doc: ComposeDocument,
     pub selected_layer_id: Option<String>,
     pub active_tool: ComposeTool,
+    pub tool_order: [ComposeTool; 19],
+    pub compact_tools: bool,
+    pub hide_tools: bool,
+    pub hide_inspector: bool,
+    pub float_inspector: bool,
+    held_tool: Option<(ComposeTool, ComposeTool, f64)>,
     pub edit_mask_mode: bool,
     pub doc_dirty_since_save: bool,
     has_persisted_sidecar: bool,
@@ -145,7 +156,7 @@ pub struct ComposeWorkspaceState {
     // Base RAW image & lazy compositor cache
     base_width: u32,
     base_height: u32,
-    base_rgba8: Vec<u8>,
+    base_rgba8: std::sync::Arc<Vec<u8>>,
     base_revision: u64,
     base_photo_path: Option<PathBuf>,
     renderer: ComposeRenderer,
@@ -291,38 +302,47 @@ impl ComposeWorkspaceState {
                 });
         }
 
-        // 2. Left Compact Vertical Tool Rail (46px)
-        egui::Panel::left("rawr_compose_tool_rail")
-            .exact_size(TOOL_RAIL_WIDTH)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(Margin::symmetric(4, 6))
-                    .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-            )
-            .show(ui, |ui| {
-                self.render_left_tool_rail(ui);
-            });
-
-        // 3. Right Compact Darkroom Inspector (276px)
-        egui::Panel::right("rawr_compose_inspector")
-            .exact_size(INSPECTOR_WIDTH)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::BG_PANEL)
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-            )
-            .show(ui, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("rawr_compose_inspector_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.render_right_inspector(ctx, ui, &mut out);
-                    });
-            });
+        // 2. Tool icons, translated names and keyboard shortcuts
+        if !self.hide_tools {
+            egui::Panel::left("rawr_compose_tool_rail")
+                .exact_size(if self.compact_tools {
+                    52.
+                } else {
+                    TOOL_RAIL_WIDTH
+                })
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(Margin::symmetric(4, 6))
+                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
+                )
+                .show(ui, |ui| {
+                    self.render_left_tool_rail(ui);
+                });
+        }
+        if !self.hide_inspector && self.float_inspector {
+            egui::Window::new(crate::i18n::tr("Compose Inspector"))
+                .id(egui::Id::unique("compose_float"))
+                .default_width(INSPECTOR_WIDTH)
+                .default_height(610.)
+                .min_width(INSPECTOR_WIDTH)
+                .show(ctx, |ui| self.render_right_inspector(ctx, ui, &mut out));
+        } else if !self.hide_inspector {
+            egui::Panel::right("rawr_compose_inspector")
+                .default_size(INSPECTOR_WIDTH)
+                .size_range(INSPECTOR_WIDTH..=520.)
+                .resizable(true)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
+                )
+                .show(ui, |ui| {
+                    self.render_right_inspector(ctx, ui, &mut out);
+                });
+        }
 
         // Re-composite lazily right before drawing the canvas so inspector edits show this frame.
         if self.base_width > 0 && self.base_height > 0 && !self.base_rgba8.is_empty() {
@@ -350,7 +370,7 @@ impl ComposeWorkspaceState {
 
         // 4. Center Interactive Canvas
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG_CANVAS))
+            .frame(egui::Frame::new().fill(theme::appearance(ui).canvas()))
             .show(ui, |ui| {
                 self.render_center_canvas(ctx, ui, gpu);
             });

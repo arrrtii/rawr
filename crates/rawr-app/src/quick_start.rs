@@ -115,6 +115,7 @@ fn model_choices(tier: ModelTier) -> Vec<ModelChoice> {
     )];
     for (kind, feature) in [
         (Kind::SubjectSegmentation, "Subject & background"),
+        (Kind::SubjectMatting, "Refine hair and fur"),
         (Kind::SkySegmentation, "Sky & landscape"),
         (Kind::DepthEstimation, "Depth & lens blur"),
         (Kind::ObjectSelect, "Object selection"),
@@ -327,6 +328,12 @@ impl QuickStartState {
                 Action::Workspace(WorkspaceMode::Compose),
             ),
             (
+                tr("Astro"),
+                tr("Stack exposures, inspect stars and edit the night sky."),
+                "",
+                Action::Workspace(WorkspaceMode::Astro),
+            ),
+            (
                 tr("Export"),
                 tr("Save an edited copy in a new size or format."),
                 export_key,
@@ -425,10 +432,12 @@ impl QuickStartState {
             "Manage models in Develop > Masks > ONNX Models, Develop > Detail, or People.",
         )));
         let additional = self.choices.partition_point(|item| !item.is_alternative());
+        // Leave space for errors without hiding the last row at minimum window size.
+        let reserved = if setup.error.is_some() { 285.0 } else { 252.0 };
         egui::ScrollArea::vertical()
             .id_salt("quick_start_model_list")
             .auto_shrink([false, true])
-            .max_height((height - 285.0).clamp(110.0, 370.0))
+            .max_height((height - reserved).clamp(110.0, 370.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.spacing_mut().button_padding.y = 3.0;

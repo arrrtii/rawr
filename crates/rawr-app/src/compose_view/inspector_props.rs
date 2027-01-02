@@ -333,7 +333,7 @@ impl ComposeWorkspaceState {
                     });
                     ui.label(
                         RichText::new(tr(
-                            "Use Ops -> Into Group / Out of Group to organize layers.",
+                            "Use More -> Into Group / Out of Group to organize layers.",
                         ))
                         .size(10.0)
                         .color(theme::TEXT_MUTED),
@@ -410,14 +410,15 @@ impl ComposeWorkspaceState {
     ) {
         let layer_id = self.doc.layers[sel_idx].id.clone();
 
+        self.render_live_mask(ui, sel_idx, out);
         // AI Mask request buttons
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for (kind, short) in [
-                (ComposeAiMaskKind::Subject, tr("AI Subj")),
+                (ComposeAiMaskKind::Subject, tr("AI Subject")),
                 (ComposeAiMaskKind::Sky, tr("AI Sky")),
-                (ComposeAiMaskKind::PeopleFace, tr("AI Ppl")),
-                (ComposeAiMaskKind::Depth, tr("AI Dpth")),
+                (ComposeAiMaskKind::PeopleFace, tr("AI People")),
+                (ComposeAiMaskKind::Depth, tr("AI Depth")),
             ] {
                 if ui
                     .small_button(short)
@@ -434,7 +435,7 @@ impl ComposeWorkspaceState {
             if ui
                 .add_enabled(
                     self.selection.is_some(),
-                    egui::Button::new(tr("From Sel")).small(),
+                    egui::Button::new(tr("From Selection")).small(),
                 )
                 .clicked()
                 && let Some(sel) = &self.selection
@@ -513,13 +514,16 @@ impl ComposeWorkspaceState {
                     invert_toggled = true;
                 }
                 if ui
-                    .checkbox(&mut self.doc.layers[sel_idx].mask_linked, tr("Link"))
+                    .checkbox(
+                        &mut self.doc.layers[sel_idx].mask_linked,
+                        tr("Move with layer"),
+                    )
                     .on_hover_text(tr("Link Mask to Layer Transform"))
                     .changed()
                 {
                     link_toggled = true;
                 }
-                if ui.small_button(tr("Del")).clicked() {
+                if ui.small_button(tr("Delete")).clicked() {
                     delete_mask = true;
                 }
             });

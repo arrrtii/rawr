@@ -34,6 +34,12 @@ pub enum PrefsLoadError {
 pub struct AppPreferences {
     /// BCP 47 interface language override. None follows the OS language list.
     pub language: Option<String>,
+    /// Public GitHub release checks. No catalog data is sent.
+    pub check_for_updates: bool,
+    pub last_update_check: u64,
+    pub skipped_update: Option<String>,
+    /// Version-tolerant UI state owned by rawr-app.
+    pub studio: Option<serde_json::Value>,
     pub last_folder: Option<PathBuf>,
     pub include_subfolders: bool,
     pub thumb_size: f32,
@@ -57,6 +63,10 @@ impl Default for AppPreferences {
     fn default() -> Self {
         Self {
             language: None,
+            check_for_updates: true,
+            last_update_check: 0,
+            skipped_update: None,
+            studio: None,
             last_folder: None,
             include_subfolders: false,
             thumb_size: 192.0,
@@ -185,7 +195,11 @@ mod tests {
         let dir = temp_test_dir("roundtrip");
 
         let prefs = AppPreferences {
+            studio: Some(serde_json::json!({"compact":true})),
             language: Some("zh-Hant".to_owned()),
+            check_for_updates: false,
+            last_update_check: 144,
+            skipped_update: Some("0.3.0".into()),
             last_folder: Some(PathBuf::from("/photos/2026/iceland")),
             include_subfolders: true,
             thumb_size: 256.0,

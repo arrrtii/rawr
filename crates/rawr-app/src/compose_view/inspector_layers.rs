@@ -295,34 +295,34 @@ impl ComposeWorkspaceState {
                     self.move_selected_layer(1);
                 }
                 if ui
-                    .add_enabled(can_dn, egui::Button::new(tr("Dn")).small())
+                    .add_enabled(can_dn, egui::Button::new(tr("Down")).small())
                     .on_hover_text(tr("Move Layer Down"))
                     .clicked()
                 {
                     self.move_selected_layer(-1);
                 }
                 if ui
-                    .small_button(tr("Dup"))
+                    .small_button(tr("Duplicate"))
                     .on_hover_text(tr("Duplicate Layer"))
                     .clicked()
                 {
                     self.duplicate_selected_layer();
                 }
                 if ui
-                    .add_enabled(can_merge, egui::Button::new(tr("Mrg")).small())
+                    .add_enabled(can_merge, egui::Button::new(tr("Merge")).small())
                     .on_hover_text(tr("Merge Down"))
                     .clicked()
                 {
                     self.merge_selected_layer_down();
                 }
                 if ui
-                    .add_enabled(can_del, egui::Button::new(tr("Del")).small())
+                    .add_enabled(can_del, egui::Button::new(tr("Delete")).small())
                     .on_hover_text(tr("Delete Layer"))
                     .clicked()
                 {
                     self.delete_selected_layer();
                 }
-                let more_btn = ui.small_button(tr("Ops"));
+                let more_btn = ui.small_button(tr("More"));
                 egui::Popup::menu(&more_btn).show(|ui| {
                     if ui.button(tr("Flatten Image")).clicked() {
                         self.flatten_image();
@@ -458,39 +458,15 @@ impl ComposeWorkspaceState {
                                             ui.add_space((indent_depth as f32 * 10.0).min(40.0));
                                         }
 
-                                        let vis_txt = if layer.visible { "V" } else { "-" };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(vis_txt)
-                                                        .monospace()
-                                                        .size(9.5)
-                                                        .color(text_col),
-                                                )
-                                                .frame(false)
-                                                .min_size(vec2(13.0, 18.0)),
-                                            )
-                                            .on_hover_text(tr("Toggle Visibility"))
-                                            .clicked()
-                                        {
+                                        if layer_toggle(
+                                            ui,
+                                            layer.visible,
+                                            false,
+                                            tr("Toggle Visibility"),
+                                        ) {
                                             toggle_vis = Some(idx);
                                         }
-
-                                        let lock_txt = if layer.locked { "L" } else { "." };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(lock_txt)
-                                                        .monospace()
-                                                        .size(9.5)
-                                                        .color(text_col),
-                                                )
-                                                .frame(false)
-                                                .min_size(vec2(10.0, 18.0)),
-                                            )
-                                            .on_hover_text(tr("Toggle Lock"))
-                                            .clicked()
-                                        {
+                                        if layer_toggle(ui, layer.locked, true, tr("Toggle Lock")) {
                                             toggle_lock = Some(idx);
                                         }
 
@@ -618,9 +594,12 @@ impl ComposeWorkspaceState {
                             *expanded = !*expanded;
                         }
                         if let Some(id) = select_id {
+                            let same_layer = self.selected_layer_id.as_ref() == Some(&id);
                             self.selected_layer_id = Some(id);
                             if toggle_mask_edit {
-                                self.edit_mask_mode = !self.edit_mask_mode;
+                                self.edit_mask_mode = !same_layer || !self.edit_mask_mode;
+                                self.quick_mask_mode = false;
+                                self.quick_mask_dirty = true;
                             }
                         }
                     });
@@ -641,4 +620,44 @@ fn layer_kind_tag(kind: &ComposeLayerKind) -> &'static str {
         ComposeLayerKind::SkyReplacement(_) => "SKY",
         ComposeLayerKind::Group { .. } => "GRP",
     }
+}
+
+fn layer_toggle(ui: &mut Ui, on: bool, lock: bool, title: &str) -> bool {
+    let (slot, response) = ui.allocate_exact_size(vec2(18., 21.), Sense::click());
+    let c = slot.center();
+    let painter = ui.painter();
+    let ink = if response.hovered() {
+        Color32::WHITE
+    } else if on {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    };
+    let stroke = Stroke::new(1.25, ink);
+    if lock {
+        let body = egui::Rect::from_center_size(c + vec2(0., 2.5), vec2(10., 7.));
+        painter.rect_stroke(body, 1., stroke, egui::StrokeKind::Inside);
+        let x = if on { 0. } else { 3. };
+        painter.add(egui::Shape::line(
+            vec![
+                c + vec2(x - 3., -1.),
+                c + vec2(x - 3., -4.),
+                c + vec2(x - 1., -6.),
+                c + vec2(x + 1., -6.),
+                c + vec2(x + 3., -4.),
+                c + vec2(x + 3., if on { -1. } else { -3. }),
+            ],
+            stroke,
+        ));
+        if on {
+            painter.circle_filled(body.center(), 1., ink);
+        }
+    } else {
+        painter.add(egui::Shape::ellipse_stroke(c, vec2(7., 4.5), stroke));
+        painter.circle_filled(c, 2., ink);
+        if !on {
+            painter.line_segment([c + vec2(-7., 6.), c + vec2(7., -6.)], stroke);
+        }
+    }
+    response.on_hover_text(title).clicked()
 }

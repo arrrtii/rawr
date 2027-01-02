@@ -5,10 +5,8 @@ use super::types::{
 };
 use super::ui_shortcuts_menus::open_in_os_default;
 use crate::batch_dialogs::FocusCullEntry;
-use crate::export_dialog::ExportJobTarget;
 use crate::i18n::tr;
 use egui::Context;
-use rawr_export::ExportSettings;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -510,28 +508,21 @@ impl RawrApp {
             }
         }
 
-        let mut export_prep_done: Option<(Vec<ExportJobTarget>, ExportSettings, bool)> = None;
-        if let Some(prep) = &self.pending_export_prep {
+        if let Some(prep) = self.pending_export_prep.take() {
             match prep.rx.try_recv() {
-                Ok(jobs) => {
-                    export_prep_done =
-                        Some((jobs, prep.settings.clone(), prep.include_compose_layers));
-                }
+                Ok(jobs) => self.export.start_export_batch_with_settings(
+                    jobs,
+                    prep.settings,
+                    prep.include_compose_layers,
+                    prep.multi_crop,
+                    Arc::clone(&self.lens_db),
+                    ctx.clone(),
+                ),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.pending_export_prep = None;
+                    self.error = Some(tr("Export preparation stopped unexpectedly.").to_owned());
                 }
-                Err(mpsc::TryRecvError::Empty) => (),
+                Err(mpsc::TryRecvError::Empty) => self.pending_export_prep = Some(prep),
             }
-        }
-        if let Some((jobs, settings, include_compose_layers)) = export_prep_done {
-            self.pending_export_prep = None;
-            self.export.start_export_batch_with_settings(
-                jobs,
-                settings,
-                include_compose_layers,
-                Arc::clone(&self.lens_db),
-                ctx.clone(),
-            );
         }
 
         let mut tether_shutter_done: Option<Result<(), String>> = None;

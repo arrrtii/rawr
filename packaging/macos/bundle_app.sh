@@ -43,9 +43,21 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+RELEASE_TAG="${UPLOAD_TAG:-${RAWR_RELEASE_TAG:-}}"
+CARGO_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT_DIR/Cargo.toml")"
+BUNDLE_VERSION="${RELEASE_TAG#v}"
+if [[ -z "$BUNDLE_VERSION" ]]; then
+    BUNDLE_VERSION="${CARGO_VERSION:-0.3.0}"
+fi
+
+if [[ "$SKIP_BUILD" -eq 1 && -n "$UPLOAD_TAG" && "${UPLOAD_TAG#v}" != "$CARGO_VERSION" ]]; then
+    echo "Error: --skip-build cannot be combined with --upload-release $UPLOAD_TAG when Cargo.toml version is $CARGO_VERSION" >&2
+    exit 1
+fi
+
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    echo "==> Building release binary (rawr-app)..."
-    cargo build --release -p rawr-app --manifest-path "$ROOT_DIR/Cargo.toml"
+    echo "==> Building release binary (rawr-app, version $BUNDLE_VERSION)..."
+    RAWR_RELEASE_TAG="$RELEASE_TAG" cargo build --release -p rawr-app --manifest-path "$ROOT_DIR/Cargo.toml"
 fi
 
 if [[ ! -f "$BIN_SRC" ]]; then
@@ -118,9 +130,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.0</string>
+	<string>0.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>0.2.0</string>
+	<string>0.3.0</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.photography</string>
 	<key>LSMinimumSystemVersion</key>
@@ -265,6 +277,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+plutil -replace CFBundleShortVersionString -string "$BUNDLE_VERSION" "$CONTENTS_DIR/Info.plist"
+plutil -replace CFBundleVersion -string "$BUNDLE_VERSION" "$CONTENTS_DIR/Info.plist"
 plutil -lint "$CONTENTS_DIR/Info.plist"
 
 # Auto-detect local Developer ID Application certificate from macOS Keychain

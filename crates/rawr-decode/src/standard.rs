@@ -29,6 +29,7 @@ impl RawDecoder for StandardImageBackend {
             return false;
         };
         STANDARD_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+            && !crate::is_fits_file(path)
     }
 
     fn decode(&self, path: &Path) -> Result<DecodedImage, DecodeError> {

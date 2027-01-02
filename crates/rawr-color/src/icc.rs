@@ -61,7 +61,23 @@ impl OutputColorSpace {
 
     /// Encodes a valid binary ICC v4 profile payload for embedding in JPEG/PNG/TIFF/WebP exports.
     pub fn encode_icc_bytes(self) -> Result<Vec<u8>, IccError> {
-        self.to_moxcms_profile()
+        let mut profile = self.to_moxcms_profile();
+        if self == Self::Srgb {
+            // Strict readers check the ICC PCS illuminant verbatim. moxcms
+            // derives a slightly different D50 from a color temperature.
+            profile.white_point = moxcms::Xyzd {
+                x: 0.9642,
+                y: 1.0,
+                z: 0.8249,
+            };
+            // moxcms 0.8 stores the UTF-16 mluc records consecutively. Even
+            // lengths keep the following tag and the profile 4-byte aligned.
+            profile.description = Some(moxcms::ProfileText::PlainString(
+                "sRGB IEC 61966-2.1".into(),
+            ));
+            profile.copyright = Some(moxcms::ProfileText::PlainString("Public Domain.".into()));
+        }
+        profile
             .encode()
             .map_err(|e| IccError::Cms(format!("{e:?}")))
     }

@@ -15,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 authors = ["Artur (@arrrtii)"]
 license = "GPL-3.0-or-later"
@@ -84,6 +84,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 half = "2"
 hmac-sha256 = "1.1.17"
 ureq = "3"
+semver = "1"
+tempfile = "3"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+tar = { version = "0.4.47", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "warn"

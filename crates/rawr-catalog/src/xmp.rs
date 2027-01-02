@@ -583,6 +583,8 @@ mod tests {
                 inverted: false,
                 opacity: 0.85,
                 sub_masks: vec![rawr_core::SubMask::Raster {
+                    subject_edges: None,
+                    depth_selection: None,
                     label: "Face Skin".to_owned(),
                     width: 2,
                     height: 2,

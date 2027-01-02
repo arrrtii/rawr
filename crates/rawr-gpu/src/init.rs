@@ -70,7 +70,14 @@ impl RawrGpuPipeline {
         let lut3d_tex = Self::create_lut3d_texture(device, "rawr_lut3d_tex", 2);
         let lut3d_view = lut3d_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let (ai_masks_tex, ai_masks_view) = Self::create_ai_masks_texture(device, 1);
+        let (ai_masks_tex, ai_masks_view) = Self::create_ai_masks_texture(
+            device,
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: crate::MAX_RASTER_MASK_LAYERS,
+            },
+        );
 
         let lens_blur_depth_tex =
             Self::create_depth_r8_texture(device, "rawr_lens_blur_depth_tex", 1, 1);
@@ -185,12 +192,15 @@ impl RawrGpuPipeline {
             lut3d_view,
             lut3d_initialized: false,
             has_custom_lut3d: false,
+            strands: crate::strands::StrandCache::new(device),
             ai_masks_tex,
             ai_masks_view,
             ai_masks_allocated_full: false,
             uploaded_raster_layers: std::array::from_fn(|_| None),
             raster_mask_upload_count: 0,
             lens_blur_depth_tex,
+            relight_depth_view: lens_blur_depth_view.clone(),
+            uploaded_relight_depth: None,
             lens_blur_depth_view,
             lens_blur_depth_initialized: false,
             has_lens_blur_depth_map: false,
@@ -219,7 +229,7 @@ impl RawrGpuPipeline {
         }
     }
 
-    /// Hot-reloads all 6 `shaders/*.wgsl` from disk when running inside the source repo (F5 in UI).
+    /// Hot-reloads `shaders/*.wgsl` from disk when running inside the source repo (F5 in UI).
     /// Validates all shader modules & pipelines inside a `wgpu` validation error scope before
     /// swapping live pipelines so a syntax error never crashes the app or corrupts live state.
     pub fn reload_shaders_from_disk(&mut self, device: &wgpu::Device) -> Result<(), GpuError> {
@@ -233,6 +243,7 @@ impl RawrGpuPipeline {
         let demosaic_src = read("demosaic.wgsl", EMBEDDED_DEMOSAIC_WGSL);
         let optics_src = read("optics_denoise.wgsl", EMBEDDED_OPTICS_DENOISE_WGSL);
         let pyramid_src = read("pyramid.wgsl", EMBEDDED_PYRAMID_WGSL);
+        let strand_src = read("strands.wgsl", crate::strands::SHADER);
         let develop_src = read("develop.wgsl", EMBEDDED_DEVELOP_WGSL);
         let hist_src = read("histogram.wgsl", EMBEDDED_HISTOGRAM_WGSL);
         let viewport_src = read("viewport.wgsl", EMBEDDED_VIEWPORT_WGSL);
@@ -252,6 +263,7 @@ impl RawrGpuPipeline {
         );
         let new_pyramid =
             Self::build_compute_pipeline(device, &self.pyramid_bgl, "rawr_pyramid", &pyramid_src);
+        let new_strands = crate::strands::build_pipeline(device, &strand_src);
         let new_develop =
             Self::build_compute_pipeline(device, &self.develop_bgl, "rawr_develop", &develop_src);
         let new_hist =
@@ -279,6 +291,7 @@ impl RawrGpuPipeline {
         self.demosaic_pipeline = new_demosaic;
         self.optics_pipeline = new_optics;
         self.pyramid_pipeline = new_pyramid;
+        self.strands.reload(new_strands);
         self.develop_pipeline = new_develop;
         self.hist_pipeline = new_hist;
         self.viewport_shader_src = viewport_src;
@@ -286,7 +299,7 @@ impl RawrGpuPipeline {
         if let Some(hdr_pipeline) = new_viewport_hdr {
             self.viewport_hdr_pipeline = Some(hdr_pipeline);
         }
-        info!("Reloaded all 6 WGSL shaders from {:?}", dir);
+        info!("Reloaded WGSL shaders from {:?}", dir);
         Ok(())
     }
 }

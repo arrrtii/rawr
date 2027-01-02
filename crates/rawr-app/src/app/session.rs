@@ -52,6 +52,7 @@ impl RawrApp {
         if let Some(preset_id) = prefs.default_export_preset_id.as_deref() {
             self.export.apply_preset_by_id(preset_id);
         }
+        let restore = initial.is_none();
         self.prefs = prefs;
         if let Some(path) =
             initial.or_else(|| self.prefs.last_folder.clone().filter(|p| p.is_dir()))
@@ -65,6 +66,7 @@ impl RawrApp {
             self.mode = WorkspaceMode::Library;
             self.quick_start.show_guide();
         }
+        self.restore_studio(restore, ctx);
     }
 
     pub(super) fn sync_preferences_from_state(&mut self) -> bool {
@@ -94,6 +96,7 @@ impl RawrApp {
                 .to_owned(),
         );
         next.default_export_preset_id = self.export.active_preset_id.clone();
+        self.save_studio(&mut next);
         let changed = next != self.prefs;
         self.prefs = next;
         changed
@@ -366,6 +369,12 @@ impl RawrApp {
     }
 
     pub(super) fn cancel_active_photo_async_jobs(&mut self) {
+        self.cancel_workflow_panels();
+        self.cross_frame = None;
+        self.light_mapping = Default::default();
+        self.pixel_review = None;
+        self.develop_state.inspection = None;
+        self.overlays.mask_backdrop = None;
         self.pending = None;
         self.pending_ai_cache_load = None;
         self.pending_people_scan = None;
@@ -410,7 +419,7 @@ impl RawrApp {
     }
 
     pub(super) fn flush_active_photo_edits_before_transition(&mut self) -> bool {
-        if self.relocation_busy() {
+        if self.relocation_busy() || !self.drain_branch_save() {
             return false;
         }
         if self.persist_sidecar_if_dirty().is_err() {
@@ -425,6 +434,9 @@ impl RawrApp {
     /// Explicit user-approved recovery save triggered by the error-banner "Save" action:
     /// backs up any damaged/unsupported `.rawr.json` or `.rawrcomp` before replacing it.
     pub(super) fn save_active_photo_edits_with_recovery(&mut self) -> bool {
+        if self.history_branches.has_unsaved_store() && !self.drain_branch_save() {
+            return false;
+        }
         if (self.has_unsaved_sidecar_edits() || self.sidecar_load_error.is_some())
             && self.persist_sidecar_inner(true).is_err()
         {
@@ -476,6 +488,8 @@ impl RawrApp {
         path: Option<PathBuf>,
         ctx: &Context,
     ) {
+        self.cancel_brush_save();
+        self.history_branches.discard_unsaved_store();
         self.sidecar_dirty = false;
         self.sidecar_load_error = None;
         self.pending_photo_switch = None;
@@ -528,6 +542,7 @@ impl RawrApp {
         }
         self.canvas.reset();
         self.active_object_prompt_mask_id = None;
+        self.queued_object_prompt = None;
         self.develop_state.new_snapshot_name.clear();
         self.bump_compose_base_revision();
         self.reset_version();
@@ -590,6 +605,7 @@ impl RawrApp {
             return;
         }
         let cursor = self.history.cursor();
+        self.batch_history.recent = false;
         self.history.push(next);
         self.history_labels.truncate(cursor + 1);
         self.history_labels.push(label);
@@ -642,23 +658,38 @@ impl RawrApp {
     }
 
     pub(super) fn reset_tool(&mut self) {
+        self.pending_anchor = None;
+        self.canvas.mask_issue = None;
+        self.overlays.mask_backdrop = None;
+        self.develop_state.inspection = None;
         self.canvas.tool = ActiveCanvasTool::PanZoom;
         self.tat_drag_rgb = None;
         self.develop_state.selected_mask = None;
         self.develop_state.hover_preview_preset = None;
+        self.develop_state.bypass = None;
         self.overlays.selected_mask_overlay = None;
     }
 
     pub(super) fn set_mode(&mut self, mode: WorkspaceMode, ctx: &Context) {
         self.last_ctx = Some(ctx.clone());
         if self.mode != mode {
+            // Other workspaces render from disk and may immediately refresh the catalog.
+            if self.flush_pending_brush_save().is_err() {
+                return;
+            }
             let leaving_compose = self.mode == WorkspaceMode::Compose;
             if leaving_compose && self.autosave_compose_if_dirty().is_err() {
                 return;
             }
             self.commit();
             self.speed_edit.reset_active();
+            if self.mode == WorkspaceMode::Astro {
+                self.astro.deactivate();
+            }
             self.mode = mode;
+            if mode == WorkspaceMode::Astro {
+                self.enter_astro();
+            }
             self.reset_tool();
             self.gpu_dirty = true;
             if leaving_compose {
@@ -811,6 +842,7 @@ impl RawrApp {
     }
 
     fn persist_sidecar_inner(&mut self, allow_corrupt_recovery: bool) -> Result<(), String> {
+        self.finish_brush_save();
         let Some(path) = self.selected.clone() else {
             return Ok(());
         };
@@ -871,6 +903,8 @@ impl RawrApp {
         &mut self,
         _guard: &super::batch_denoise::ActiveSaveGuard<'_>,
     ) -> Result<(), rawr_catalog::SidecarPersistError> {
+        // This synchronous write includes any strokes that haven't reached disk yet.
+        self.cancel_brush_save();
         let Some(path) = self.selected.clone() else {
             return Ok(());
         };
@@ -915,73 +949,5 @@ impl RawrApp {
 
     pub(super) fn persist(&mut self) {
         let _ = self.try_persist();
-    }
-
-    pub(super) fn commit(&mut self) {
-        if self.sidecar.active_recipe() != &self.recipe {
-            let label =
-                rawr_core::describe_recipe_change(self.sidecar.active_recipe(), &self.recipe);
-            self.commit_with_label(label);
-        }
-    }
-
-    pub(super) fn commit_with_label(&mut self, label: impl Into<String>) {
-        self.commit_with_label_inner(label, true);
-    }
-
-    pub(super) fn commit_with_label_preserving_preset(&mut self, label: impl Into<String>) {
-        self.commit_with_label_inner(label, false);
-    }
-
-    fn commit_with_label_inner(&mut self, label: impl Into<String>, clear_preset_base: bool) {
-        if self.sidecar.active_recipe() != &self.recipe {
-            if self.sidecar.active_recipe().geometry != self.recipe.geometry {
-                for mask in &mut self.recipe.masks {
-                    if mask.has_ai_source() {
-                        mask.ai_stale = true;
-                    }
-                }
-            }
-            if clear_preset_base {
-                self.active_preset_base = None;
-                self.develop_state.active_preset_id = None;
-            }
-            self.push_history_with_label(self.recipe.clone(), label.into());
-            self.sidecar.active_recipe_mut().clone_from(&self.recipe);
-            self.sidecar_dirty = true;
-            self.bump_compose_base_revision();
-            self.persist();
-        }
-    }
-
-    pub(super) fn jump_to_history(&mut self, idx: usize) {
-        if let Some(r) = self.history.jump_to(idx) {
-            self.active_preset_base = None;
-            self.develop_state.active_preset_id = None;
-            self.recipe = r.clone();
-            self.sidecar.active_recipe_mut().clone_from(r);
-            self.reset_tool();
-            self.gpu_dirty = true;
-            self.bump_compose_base_revision();
-            self.persist();
-        }
-    }
-
-    pub(super) fn undo_redo(&mut self, redo: bool) {
-        let recipe = if redo {
-            self.history.redo()
-        } else {
-            self.history.undo()
-        };
-        if let Some(recipe) = recipe {
-            self.active_preset_base = None;
-            self.develop_state.active_preset_id = None;
-            self.recipe.clone_from(recipe);
-            self.sidecar.active_recipe_mut().clone_from(recipe);
-            self.reset_tool();
-            self.gpu_dirty = true;
-            self.bump_compose_base_revision();
-            self.persist();
-        }
     }
 }

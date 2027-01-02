@@ -1,17 +1,18 @@
 //! Studio DAM left sidebar: Catalog scopes, Studio Tools, Summary, and shared sidebar chrome.
 
+use super::chrome::{primary_button, rail_frame, section_card};
 use super::quick_develop::render_batch_ai_denoise_controls;
 use super::sidebar_collections::{
     render_albums_section, render_keywords_section, render_people_section,
     render_publish_services_section, render_smart_collections_section,
 };
 use super::sidebar_folders::render_folders_section;
-use super::{COLOR_PICKED, COLOR_REJECTED, LibraryAction, LibraryViewState};
+use super::{COLOR_LOCK_AMBER, COLOR_PICKED, COLOR_REJECTED, LibraryAction, LibraryViewState};
+use crate::develop_panel::cards;
 use crate::i18n::tr;
 use crate::theme;
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Vec2,
 };
 use rawr_catalog::{Album, CatalogScope, KeywordNode, PersonRecord, SmartCollection};
 use std::path::{Path, PathBuf};
@@ -47,13 +48,7 @@ pub(super) fn sidebar_header(
         id,
         default_open,
     );
-    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 23.0), Sense::hover());
-    ui.painter().rect_filled(bar, 0, theme::BG_SECTION_HEADER);
-    ui.painter().hline(
-        bar.x_range(),
-        bar.bottom() - 0.5,
-        Stroke::new(1.0, theme::BORDER_HAIRLINE),
-    );
+    let (_, bar) = ui.allocate_space(Vec2::new(ui.available_width(), 22.0));
     let mut buttons = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(id)
@@ -67,31 +62,13 @@ pub(super) fn sidebar_header(
     }
     let mut label = bar;
     label.max.x = buttons.min_rect().left() - 3.0;
-    let response = ui.interact(label, id, Sense::click());
-    if response.clicked() {
+    if cards::disclosure(ui, id, label, title, state.is_open(), 11.5) {
         state.toggle(ui);
     }
     state.store(ui.ctx());
-    let ink = if response.hovered() {
-        Color32::WHITE
-    } else {
-        theme::TEXT_PRIMARY
-    };
-    let painter = ui.painter_at(label);
-    crate::widgets::paint_disclosure_triangle(
-        &painter,
-        label.left_center() + Vec2::new(10.0, 0.0),
-        8.0,
-        state.is_open(),
-        ink,
-    );
-    painter.text(
-        label.left_center() + Vec2::new(21.0, 0.0),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(10.5),
-        ink,
-    );
+    if state.is_open() {
+        cards::divider(ui, bar);
+    }
     state.is_open()
 }
 
@@ -123,26 +100,16 @@ pub fn render_studio_sidebar(
         .default_size(248.0)
         .size_range(200.0..=360.0)
         .resizable(true)
-        .frame(
-            egui::Frame::new()
-                .fill(theme::BG_PANEL)
-                .inner_margin(Margin::same(10))
-                .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE)),
-        )
+        .show_separator_line(false)
+        .frame(rail_frame())
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
             // Top primary actions: Import Photos & Open Folder
             let full_w = ui.available_width();
             if ui
-                .add(
-                    egui::Button::new(
-                        RichText::new(tr("Import Photos..."))
-                            .strong()
-                            .size(12.5)
-                            .color(Color32::WHITE),
-                    )
-                    .fill(theme::ACCENT_INDIGO)
-                    .stroke(Stroke::new(1.0, theme::ACCENT_INDIGO_HOVER))
-                    .min_size(Vec2::new(full_w, 28.0)),
+                .add_sized(
+                    [full_w, 28.0],
+                    primary_button(ui, tr("Import Photos..."), 12.0),
                 )
                 .on_hover_text(tr(
                     "Copy or move photos from an SD card or folder into your library",
@@ -151,11 +118,10 @@ pub fn render_studio_sidebar(
             {
                 action.open_import_dialog = true;
             }
-            ui.add_space(4.0);
             if ui
-                .add(
-                    egui::Button::new(RichText::new(tr("Open Folder...")).size(12.0))
-                        .min_size(Vec2::new(full_w, 25.0)),
+                .add_sized(
+                    [full_w, 25.0],
+                    egui::Button::new(RichText::new(tr("Open Folder...")).size(12.0)),
                 )
                 .on_hover_text(tr(
                     "Browse a photo folder directly on disk without importing",
@@ -165,143 +131,159 @@ pub fn render_studio_sidebar(
                 action.open_folder_dialog = true;
             }
 
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // Scrollable navigation sections: Catalog, Folders, Albums, Smart Albums, People, Keywords
-            let extra_denoise_h = if sidebar_state.batch_denoise_status.is_some() {
-                68.0
-            } else {
-                32.0
-            };
-            let scroll_max_h = (ui.available_height() - (278.0 + extra_denoise_h)).max(120.0);
-            ScrollArea::vertical()
-                .id_salt("rawr_dam_sidebar_scroll")
-                .max_height(scroll_max_h)
-                .auto_shrink([false, false])
+            // Keep the tools and export actions reachable even with many collections.
+            egui::Panel::bottom("rawr_library_tools")
+                .show_separator_line(false)
+                .frame(egui::Frame::new())
+                .default_size(270.0)
                 .show(ui, |ui| {
-                    if sidebar_header(ui, "rawr_sidebar_catalog", tr("CATALOG"), true, |_| false) {
-                        let all_active = matches!(active_scope, CatalogScope::AllPhotos);
-                        if sidebar_scope_row(ui, tr("All Photos"), all_indexed_count, all_active)
-                            .clicked()
-                        {
-                            action.set_scope = Some(CatalogScope::AllPhotos);
-                        }
-
-                        ui.add_space(2.0);
-                        let qc_active = matches!(active_scope, CatalogScope::QuickCollection);
-                        let qc_resp = sidebar_scope_row(
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.add_space(6.0);
+                    section_card(ui, |ui| {
+                        render_studio_tools(
                             ui,
-                            tr("Quick Collection (B)"),
-                            view_state.quick_collection_count,
-                            qc_active,
-                        );
-                        if qc_resp.clicked() {
-                            action.set_scope = Some(CatalogScope::QuickCollection);
-                        }
-                        qc_resp.context_menu(|ui| {
-                            if ui
-                                .add_enabled(
-                                    view_state.quick_collection_count > 0,
-                                    egui::Button::new(tr("Clear Quick Collection")),
-                                )
-                                .clicked()
-                            {
-                                action.clear_quick_collection = true;
-                                ui.close();
-                            }
-                        });
-                        if view_state.quick_collection_count > 0 {
-                            ui.horizontal(|ui| {
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(tr("Clear"))
-                                                    .size(10.0)
-                                                    .color(theme::TEXT_MUTED),
-                                            )
-                                            .small(),
-                                        )
-                                        .on_hover_text(tr("Clear all photos from Quick Collection"))
-                                        .clicked()
-                                    {
-                                        action.clear_quick_collection = true;
-                                    }
-                                });
-                            });
-                        }
-                    }
-                    ui.add_space(3.0);
-                    render_folders_section(
-                        ui,
-                        sidebar_state,
-                        active_scope,
-                        active_folder,
-                        subfolders,
-                        include_subfolders,
-                        &mut action,
-                    );
-                    ui.add_space(3.0);
-                    render_albums_section(ui, sidebar_state, active_scope, albums, &mut action);
-                    ui.add_space(3.0);
-                    render_smart_collections_section(
-                        ui,
-                        active_scope,
-                        smart_collections,
-                        &mut action,
-                    );
-                    ui.add_space(3.0);
-                    render_people_section(ui, active_scope, people, &mut action);
-                    ui.add_space(3.0);
-                    render_publish_services_section(
-                        ui,
-                        view_state,
-                        active_scope,
-                        selected_count,
-                        &mut action,
-                    );
-                    ui.add_space(3.0);
-                    render_keywords_section(ui, keyword_tree, &mut action);
+                            sidebar_state.batch_denoise_status.as_deref(),
+                            selected_count,
+                            &mut action,
+                        )
+                    });
+                    section_card(ui, |ui| {
+                        render_summary(
+                            ui,
+                            total_count,
+                            picked_count,
+                            rejected_count,
+                            selected_count,
+                            &mut action,
+                        )
+                    });
                 });
 
-            render_studio_tools_and_summary(
-                ui,
-                sidebar_state.batch_denoise_status.as_deref(),
-                total_count,
-                picked_count,
-                rejected_count,
-                selected_count,
-                &mut action,
-            );
+            ScrollArea::vertical()
+                .id_salt("rawr_dam_sidebar_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    section_card(ui, |ui| {
+                        if sidebar_header(ui, "rawr_sidebar_catalog", tr("CATALOG"), true, |_| {
+                            false
+                        }) {
+                            let all_active = matches!(active_scope, CatalogScope::AllPhotos);
+                            if sidebar_scope_row(
+                                ui,
+                                tr("All Photos"),
+                                all_indexed_count,
+                                all_active,
+                            )
+                            .clicked()
+                            {
+                                action.set_scope = Some(CatalogScope::AllPhotos);
+                            }
+
+                            ui.add_space(2.0);
+                            let qc_active = matches!(active_scope, CatalogScope::QuickCollection);
+                            let qc_resp = sidebar_scope_row(
+                                ui,
+                                tr("Quick Collection (B)"),
+                                view_state.quick_collection_count,
+                                qc_active,
+                            );
+                            if qc_resp.clicked() {
+                                action.set_scope = Some(CatalogScope::QuickCollection);
+                            }
+                            qc_resp.context_menu(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        view_state.quick_collection_count > 0,
+                                        egui::Button::new(tr("Clear Quick Collection")),
+                                    )
+                                    .clicked()
+                                {
+                                    action.clear_quick_collection = true;
+                                    ui.close();
+                                }
+                            });
+                            if view_state.quick_collection_count > 0 {
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(tr("Clear"))
+                                                            .size(10.0)
+                                                            .color(theme::TEXT_MUTED),
+                                                    )
+                                                    .small(),
+                                                )
+                                                .on_hover_text(tr(
+                                                    "Clear all photos from Quick Collection",
+                                                ))
+                                                .clicked()
+                                            {
+                                                action.clear_quick_collection = true;
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                    });
+                    section_card(ui, |ui| {
+                        render_folders_section(
+                            ui,
+                            sidebar_state,
+                            active_scope,
+                            active_folder,
+                            subfolders,
+                            include_subfolders,
+                            &mut action,
+                        )
+                    });
+                    section_card(ui, |ui| {
+                        render_albums_section(ui, sidebar_state, active_scope, albums, &mut action)
+                    });
+                    section_card(ui, |ui| {
+                        render_smart_collections_section(
+                            ui,
+                            active_scope,
+                            smart_collections,
+                            &mut action,
+                        )
+                    });
+                    section_card(ui, |ui| {
+                        render_people_section(ui, active_scope, people, &mut action)
+                    });
+                    section_card(ui, |ui| {
+                        render_publish_services_section(
+                            ui,
+                            view_state,
+                            active_scope,
+                            selected_count,
+                            &mut action,
+                        )
+                    });
+                    section_card(ui, |ui| {
+                        render_keywords_section(ui, keyword_tree, &mut action)
+                    });
+                });
         });
 
     action
 }
 
-fn render_studio_tools_and_summary(
+fn render_studio_tools(
     ui: &mut egui::Ui,
     batch_denoise_status: Option<&str>,
-    total_count: usize,
-    picked_count: usize,
-    rejected_count: usize,
     selected_count: usize,
     action: &mut LibraryAction,
 ) {
-    // -- STUDIO TOOLS -------------------------------------------------
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
-
-    ui.label(
-        RichText::new(tr("STUDIO TOOLS"))
-            .size(10.5)
-            .strong()
-            .color(theme::TEXT_MUTED),
-    );
-    ui.add_space(4.0);
-
+    if !sidebar_header(ui, "rawr_sidebar_tools", tr("STUDIO TOOLS"), true, |_| {
+        false
+    }) {
+        return;
+    }
     let tools_gap = 4.0;
     let tool_w = ((ui.available_width() - tools_gap) * 0.5).max(74.0);
     let tool_size = Vec2::new(tool_w, 22.0);
@@ -383,53 +365,38 @@ fn render_studio_tools_and_summary(
 
     ui.add_space(4.0);
     render_batch_ai_denoise_controls(ui, selected_count, batch_denoise_status, action);
+}
 
-    // -- SUMMARY & BATCH EXPORT ---------------------------------------
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
-
-    ui.label(
-        RichText::new(tr("SUMMARY"))
-            .size(10.5)
-            .strong()
-            .color(theme::TEXT_MUTED),
-    );
-    ui.add_space(4.0);
-
-    let unflagged = total_count.saturating_sub(picked_count + rejected_count);
-    egui::Frame::new()
-        .fill(theme::BG_CANVAS)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(8))
-        .stroke(Stroke::new(1.0, theme::BORDER_HAIRLINE))
-        .show(ui, |ui| {
-            summary_row(ui, tr("Total Photos"), total_count, theme::TEXT_PRIMARY);
-            summary_row(ui, tr("Picked"), picked_count, COLOR_PICKED);
-            summary_row(ui, tr("Rejected"), rejected_count, COLOR_REJECTED);
-            summary_row(ui, tr("Unflagged"), unflagged, theme::TEXT_MUTED);
-        });
-
-    ui.add_space(8.0);
-    if selected_count > 1 {
-        if ui
-            .add(
-                egui::Button::new(tr_format!("Export Selected ({0})...", selected_count))
-                    .min_size(Vec2::new(ui.available_width(), 28.0)),
-            )
-            .clicked()
-        {
+fn render_summary(
+    ui: &mut egui::Ui,
+    total_count: usize,
+    picked_count: usize,
+    rejected_count: usize,
+    selected_count: usize,
+    action: &mut LibraryAction,
+) {
+    if sidebar_header(ui, "rawr_sidebar_summary", tr("SUMMARY"), true, |_| false) {
+        let unflagged = total_count.saturating_sub(picked_count + rejected_count);
+        summary_row(ui, tr("Total Photos"), total_count, theme::TEXT_PRIMARY);
+        summary_row(ui, tr("Picked"), picked_count, COLOR_PICKED);
+        summary_row(ui, tr("Rejected"), rejected_count, COLOR_REJECTED);
+        summary_row(ui, tr("Unflagged"), unflagged, theme::TEXT_MUTED);
+        ui.add_space(3.0);
+    }
+    let label = if selected_count > 1 {
+        tr_format!("Export Selected ({0})...", selected_count)
+    } else {
+        tr("Batch Export Filtered...").to_owned()
+    };
+    let export = ui.add_enabled_ui(selected_count > 1 || total_count > 0, |ui| {
+        ui.add_sized([ui.available_width(), 26.0], egui::Button::new(label))
+    });
+    if export.inner.clicked() {
+        if selected_count > 1 {
             action.batch_export_selected = true;
+        } else {
+            action.batch_export_filtered = true;
         }
-    } else if ui
-        .add_enabled(
-            total_count > 0,
-            egui::Button::new(tr("Batch Export Filtered..."))
-                .min_size(Vec2::new(ui.available_width(), 28.0)),
-        )
-        .clicked()
-    {
-        action.batch_export_filtered = true;
     }
 }
 
@@ -439,78 +406,94 @@ pub(super) fn sidebar_scope_row(
     count: usize,
     active: bool,
 ) -> egui::Response {
-    let desired = Vec2::new(ui.available_width(), 24.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    scope_row(ui, label, active, Some(count), 0, None).on_hover_text(format!("{label} ({count})"))
+}
 
-    if ui.is_rect_visible(rect) {
-        let painter = ui.painter();
-        let bg = if active {
-            Color32::from_gray(68)
-        } else if response.hovered() {
-            theme::BG_SURFACE
-        } else {
-            Color32::TRANSPARENT
-        };
-        let stroke = if active {
-            Stroke::new(1.0, theme::BORDER_SUBTLE)
-        } else {
-            Stroke::NONE
-        };
-        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-            painter.rect(rect, CornerRadius::same(2), bg, stroke, StrokeKind::Inside);
-        }
-
-        // Right-aligned count pill
-        let count_str = count.to_string();
-        let pill_w = (count_str.len() as f32 * 6.5 + 12.0).max(24.0);
-        let pill_rect = Rect::from_min_max(
-            Pos2::new(rect.right() - pill_w - 5.0, rect.top() + 4.0),
-            Pos2::new(rect.right() - 5.0, rect.bottom() - 4.0),
-        );
-        painter.rect_filled(
-            pill_rect,
-            CornerRadius::same(2),
-            if active {
-                theme::BG_SELECTED_ROW
-            } else {
-                theme::BG_CONTROL
-            },
-        );
-        painter.text(
-            pill_rect.center(),
-            Align2::CENTER_CENTER,
-            &count_str,
-            FontId::monospace(10.0),
-            if active {
-                theme::TEXT_ON_SELECTED
-            } else {
-                theme::TEXT_MUTED
-            },
-        );
-
-        // Truncated left label
-        let text_max_w = (pill_rect.left() - rect.left() - 14.0).max(24.0);
-        let text_color = if active {
-            Color32::WHITE
-        } else {
-            theme::TEXT_PRIMARY
-        };
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            label.to_owned(),
-            FontId::proportional(11.8),
-            text_color,
-        );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(text_max_w);
-        let galley = painter.layout_job(job);
-        let text_y = rect.center().y - galley.size().y * 0.5;
-        painter.galley(Pos2::new(rect.left() + 8.0, text_y), galley, text_color);
+/// All catalog scopes share one selection treatment. Reserve the right edge for
+/// counts before laying out long folder, collection or publish service names.
+pub(super) fn scope_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    count: Option<usize>,
+    pending: usize,
+    detail: Option<&str>,
+) -> egui::Response {
+    let height = if detail.is_some() { 38.0 } else { 24.0 };
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return response;
     }
 
-    response.on_hover_text(format!("{label} ({count})"))
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, CornerRadius::same(4), theme::ACCENT_COPPER_SOFT);
+        let accent = Rect::from_min_size(
+            rect.left_top() + Vec2::new(0.0, 3.0),
+            Vec2::new(2.5, rect.height() - 6.0),
+        );
+        painter.rect_filled(accent, 1, theme::ACCENT_COPPER);
+    } else if response.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(4), theme::BG_CARD_ELEVATED);
+    }
+
+    let ink = if active {
+        theme::ACCENT_COPPER_TEXT
+    } else {
+        theme::TEXT_PRIMARY
+    };
+    let mut text = rect.shrink2(Vec2::new(8.0, 0.0));
+    if let Some(count) = count {
+        let mut badge = |value: String, bg, color| {
+            let width = (value.len() as f32 * 6.5 + 10.0).max(22.0);
+            let pill = Rect::from_center_size(
+                Pos2::new(text.right() - width * 0.5, text.center().y),
+                Vec2::new(width, 16.0),
+            );
+            painter.rect_filled(pill, 8, bg);
+            painter.text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                value,
+                FontId::monospace(10.0),
+                color,
+            );
+            text.max.x = pill.left() - 5.0;
+        };
+        badge(
+            count.to_string(),
+            theme::BG_DEEP,
+            if active { ink } else { theme::TEXT_MUTED },
+        );
+        if pending > 0 {
+            badge(
+                format!("{pending}!"),
+                COLOR_LOCK_AMBER,
+                theme::TEXT_ON_COPPER,
+            );
+        }
+    }
+    if let Some(detail) = detail {
+        let bottom = text.with_min_y(text.center().y - 1.0);
+        text.max.y = text.center().y + 1.0;
+        crate::widgets::paint_label(
+            painter,
+            bottom,
+            Align2::LEFT_CENTER,
+            detail,
+            10.0,
+            theme::TEXT_MUTED,
+        );
+    }
+    if text.width() > 0.0 {
+        crate::widgets::paint_label(painter, text, Align2::LEFT_CENTER, label, 11.8, ink);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn summary_row(ui: &mut egui::Ui, label: &str, count: usize, value_color: Color32) {
-    let row_size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+    let row_size = Vec2::new(ui.available_width(), 16.0);
     ui.allocate_ui_with_layout(row_size, egui::Layout::right_to_left(Align::Center), |ui| {
         ui.label(
             RichText::new(count.to_string())

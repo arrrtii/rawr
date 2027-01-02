@@ -302,6 +302,36 @@ impl PipelineLayouts {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
                 // binding 10: lens_blur_depth_tex (R8Unorm depth map for AI Lens Blur)
                 wgpu::BindGroupLayoutEntry {
                     binding: 10,
@@ -557,11 +587,14 @@ impl RawrGpuPipeline {
         lut3d_view: &wgpu::TextureView,
         linear_sampler: &wgpu::Sampler,
         develop_uniform_buf: &wgpu::Buffer,
+        color_anchor_buf: &wgpu::Buffer,
         mask_adjs_buf: &wgpu::Buffer,
         sub_masks_buf: &wgpu::Buffer,
         out_view: &wgpu::TextureView,
         ai_masks_view: &wgpu::TextureView,
+        strands_view: &wgpu::TextureView,
         lens_blur_depth_view: &wgpu::TextureView,
+        relight_depth_view: &wgpu::TextureView,
         label: &str,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -609,8 +642,20 @@ impl RawrGpuPipeline {
                     resource: wgpu::BindingResource::TextureView(ai_masks_view),
                 },
                 wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(strands_view),
+                },
+                wgpu::BindGroupEntry {
                     binding: 10,
                     resource: wgpu::BindingResource::TextureView(lens_blur_depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(relight_depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: color_anchor_buf.as_entire_binding(),
                 },
             ],
         })

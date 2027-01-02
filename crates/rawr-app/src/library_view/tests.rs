@@ -8,7 +8,7 @@ use super::{
     render_studio_sidebar, render_survey_view,
 };
 use crate::theme;
-use egui::{Color32, Pos2, Rect, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 use rawr_catalog::{
     Album, CatalogEntry, CatalogFilter, CatalogScope, ExifFacets, PersonRecord, PublishItemStatus,
     PublishServiceRecord, SmartCollection, ThumbnailCache, ThumbnailRgba,
@@ -274,11 +274,13 @@ fn filmstrip_header_fits_and_controls_work_at_both_widths() {
         };
         let (shapes, _) = frame(&mut filter, None);
         let mut labels: Vec<(&str, Rect)> = Vec::new();
-        let mut mats = Vec::new();
+        let mut tiles = Vec::new();
+        let mut display = None;
+        let mut halo = None;
         let mut colors = Vec::new();
         for shape in &shapes {
             match &shape.shape {
-                egui::Shape::Text(t) if t.pos.y < size.y - 96.0 => {
+                egui::Shape::Text(t) if t.pos.y < size.y - 92.0 => {
                     let rect = t.galley.rect.translate(t.pos.to_vec2());
                     let label = t.galley.text();
                     assert!(
@@ -295,27 +297,43 @@ fn filmstrip_header_fits_and_controls_work_at_both_widths() {
                     labels.push((label, rect));
                 }
                 egui::Shape::Rect(r) if r.rect.size() == Vec2::new(104.0, 84.0) => {
-                    mats.push(r.fill)
+                    assert_eq!(r.corner_radius, CornerRadius::same(5));
+                    assert_eq!(r.fill, theme::BG_DEEP);
+                    tiles.push(r);
                 }
-                egui::Shape::Rect(r) if r.rect.size() == Vec2::splat(8.0) => {
+                egui::Shape::Rect(r) if r.rect.size() == Vec2::new(34.0, 20.0) => {
+                    assert!(display.replace(r.rect.center()).is_none());
+                }
+                egui::Shape::Rect(r)
+                    if r.fill == Color32::from_rgba_unmultiplied(224, 138, 60, 55) =>
+                {
+                    halo = Some(r.rect);
+                }
+                egui::Shape::Rect(r)
+                    if r.rect.size() == Vec2::splat(10.0) && r.rect.top() < size.y - 92.0 =>
+                {
+                    assert_eq!(r.corner_radius, CornerRadius::same(3));
                     colors.push(r.rect.center())
                 }
                 _ => {}
             }
         }
-        assert_eq!(mats.len(), 3);
-        assert_eq!(mats[0], Color32::from_gray(138));
-        assert_eq!(mats[1], theme::SLIDE_MAT_ACTIVE);
-        assert_ne!(mats[2], theme::SLIDE_MAT_IDLE);
-        assert_eq!(colors.len(), 5);
-        assert!(
-            labels
-                .iter()
-                .any(|(s, _)| s.contains("2 of 3 photos / 2 selected"))
+        assert_eq!(tiles.len(), 3);
+        assert_eq!(
+            tiles[0].stroke,
+            Stroke::new(1.5, theme::ACCENT_COPPER_HOVER.gamma_multiply(0.55))
         );
+        assert_eq!(tiles[1].stroke, Stroke::new(2.0, theme::ACCENT_COPPER));
+        assert_eq!(halo, Some(tiles[1].rect.expand(1.5)));
+        assert_eq!(tiles[2].stroke, Stroke::new(1.0, theme::BORDER_HAIRLINE));
+        let [r, g, b] = ColorLabel::Red.rgb();
+        assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c)
+            if tiles[2].rect.contains(c.center) && c.radius == 3.0 && c.fill == Color32::from_rgb(r,g,b))));
+        assert_eq!(colors.len(), 5);
+        assert!(labels.iter().any(|(s, _)| s.contains("·  2 of 3  ·")));
         let center = |s: &str| labels.iter().find(|(t, _)| *t == s).unwrap().1.center();
         assert!(
-            frame(&mut filter, Some(center("2")))
+            frame(&mut filter, Some(display.expect("dual display button")))
                 .1
                 .toggle_secondary_window
         );
@@ -348,7 +366,7 @@ fn filmstrip_header_fits_and_controls_work_at_both_widths() {
 }
 
 #[test]
-fn small_grid_mount_keeps_long_title_and_badges_separate() {
+fn small_grid_card_keeps_long_title_and_badges_separate() {
     let mut entries = filmstrip_test_entries();
     let entry = &mut entries[0];
     entry.file_name = "long_camera_filename_".repeat(30);
@@ -398,13 +416,31 @@ fn small_grid_mount_keeps_long_title_and_badges_separate() {
             .iter()
             .find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(r)
-                    if r.fill == Color32::from_gray(184) && r.rect.width() >= width =>
+                    if r.fill == Color32::from_rgb(38, 33, 29)
+                        && r.corner_radius == CornerRadius::same(6)
+                        && r.stroke == Stroke::new(2.0, theme::ACCENT_COPPER)
+                        && r.rect.width() >= width =>
                 {
                     Some(r.rect)
                 }
                 _ => None,
             })
-            .expect("active grid mount");
+            .expect("active grid card");
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+            if r.fill == theme::BG_CARD_ELEVATED && r.corner_radius == CornerRadius::same(6)
+            && r.stroke == Stroke::new(1.5, theme::ACCENT_COPPER.gamma_multiply(0.65))))
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Circle(c)
+            if card.contains(c.center) && c.radius == 7.5 && c.fill == theme::ACCENT_COPPER))
+        );
         let mut labels = HashMap::new();
         for shape in &output.shapes {
             if let egui::Shape::Text(t) = &shape.shape {
@@ -631,63 +667,76 @@ fn dam_panels_and_survey_render_cleanly_headless() {
         ..Default::default()
     };
 
-    // Frame 1: Full DAM Library layout (sidebar + filter bar + metadata panel + multi-select grid)
-    ctx.run_ui(raw_input.clone(), |ui| {
-        let _ = render_studio_sidebar(
-            ui,
-            &mut sidebar_state,
-            &mut view_state,
-            &scope,
-            Some(folder.as_path()),
-            &subfolders,
-            false,
-            4,
-            &albums,
-            &smart_collections,
-            &[],
-            &[],
-            entries.len(),
-            1,
-            1,
-            selected.len(),
-        );
-        let _ = render_dam_filter_bar(
-            ui,
-            &mut filter,
-            &facets,
-            &mut view_state,
-            entries.len(),
-            selected.len(),
-            true,
-        );
-        let _ = render_library_right_panel(
-            ui,
-            &mut meta_state,
-            &mut view_state,
-            Some(&entries[0]),
-            &albums,
-            &[1],
-            &[],
-            selected.len(),
-        );
-        let _ = render_dam_grid(
-            ui,
-            &entries,
-            Some(entries[0].path.as_path()),
-            &selected,
-            &scope,
-            &albums,
-            &mut view_state,
-            &mut thumb_size,
-            &mut thumbs,
-            &cache,
-            true,
-        );
-    })
-    .textures_delta
-    .clear();
+    theme::apply_darkroom_theme(&ctx);
+    crate::i18n::install_fonts(&ctx, "en");
+    // Match the real panel order and let egui settle wrapped controls and scrolling.
+    for size in [Vec2::new(1024.0, 700.0), Vec2::new(1440.0, 900.0)] {
+        let mut frame = || {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let _ = render_dam_filter_bar(
+                    ui,
+                    &mut filter,
+                    &facets,
+                    &mut view_state,
+                    entries.len(),
+                    selected.len(),
+                    true,
+                );
+                let _ = render_studio_sidebar(
+                    ui,
+                    &mut sidebar_state,
+                    &mut view_state,
+                    &scope,
+                    Some(folder.as_path()),
+                    &subfolders,
+                    false,
+                    4,
+                    &albums,
+                    &smart_collections,
+                    &[],
+                    &[],
+                    entries.len(),
+                    1,
+                    1,
+                    selected.len(),
+                );
+                let _ = render_library_right_panel(
+                    ui,
+                    &mut meta_state,
+                    &mut view_state,
+                    Some(&entries[0]),
+                    &albums,
+                    &[1],
+                    &[],
+                    selected.len(),
+                );
+                let _ = render_dam_grid(
+                    ui,
+                    &entries,
+                    Some(entries[0].path.as_path()),
+                    &selected,
+                    &scope,
+                    &albums,
+                    &mut view_state,
+                    &mut thumb_size,
+                    &mut thumbs,
+                    &cache,
+                    true,
+                );
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        frame();
+        let shapes = frame();
+        assert_library_chrome(&shapes);
+    }
 
-    // Frame 2: Survey Mode with 4 candidates
+    // Survey Mode with 4 candidates
     ctx.run_ui(raw_input, |ui| {
         let _ = render_survey_view(
             ui,
@@ -701,6 +750,82 @@ fn dam_panels_and_survey_render_cleanly_headless() {
     .clear();
 
     let _ = std::fs::remove_dir_all(&temp_cache);
+}
+
+fn assert_library_chrome(shapes: &[egui::epaint::ClippedShape]) {
+    let mut labels = Vec::new();
+    let mut buttons = HashSet::new();
+    let mut cards = Vec::new();
+    let mut scope = None;
+    for shape in shapes {
+        match &shape.shape {
+            egui::Shape::Rect(r)
+                if r.fill == theme::BG_CARD && r.corner_radius == CornerRadius::same(6) =>
+            {
+                assert_eq!(r.stroke, Stroke::new(1.0, theme::BORDER_HAIRLINE));
+                cards.push(r.rect);
+            }
+            egui::Shape::Rect(r) if r.fill == theme::ACCENT_COPPER && r.rect.width() == 2.5 => {
+                assert!(scope.replace(r.rect).is_none());
+            }
+            egui::Shape::Text(t) => {
+                let rect = t.galley.rect.translate(t.pos.to_vec2());
+                let label = t.galley.text();
+                if label.is_empty() || !rect.intersects(shape.clip_rect) {
+                    continue;
+                }
+                assert!(
+                    rect.left() >= shape.clip_rect.left() - 1.0
+                        && rect.right() <= shape.clip_rect.right() + 1.0,
+                    "{label:?} at {rect:?} clipped by {:?}",
+                    shape.clip_rect
+                );
+                for &(other, title) in &labels {
+                    assert!(
+                        !rect.shrink(1.0).intersects(other),
+                        "{label:?} at {rect:?} overlaps {title:?} at {other:?}"
+                    );
+                }
+                labels.push((rect.shrink(1.0), label));
+                if matches!(
+                    label,
+                    "Auto Tone" | "Import Photos..." | "Batch AI Denoise (2)" | "Export..."
+                ) {
+                    let style = &t.galley.job.sections[0].format;
+                    assert_eq!(style.color, theme::TEXT_ON_COPPER, "{label}");
+                    assert!(matches!(style.font_id.family, egui::FontFamily::Name(_)));
+                    assert!(!t.galley.elided);
+                    buttons.insert(label);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(buttons.len(), 4);
+    let bounds = |name| {
+        labels
+            .iter()
+            .find(|(_, label)| *label == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+            .0
+    };
+    for name in [
+        "CATALOG",
+        "FOLDERS",
+        "STUDIO TOOLS",
+        "SUMMARY",
+        "QUICK DEVELOP",
+        "METADATA & KEYWORDS",
+    ] {
+        assert!(
+            cards.iter().any(|card| card.contains_rect(bounds(name))),
+            "missing card for {name}"
+        );
+    }
+    assert!(shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+        if r.fill == theme::ACCENT_COPPER_SOFT && r.corner_radius == CornerRadius::same(4)
+        && r.rect.contains_rect(scope.expect("active scope bar")) && r.rect.contains_rect(bounds("shoot")))));
+    assert!(bounds("Export...").bottom() < bounds("EXIF").top());
 }
 
 #[test]

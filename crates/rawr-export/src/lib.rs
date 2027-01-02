@@ -18,6 +18,9 @@ mod containers;
 pub mod dng;
 pub mod hdr;
 mod metadata;
+pub mod multi_crop;
+#[cfg(test)]
+mod multi_crop_tests;
 pub mod pdf;
 mod planning;
 mod presets;
@@ -42,6 +45,14 @@ pub use hdr::{encode_tiff16_pq_hdr, encode_ultrahdr_gainmap_jpeg};
 pub use metadata::{
     ExportSourceMetadata, build_exif_payload, build_xmp_packet, extract_source_exif_bytes,
 };
+pub use multi_crop::{
+    CropRectPx, MULTI_CROP_MAX_ZOOM, MULTI_CROP_MIN_ZOOM, MultiCropAnchorMode, MultiCropOverride,
+    MultiCropPhotoOverride, MultiCropPlan, MultiCropVariant, SmartFocalAnalysis,
+    analyze_focal_from_rgba8, analyze_focal_from_rgba16_srgb, combine_focal_cues,
+    crop_rendered_image_buffer, crop_uv_to_px, format_aspect_label, format_aspect_tag,
+    multi_crop_photo_key, resolve_linked_focal_uv, resolve_variant_crop_px,
+    resolve_variant_crop_uv, sanitize_crop_tag,
+};
 pub use pdf::{
     PdfPageImage, build_multipage_pdf, write_multipage_pdf, write_multipage_pdf_checked,
 };
@@ -49,7 +60,8 @@ pub use planning::{
     ExportDestinationInput, OutputOverwritePolicy, PublishDestinationInput,
     paths_refer_to_same_file, plan_batch_export_paths, plan_batch_export_paths_with_reserved,
     plan_publish_service_paths, try_plan_batch_export_paths,
-    try_plan_batch_export_paths_with_reserved, try_plan_publish_service_paths,
+    try_plan_batch_export_paths_with_reserved, try_plan_multi_crop_export_paths,
+    try_plan_multi_crop_export_paths_with_reserved, try_plan_publish_service_paths,
 };
 pub use presets::{
     ExportPreset, all_export_presets, builtin_export_presets, delete_export_preset,
@@ -61,7 +73,10 @@ pub use psd::{
     read_psd_multilayer_rgba8, write_psd_multilayer_rgba8, write_psd_multilayer_rgba8_checked,
     write_psd_rgb16, write_psd_rgb16_checked,
 };
-pub use template::{render_filename_template, render_filename_template_with_date};
+pub use template::{
+    render_filename_template, render_filename_template_with_date,
+    render_multi_crop_filename_template, render_multi_crop_filename_template_with_date,
+};
 pub use watermark::{WatermarkMode, WatermarkPosition, WatermarkSettings, apply_watermark_rgba16};
 pub use web_gallery::{
     WebGalleryOptions, WebGalleryPhoto, WebGalleryTheme, export_html_web_gallery,

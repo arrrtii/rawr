@@ -57,6 +57,8 @@ fn headless_gpu_raster_ai_mask_brightens_masked_region() {
         inverted: false,
         opacity: 1.0,
         sub_masks: vec![SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Sky".to_owned(),
             width: mw,
             height: mh,
@@ -137,6 +139,8 @@ fn headless_gpu_raster_mask_localized_edit_invalidates_cache_and_feather_expand_
         raster_feather: 0.0,
         raster_expand: 0.0,
         sub_masks: vec![SubMask::Raster {
+            subject_edges: None,
+            depth_selection: None,
             label: "Edit".to_owned(),
             width: RASTER_MASK_DIM,
             height: RASTER_MASK_DIM,
@@ -255,6 +259,8 @@ fn headless_gpu_raster_mask_refine_expand_contract_and_feather() {
             id: "ai_refine".to_owned(),
             name: "AI Refine".to_owned(),
             sub_masks: vec![SubMask::Raster {
+                subject_edges: None,
+                depth_selection: None,
                 label: "Subject".to_owned(),
                 width: 256,
                 height: 256,
@@ -484,6 +490,8 @@ fn headless_gpu_local_skin_smooth_and_texture_reduce_blemish_while_preserving_un
             enabled: true,
             opacity: 1.0,
             sub_masks: vec![SubMask::Raster {
+                subject_edges: None,
+                depth_selection: None,
                 label: "Face Skin".to_owned(),
                 width: 64,
                 height: 64,
@@ -553,6 +561,8 @@ fn headless_gpu_local_skin_smooth_and_texture_reduce_blemish_while_preserving_un
             enabled: true,
             opacity: 1.0,
             sub_masks: vec![SubMask::Raster {
+                subject_edges: None,
+                depth_selection: None,
                 label: "Full".to_owned(),
                 width: 64,
                 height: 64,
@@ -585,4 +595,289 @@ fn headless_gpu_local_skin_smooth_and_texture_reduce_blemish_while_preserving_un
         tone_brow[1] < base_brow[1],
         "negative local blacks + positive dehaze should deepen dark pixels: base={base_brow:?} after={tone_brow:?}"
     );
+}
+
+#[test]
+fn depth_pin_filters_the_cached_map_before_spatial_refinement_and_inversion() {
+    use rawr_core::{AiMaskSource, DepthSelection};
+    let Some(mut gpu) = require_headless_gpu() else {
+        return;
+    };
+    let img = make_synthetic_linear_image(192, 96, |_, _| [0.18; 3]);
+    let overlay = OverlayOptions::default();
+    let mut recipe = EditRecipe::default();
+    recipe.masks.push(LocalMask {
+        sub_masks: vec![SubMask::Raster {
+            label: "AI Depth".into(),
+            width: 6,
+            height: 1,
+            alpha_r8: vec![0, 64, 128, 160, 255, 128],
+            source: Some(AiMaskSource::Target {
+                target_id: "depth".into(),
+            }),
+            op: MaskCombineOp::Add,
+            subject_edges: None,
+            depth_selection: None,
+        }],
+        adjustments: LocalAdjustments {
+            exposure: 2.,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    gpu.pipeline
+        .load_decoded_image(&gpu.device, &gpu.queue, &img, &recipe, overlay);
+    let mut render = |recipe: &mut EditRecipe, selection| {
+        let SubMask::Raster {
+            depth_selection, ..
+        } = &mut recipe.masks[0].sub_masks[0]
+        else {
+            unreachable!()
+        };
+        *depth_selection = selection;
+        gpu.pipeline
+            .update_develop(&gpu.device, &gpu.queue, recipe, overlay);
+        gpu.pipeline.poll_histogram(&gpu.device, true);
+        assert_eq!(gpu.pipeline.raster_mask_upload_count(), 1);
+        let (w, _, pixels) = gpu
+            .pipeline
+            .readback_after_rgba16_srgb(&gpu.device, &gpu.queue)
+            .unwrap();
+        [16, 48, 80, 112, 144, 176].map(|x| pixels[(48 * w as usize + x) * 4 + 1])
+    };
+    let original = render(&mut recipe, None);
+    assert!(original[0] < original[2] && original[2] < original[4]);
+    let mut pin = DepthSelection {
+        point: [80.5 / 192., 0.5],
+        range: 0.035,
+        falloff: 0.,
+    };
+    let middle = render(&mut recipe, Some(pin));
+    assert!(
+        middle[2] > middle[0] + 5000 && middle[5] > middle[3] + 5000,
+        "{middle:?}"
+    );
+    pin.falloff = 0.16;
+    let soft = render(&mut recipe, Some(pin));
+    assert!(
+        soft[3] > soft[4] + 1000 && soft[3] + 1000 < soft[2],
+        "{soft:?}"
+    );
+    pin.range = 0.15;
+    pin.falloff = 0.;
+    let wider = render(&mut recipe, Some(pin));
+    assert!(wider[3] > soft[3] + 1000);
+    pin.point[0] = 16.5 / 192.;
+    recipe.masks[0].raster_expand = 0.12;
+    recipe.masks[0].raster_feather = 0.1;
+    let near_zero = render(&mut recipe, Some(pin));
+    assert!(near_zero[0] > near_zero[2] + 5000);
+    recipe.masks[0].set_submask_inverted(0, true);
+    let inverted = render(&mut recipe, Some(pin));
+    assert!(inverted[0] + 5000 < inverted[2]);
+    recipe.masks[0].set_submask_inverted(0, false);
+    recipe.masks[0].raster_expand = 0.;
+    recipe.masks[0].raster_feather = 0.;
+    assert_eq!(render(&mut recipe, None), original);
+}
+
+#[test]
+fn subject_refinement_recovers_strands_without_flooding_the_background() {
+    use rawr_core::{AiMaskSource, BrushDab, SubjectEdges, SubjectMatte};
+    let Some(mut gpu) = require_headless_gpu() else {
+        return;
+    };
+    let img = make_synthetic_linear_image(256, 128, |x, y| {
+        if y >= 80 && x < 128 {
+            // A soft whisker on grey, only 14 sRGB levels above the background.
+            let value = [146., 142., 136., 133., 132.][y.abs_diff(96).min(4) as usize];
+            [((value / 255.0_f32 + 0.055) / 1.055).powf(2.4); 3]
+        } else if x >= 128 || (y == 64 && x >= 40) {
+            [0.24; 3]
+        } else {
+            [0.03; 3]
+        }
+    });
+    let overlay = OverlayOptions::default();
+    let mut recipe = EditRecipe::default();
+    recipe.masks.push(LocalMask {
+        sub_masks: vec![SubMask::Raster {
+            source: Some(AiMaskSource::Target {
+                target_id: "subject".into(),
+            }),
+            label: "Subject".into(),
+            width: 256,
+            height: 1,
+            alpha_r8: (0..256).map(|i| if i >= 128 { 255 } else { 0 }).collect(),
+            depth_selection: None,
+            subject_edges: None,
+            op: MaskCombineOp::Add,
+        }],
+        adjustments: LocalAdjustments {
+            exposure: 1.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    gpu.pipeline
+        .load_decoded_image(&gpu.device, &gpu.queue, &img, &recipe, overlay);
+    let mut render = |edges: Option<SubjectEdges>| {
+        let SubMask::Raster { subject_edges, .. } = &mut recipe.masks[0].sub_masks[0] else {
+            unreachable!()
+        };
+        *subject_edges = edges.map(Box::new);
+        gpu.pipeline
+            .update_develop(&gpu.device, &gpu.queue, &recipe, overlay);
+        gpu.pipeline.poll_histogram(&gpu.device, true);
+        let (w, _, buf) = gpu
+            .pipeline
+            .readback_after_rgba16_srgb(&gpu.device, &gpu.queue)
+            .unwrap();
+        [
+            (124, 64),
+            (124, 58),
+            (72, 64),
+            (72, 58),
+            (191, 64),
+            (72, 96),
+            (72, 103),
+        ]
+        .map(|(x, y)| buf[(y * w as usize + x) * 4 + 1])
+    };
+    let base = render(None);
+    let mut e = SubjectEdges::default();
+    e.settings.radius = 0.07;
+    let auto = render(Some(e.clone()));
+    assert!(auto[0] > base[0] + 3000, "auto={auto:?} base={base:?}");
+    assert_eq!(auto[1], base[1]);
+    assert_eq!(auto[2], base[2]);
+    assert_eq!(auto[4], base[4]);
+    e.settings.strokes = vec![
+        BrushDab {
+            pos: [72.5 / 256., 64.5 / 128.],
+            radius: 0.1,
+            flow: 1.,
+            feather: 0.3
+        };
+        16
+    ];
+    e.settings.strokes.push(BrushDab {
+        pos: [72.5 / 256., 96.5 / 128.],
+        radius: 0.1,
+        flow: 1.,
+        feather: 0.3,
+    });
+    let painted = render(Some(e.clone()));
+    assert!(painted[2] > auto[2] + 3000, "painted={painted:?}");
+    assert_eq!(painted[3], base[3]);
+    assert!(
+        painted[5] > base[5] + 1500,
+        "painted={painted:?} base={base:?}"
+    );
+    assert_eq!(painted[6], base[6]);
+    e.settings.strokes.clear();
+    e.settings.recovery = 0.;
+    let mut pixels = vec![0; 2048 * 128];
+    pixels[64 * 2048 + 72 * 8 + 3..64 * 2048 + 72 * 8 + 5].fill(255);
+    e.matte = SubjectMatte::new(2048, 128, pixels);
+    let ai = render(Some(e.clone()));
+    assert!(ai[2] > base[2] + 3000);
+    e.settings.contrast = 0.6;
+    assert_eq!(ai, render(Some(e)));
+    assert_eq!(base, render(None));
+    assert_eq!(gpu.pipeline.raster_mask_upload_count(), 3);
+}
+
+#[test]
+fn subject_edge_controls_preserve_interiors_and_remove_fringe_colour() {
+    use rawr_core::{AiMaskSource, SubjectEdges, SubjectSettings};
+    let Some(mut gpu) = require_headless_gpu() else {
+        return;
+    };
+    let img = make_synthetic_linear_image(160, 96, |x, _| {
+        if x >= 82 {
+            [0.26, 0.07, 0.07]
+        } else if x >= 78 {
+            [0.14, 0.07, 0.14]
+        } else {
+            [0.07, 0.07, 0.26]
+        }
+    });
+    let mut recipe = EditRecipe::default();
+    recipe.masks.push(LocalMask {
+        sub_masks: vec![SubMask::Raster {
+            label: "Subject".into(),
+            width: 160,
+            height: 1,
+            alpha_r8: (0..160)
+                .map(|x| match x {
+                    0..=77 => 0,
+                    78..=79 => 75,
+                    80..=81 => 180,
+                    _ => 255,
+                })
+                .collect(),
+            subject_edges: Some(Box::default()),
+            depth_selection: None,
+            op: MaskCombineOp::Add,
+            source: Some(AiMaskSource::Target {
+                target_id: "subject".into(),
+            }),
+        }],
+        adjustments: LocalAdjustments {
+            exposure: 1.,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let overlay = OverlayOptions::default();
+    gpu.pipeline
+        .load_decoded_image(&gpu.device, &gpu.queue, &img, &recipe, overlay);
+    let mut render = |settings: SubjectSettings| {
+        let SubMask::Raster { subject_edges, .. } = &mut recipe.masks[0].sub_masks[0] else {
+            unreachable!()
+        };
+        *subject_edges = Some(Box::new(SubjectEdges {
+            settings,
+            matte: None,
+        }));
+        gpu.pipeline
+            .update_develop(&gpu.device, &gpu.queue, &recipe, overlay);
+        gpu.pipeline.poll_histogram(&gpu.device, true);
+        let (w, _, buf) = gpu
+            .pipeline
+            .readback_after_rgba16_srgb(&gpu.device, &gpu.queue)
+            .unwrap();
+        [20, 79, 80, 140].map(|x| {
+            let i = (48 * w as usize + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2]]
+        })
+    };
+    let mut s = SubjectSettings {
+        recovery: 0.,
+        radius: 0.075,
+        ..Default::default()
+    };
+    let base = render(s.clone());
+    s.contrast = 1.;
+    let strong = render(s.clone());
+    assert!(strong[1][1] < base[1][1] && strong[2][1] > base[2][1]);
+    s.contrast = 0.;
+    s.shift = 0.8;
+    let expanded = render(s.clone());
+    s.shift = -0.8;
+    let contracted = render(s.clone());
+    assert!(expanded[1][1] > base[1][1] && contracted[2][1] < base[2][1]);
+    s.shift = 0.;
+    s.decontaminate = 1.;
+    let clean = render(s);
+    assert!(
+        clean[2][0] > base[2][0] && clean[2][2] < base[2][2],
+        "{clean:?} vs {base:?}"
+    );
+    for result in [strong, expanded, contracted, clean] {
+        assert_eq!(result[0], base[0]);
+        assert_eq!(result[3], base[3]);
+    }
+    assert_eq!(gpu.pipeline.raster_mask_upload_count(), 1);
 }

@@ -2,6 +2,7 @@
 //! 2x super resolution, smart quality/duplicate/face culling, edge-preserving Non-Local Means
 //! denoising, hardware-accelerated ONNX Runtime inference, and opt-in ONNX model management for `rawr`.
 
+pub mod burst;
 pub mod cache;
 pub mod clip_bpe;
 pub mod culling;
@@ -11,6 +12,7 @@ pub mod gen_fill;
 pub mod host_spec;
 pub mod inpaint;
 pub mod masks;
+pub mod matting;
 pub mod models;
 pub mod object_people;
 #[cfg(feature = "onnx")]
@@ -59,7 +61,7 @@ pub use object_people::{
     detect_portrait_people, generate_object_box_mask, generate_object_prompt_mask,
     generate_people_part_mask, generate_people_parts_batch, generate_people_parts_batch_for_person,
     generate_under_eyes_mask, mask_coverage_fraction, recompute_ai_mask_from_source,
-    recompute_stale_ai_masks_for_recipe, union_generated_masks,
+    recompute_ai_masks_from_sources, recompute_stale_ai_masks_for_recipe, union_generated_masks,
 };
 pub use rawr_core::ObjectPromptPoint;
 pub use safety::{
