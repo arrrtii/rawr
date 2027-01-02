@@ -717,6 +717,21 @@ fn develop_power_point_color_lens_blur_guided_upright_reference_and_hdr() {
         );
         assert!(app.develop_state.user_adaptive_presets.is_empty());
 
+        let wait_ai = |app: &mut crate::RawrApp, ctx: &Context| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
+                app.poll(ctx);
+                if app.pending_ai.is_none() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            panic!(
+                "timed out waiting for pending_ai (status={:?}, error={:?})",
+                app.status_banner, app.error
+            );
+        };
+
         // Scan portrait people & Under-Eyes retouch
         app.panel_action(
             DevelopPanelOutput {
@@ -725,13 +740,7 @@ fn develop_power_point_color_lens_blur_guided_upright_reference_and_hdr() {
             },
             &ctx,
         );
-        for _ in 0..80 {
-            app.poll(&ctx);
-            if app.pending_ai.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_ai(app, &ctx);
         app.panel_action(
             DevelopPanelOutput {
                 apply_auto_retouch: Some("retouch_under_eyes".to_owned()),
@@ -739,13 +748,7 @@ fn develop_power_point_color_lens_blur_guided_upright_reference_and_hdr() {
             },
             &ctx,
         );
-        for _ in 0..80 {
-            app.poll(&ctx);
-            if app.pending_ai.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_ai(app, &ctx);
         assert!(
             app.recipe
                 .masks
@@ -759,17 +762,14 @@ fn develop_power_point_color_lens_blur_guided_upright_reference_and_hdr() {
             },
             &ctx,
         );
-        for _ in 0..80 {
-            app.poll(&ctx);
-            if app.pending_ai.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        wait_ai(app, &ctx);
         assert!(
             app.status_banner
                 .as_deref()
-                .is_some_and(|s| s.contains("AI Object Removal complete"))
+                .is_some_and(|s| s.contains("AI Object Removal complete")),
+            "unexpected status_banner={:?} error={:?}",
+            app.status_banner,
+            app.error
         );
 
         app.panel_action(
@@ -779,13 +779,7 @@ fn develop_power_point_color_lens_blur_guided_upright_reference_and_hdr() {
             },
             &ctx,
         );
-        for _ in 0..100 {
-            app.poll(&ctx);
-            if app.pending_ai.is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_ai(app, &ctx);
         let upscaled = app.decoded.as_ref().expect("upscaled image");
         assert_eq!((upscaled.width, upscaled.height), (128, 128));
         assert!(
