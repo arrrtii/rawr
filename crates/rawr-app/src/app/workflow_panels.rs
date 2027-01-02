@@ -154,11 +154,11 @@ impl RawrApp {
                 });
                 ui.separator();
             }
-            WorkspaceMode::Compare | WorkspaceMode::Survey => {
-                if ui.button(tr("Follow Subject")).clicked() {
-                    ui.close();
-                    self.open_follow_subject(ui.ctx());
-                }
+            WorkspaceMode::Compare | WorkspaceMode::Survey
+                if ui.button(tr("Follow Subject")).clicked() =>
+            {
+                ui.close();
+                self.open_follow_subject(ui.ctx());
             }
             _ => {}
         }
